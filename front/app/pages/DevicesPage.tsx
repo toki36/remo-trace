@@ -16,6 +16,7 @@ import { PlusOutlined } from "@ant-design/icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import dayjs from "dayjs";
+import { ApiErrorAlert } from "~/components/common/ApiErrorAlert";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useAppliances, useCreateAppliance } from "~/hooks/useAppliances";
 import { queryKeys } from "~/hooks/queryKeys";
@@ -35,7 +36,14 @@ const providerTag: Record<ControlProvider, { color: string; label: string }> = {
 };
 
 export function DevicesPage() {
-  const { data: appliances = [], isLoading } = useAppliances();
+  const {
+    data: appliances = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isFetching,
+  } = useAppliances();
   const createAppliance = useCreateAppliance();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -123,6 +131,13 @@ export function DevicesPage() {
           Add Device
         </Button>
       </div>
+      {isError && (
+        <ApiErrorAlert
+          error={error}
+          onRetry={() => void refetch()}
+          retrying={isFetching}
+        />
+      )}
       <Table
         columns={columns}
         dataSource={appliances}
