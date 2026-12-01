@@ -1,6 +1,11 @@
+from dataclasses import fields
+from pathlib import Path
+
 import pytest
 
 from gesture_recognition.config import ConfigurationError, Settings
+
+EXAMPLE_ENV = Path(__file__).resolve().parents[2] / ".env.example"
 
 
 def test_settings_load_required_values() -> None:
@@ -147,3 +152,32 @@ def test_settings_reject_invalid_reconnect_range() -> None:
                 "RECONNECT_MAX_SECONDS": "1",
             }
         )
+
+
+def _read_example_values() -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in EXAMPLE_ENV.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw = line.split("=", 1)
+        values[key.strip()] = raw.strip()
+    return values
+
+
+def test_env_example_numeric_values_match_code_defaults() -> None:
+    defaults = {field.name: field.default for field in fields(Settings)}
+    mismatches: dict[str, tuple[str, float | int]] = {}
+    for key, raw in _read_example_values().items():
+        if not raw:
+            continue
+        default = defaults.get(key.lower())
+        if isinstance(default, bool) or not isinstance(default, (int, float)):
+            continue
+        try:
+            value = float(raw) if isinstance(default, float) else int(raw)
+        except ValueError:
+            continue
+        if value != default:
+            mismatches[key] = (raw, default)
+    assert mismatches == {}
