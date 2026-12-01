@@ -35,6 +35,8 @@ export function SummaryCard({
         role={interactive ? "button" : undefined}
         tabIndex={interactive ? 0 : undefined}
         onKeyDown={interactive ? handleKeyDown : undefined}
+        // 読み込み中はタイトルが描画されないため、ボタンの名前を明示する。
+        aria-label={interactive ? `${title} を開く` : undefined}
         className={interactive ? "summary-card-clickable" : undefined}
       >
         <Statistic
