@@ -71,6 +71,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Appliance" }
+  /api/appliances/{id}/state:
+    get:
+      summary: Get the current state of an appliance
+      description: Resolves the appliance actions to their provider devices and returns the state of each switchCode. A provider failure (for example Tuya) still answers 200 with value=null and the reason in error.
+      parameters:
+        - $ref: "#/components/parameters/ApplianceId"
+      responses:
+        "200":
+          description: Current appliance state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplianceState" }
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/actions:
     get:
       parameters:
@@ -401,6 +415,44 @@ components:
         controllerId:
           type: string
           description: Optional for ESP32_IR; defaults to IR_CONTROLLER_ID. Invalid for TUYA.
+    ApplianceState:
+      type: object
+      description: Current state of an appliance. value is null when it cannot be determined. states holds one entry per switchCode and is omitted when empty.
+      required: [applianceId, online, value, switchCode, source, fetchedAt]
+      properties:
+        applianceId: { type: string }
+        online: { type: boolean }
+        value:
+          type: [boolean, "null"]
+          description: Null when the state is unknown or the provider failed.
+        switchCode:
+          type: string
+          description: Primary switch code; empty when no action or target is available.
+        source:
+          type: string
+          description: Where the state came from, such as tuya, dry-run, no-action, esp32-ir, mixed, or error.
+        error:
+          type: string
+          description: Present when a provider call failed; the response is still 200.
+        fetchedAt: { type: string, format: date-time }
+        states:
+          type: array
+          items: { $ref: "#/components/schemas/ApplianceSwitchState" }
+    ApplianceSwitchState:
+      type: object
+      required: [switchCode, online, value, source]
+      properties:
+        switchCode: { type: string }
+        online: { type: boolean }
+        value:
+          type: [boolean, "null"]
+          description: Null when the state is unknown.
+        source:
+          type: string
+          description: tuya, dry-run, or error.
+        error:
+          type: string
+          description: Present when the state for this switchCode could not be fetched.
     Action:
       type: object
       required: [id, applianceId, name, providerType, params]
