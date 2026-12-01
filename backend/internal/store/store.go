@@ -23,6 +23,9 @@ type Store interface {
 	ListActions(context.Context, string) ([]domain.Action, error)
 	ListBindings(context.Context) ([]domain.MotionBinding, error)
 	ListLogs(context.Context, int) ([]domain.ActionLog, error)
+	// ListLogsBefore returns logs older than the entry with the given ID,
+	// newest first. It returns ErrNotFound when the ID does not exist.
+	ListLogsBefore(context.Context, int, string) ([]domain.ActionLog, error)
 
 	CreateAppliance(context.Context, domain.CreateApplianceInput) (domain.Appliance, error)
 	CreateAction(context.Context, domain.CreateActionInput) (domain.Action, error)

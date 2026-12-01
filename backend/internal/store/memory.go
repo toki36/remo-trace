@@ -121,6 +121,28 @@ func (m *Memory) ListLogs(_ context.Context, limit int) ([]domain.ActionLog, err
 	return items, nil
 }
 
+func (m *Memory) ListLogsBefore(_ context.Context, limit int, before string) ([]domain.ActionLog, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	index := -1
+	for i := range m.logs {
+		if m.logs[i].ID == before {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return nil, ErrNotFound
+	}
+	rest := m.logs[index+1:]
+	if limit > len(rest) {
+		limit = len(rest)
+	}
+	items := make([]domain.ActionLog, limit)
+	copy(items, rest[:limit])
+	return items, nil
+}
+
 func (m *Memory) CreateAppliance(_ context.Context, input domain.CreateApplianceInput) (domain.Appliance, error) {
 	if input.ControlProvider == "" {
 		input.ControlProvider = domain.ProviderTuya

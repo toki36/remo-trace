@@ -340,7 +340,22 @@ func (h *Handler) logs(c echo.Context) error {
 		}
 		limit = value
 	}
-	items, err := h.store.ListLogs(c.Request().Context(), limit)
+	ctx := c.Request().Context()
+	before := strings.TrimSpace(c.QueryParam("before"))
+	if before == "" {
+		items, err := h.store.ListLogs(ctx, limit)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, map[string]any{"logs": items})
+	}
+	if len(before) > 128 {
+		return echo.NewHTTPError(http.StatusBadRequest, "before must be a log id returned by this endpoint")
+	}
+	items, err := h.store.ListLogsBefore(ctx, limit, before)
+	if errors.Is(err, store.ErrNotFound) {
+		return echo.NewHTTPError(http.StatusBadRequest, "before must be a log id returned by this endpoint")
+	}
 	if err != nil {
 		return err
 	}
