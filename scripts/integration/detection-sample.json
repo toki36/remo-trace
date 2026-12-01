@@ -1,0 +1,7 @@
+{
+  "event_id": "sample-pose-right-hand-up",
+  "camera_id": "demo-camera-1",
+  "motion_code": "POSE_RIGHT_HAND_UP",
+  "confidence": 0.92,
+  "detected_at": "2026-12-01T00:00:00Z"
+}
