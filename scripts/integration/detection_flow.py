@@ -7,6 +7,7 @@
 - 実行前に見本のモーションの既存の紐付けを取得し、既存があればテストは上書きせずに中断する
   （API では isEnabled や last_executed_at を元の値に戻せないため）
 - 既存が無ければ、テストで作った紐付けを成功・失敗どちらでも終了時に削除する
+  （作成の応答を受け取れなかった場合も、一覧から探して削除する）
 
 外部ネットワーク・実機・Tuya の実認証情報は使わない。docker compose（issue #2 の構成）で
 起動した backend に対して実行する。
@@ -85,12 +86,28 @@ def find_binding(base_url: str, motion_id: str) -> dict | None:
     return next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
 
 
-def delete_binding(base_url: str, binding_id: str) -> bool:
-    """テストで作った紐付けを削除する。失敗したらメッセージを出して False を返す。"""
+def cleanup_binding(base_url: str, motion_id: str) -> bool:
+    """テストで作った紐付けを探して削除する。失敗したらメッセージを出して False を返す。
+
+    作成 POST の応答を受け取れなかった場合でも消せるよう、id を覚えるのではなく
+    実行後の一覧から対象モーションの紐付けを探す。
+    """
+    status, body = request(base_url, "GET", "/api/bindings")
+    if status != 200:
+        print(f"NG: 紐付けの後片付けができません（一覧を取得できません, HTTP {status}）: {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
+        return False
+    binding = next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
+    if binding is None:
+        return True
+    binding_id = binding.get("id")
+    if not binding_id:
+        print("NG: 紐付けの id が分からず削除できません", file=sys.stderr)
+        return False
     status, body = request(base_url, "DELETE", f"/api/bindings/{binding_id}")
     if status not in (200, 204):
         print(f"NG: テストで作った紐付けを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
         return False
+    print("テストで作った紐付けを削除しました")
     return True
 
 
@@ -130,18 +147,21 @@ def main() -> int:
             " 既存の紐付けを変えないため、まっさらな DB で実行するか、紐付けを削除してから実行してください"
         )
 
-    created_id = None
+    create_attempted = False
     cleanup_failed = False
     try:
-        status, body = request(
-            base_url,
-            "POST",
-            "/api/bindings",
-            {"motionId": motion["id"], "actionId": ACTION_ID},
-        )
+        create_attempted = True
+        try:
+            status, body = request(
+                base_url,
+                "POST",
+                "/api/bindings",
+                {"motionId": motion["id"], "actionId": ACTION_ID},
+            )
+        except OSError as error:
+            fail("紐付けの作成中に接続が切れました", None, {"error": str(error)})
         if status not in (200, 201):
             fail("バインディングを作成できません", status, body)
-        created_id = body.get("id")
 
         status, first = request(base_url, "POST", "/internal/detections", sample)
         if status != 200 or first.get("status") != "executed":
@@ -161,10 +181,8 @@ def main() -> int:
         if status != 200 or second.get("status") != "duplicate":
             fail("同じ event_id の再送が duplicate になりません", status, second)
     finally:
-        if created_id is not None:
-            if delete_binding(base_url, created_id):
-                print("テストで作った紐付けを削除しました")
-            else:
+        if create_attempted:
+            if not cleanup_binding(base_url, motion["id"]):
                 cleanup_failed = True
 
     if cleanup_failed:
