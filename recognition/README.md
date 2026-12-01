@@ -153,6 +153,11 @@ latched after one event until its release condition is observed.
 
 ## Build reference templates
 
+The collection recordings are not bundled with this repository. To rebuild the
+templates, prepare the labeled JSONL recordings separately and point `--data-dir`
+at their directory. The default `data/` directory is ignored by git, so a fresh
+clone has no recordings to read.
+
 To rebuild the checked-in normalized template asset from labeled landmark
 recordings, run this from the `recognition` directory:
 
@@ -172,9 +177,12 @@ real-device replay results.
 
 ## Evaluate collected recordings
 
-The existing landmark recordings can be replayed without a camera. Segmented
-files are evaluated one event at a time; unsegmented files are reported as
-exploratory counts rather than accuracy benchmarks.
+The existing landmark recordings can be replayed without a camera. The
+collection recordings are not bundled with this repository, so prepare the
+JSONL files separately and pass their directory with `--data-dir` (the default
+`data/` directory is ignored by git). Segmented files are evaluated one event at
+a time; unsegmented files are reported as exploratory counts rather than
+accuracy benchmarks.
 
 ```bash
 PYTHONPATH=src python scripts/evaluate_recordings.py \
