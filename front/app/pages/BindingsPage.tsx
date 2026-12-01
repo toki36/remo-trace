@@ -4,6 +4,7 @@ import {
   Card,
   Popconfirm,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -14,7 +15,11 @@ import { PlusOutlined } from "@ant-design/icons";
 import { useMotions } from "~/hooks/useMotions";
 import { useAppliances } from "~/hooks/useAppliances";
 import { useActions } from "~/hooks/useActions";
-import { useBindings, useDeleteBinding } from "~/hooks/useBindings";
+import {
+  useBindings,
+  useDeleteBinding,
+  useUpdateBinding,
+} from "~/hooks/useBindings";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { getMotionClip, MotionThumb } from "~/components/motion-preview";
 import { NewMotionModal } from "../components/dashboard/NewMotionModal";
@@ -37,6 +42,7 @@ export function BindingsPage() {
   const { data: actions = [] } = useActions();
   const { data: bindings = [], isLoading: bindingsLoading } = useBindings();
   const deleteMutation = useDeleteBinding();
+  const updateMutation = useUpdateBinding();
   const loading = bindingsLoading;
 
   const bindingRows: BindingRow[] = useMemo(
@@ -77,11 +83,41 @@ export function BindingsPage() {
     {
       title: "Status",
       key: "status",
-      width: 120,
+      width: 140,
       render: (_: unknown, row: BindingRow) => (
-        <Tag color={row.binding.isEnabled ? "success" : "default"}>
-          {row.binding.isEnabled ? "有効" : "無効"}
-        </Tag>
+        <Popconfirm
+          title={
+            row.binding.isEnabled
+              ? "この紐付けを無効にしますか？"
+              : "この紐付けを有効にしますか？"
+          }
+          onConfirm={async () => {
+            try {
+              await updateMutation.mutateAsync({
+                bindingId: row.binding.id,
+                isEnabled: !row.binding.isEnabled,
+              });
+              message.success(
+                row.binding.isEnabled
+                  ? "紐付けを無効にしました"
+                  : "紐付けを有効にしました",
+              );
+            } catch (error) {
+              message.error(
+                error instanceof Error
+                  ? error.message
+                  : "紐付けの更新に失敗しました",
+              );
+            }
+          }}
+        >
+          <Switch
+            checked={row.binding.isEnabled}
+            checkedChildren="有効"
+            unCheckedChildren="無効"
+            loading={updateMutation.isPending}
+          />
+        </Popconfirm>
       ),
     },
     {

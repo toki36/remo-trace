@@ -8,14 +8,16 @@
 // Use a different ID on each of the two boards.
 #define CAMERA_ID "demo-camera-1"
 
-// Set this to 0 to use DHCP. The main demo-camera-1 uses .106. Give every
-// additional camera a unique address outside the router's DHCP pool.
-#define CAMERA_USE_STATIC_IP 1
-#define CAMERA_STATIC_IP "192.168.10.106"
-#define CAMERA_GATEWAY "192.168.10.1"
-#define CAMERA_SUBNET "255.255.255.0"
-#define CAMERA_PRIMARY_DNS "192.168.10.1"
-#define CAMERA_SECONDARY_DNS "8.8.8.8"
+// By default the camera gets its address from DHCP (works on any LAN).
+// To use a static IP, set this to 1, uncomment the values below, and change
+// them for your LAN. Give every camera a unique address outside the router's
+// DHCP pool.
+#define CAMERA_USE_STATIC_IP 0
+// #define CAMERA_STATIC_IP "192.168.10.106"
+// #define CAMERA_GATEWAY "192.168.10.1"
+// #define CAMERA_SUBNET "255.255.255.0"
+// #define CAMERA_PRIMARY_DNS "192.168.10.1"
+// #define CAMERA_SECONDARY_DNS "8.8.8.8"
 
 // 80 is convenient for the Python worker: http://<camera-ip>/stream
 #define CAMERA_HTTP_PORT 80

@@ -30,12 +30,13 @@ Copy-Item include/config.h.example include/config.h
 ```
 
 `include/config.h` を編集し、Wi-Fi情報とカメラごとの `CAMERA_ID` を設定します。2台目は `demo-camera-2` など別のIDにしてください。
+IP アドレスは既定で DHCP から取得します（`CAMERA_USE_STATIC_IP 0`）。
 
-固定IPをデバイス側で使う場合は、`CAMERA_USE_STATIC_IP` を `1` にし、
-`CAMERA_STATIC_IP`、`CAMERA_GATEWAY`、`CAMERA_SUBNET`、DNSを設定します。
+固定IPをデバイス側で使う場合は、`include/config.h` で `CAMERA_USE_STATIC_IP` を `1` にし、
+`CAMERA_STATIC_IP`、`CAMERA_GATEWAY`、`CAMERA_SUBNET`、DNS のコメントを外して自分の LAN に合わせて設定します。
 2台の固定IPは重複させず、ルーターのDHCP割り当て範囲外から選んでください。
-設定例ではメインの `demo-camera-1` を `192.168.10.106` にしています。追加のカメラには別の未使用IPを割り当ててください。
-固定IP設定に失敗した場合、シリアルログにエラーを出してWi-Fi接続を再試行します。
+例では `192.168.10.106` を使っています。追加のカメラには別の未使用IPを割り当ててください。
+固定IPで接続できない場合、シリアルログにエラーを出してWi-Fi接続を再試行します（DHCP には切り替わりません）。
 
 ```powershell
 pio run

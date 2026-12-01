@@ -75,8 +75,16 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("TUYA_REGION must be one of jp, us, eu, cn, in: %q", region)
 	}
 
+	port, err := intValue("PORT", 8080)
+	if err != nil {
+		return Config{}, err
+	}
+	if port < 1 || port > 65535 {
+		return Config{}, fmt.Errorf("PORT must be between 1 and 65535: %q", strings.TrimSpace(os.Getenv("PORT")))
+	}
+
 	cfg := Config{
-		Port:           value("PORT", "8080"),
+		Port:           strconv.Itoa(port),
 		AllowedOrigins: csvValue("ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
 		DatabaseURL:    strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		Cooldown:       time.Duration(cooldownSeconds) * time.Second,
@@ -101,9 +109,6 @@ func Load() (Config, error) {
 		},
 	}
 
-	if cfg.Port == "" {
-		return Config{}, errors.New("PORT must not be empty")
-	}
 	if !cfg.Tuya.DryRun && (cfg.Tuya.AccessID == "" || cfg.Tuya.SecretKey == "") {
 		return Config{}, errors.New("TUYA_ACCESS_ID and TUYA_SECRET_KEY are required unless TUYA_DRY_RUN=true")
 	}

@@ -1,6 +1,11 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { deleteAction, deleteBinding, getLogs } from "./backendApiClient";
+import {
+  deleteAction,
+  deleteBinding,
+  getLogs,
+  updateBinding,
+} from "./backendApiClient";
 
 const originalFetch = globalThis.fetch;
 
@@ -75,5 +80,38 @@ describe("getLogs", () => {
     await getLogs({ limit: 100 });
 
     assert.equal(requestUrl, "http://localhost:8080/api/logs?limit=100");
+  });
+});
+
+describe("updateBinding", () => {
+  it("sends a PATCH with the new enabled state", async () => {
+    let requestUrl = "";
+    let requestMethod = "";
+    let requestBody = "";
+    globalThis.fetch = async (input, init) => {
+      requestUrl = String(input);
+      requestMethod = init?.method ?? "";
+      requestBody = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          id: "binding/one",
+          motionId: "motion-1",
+          actionId: "action-1",
+          isEnabled: false,
+          createdAt: "2026-12-01T00:00:00Z",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const binding = await updateBinding("binding/one", false);
+
+    assert.equal(
+      requestUrl,
+      "http://localhost:8080/api/bindings/binding%2Fone",
+    );
+    assert.equal(requestMethod, "PATCH");
+    assert.equal(requestBody, JSON.stringify({ isEnabled: false }));
+    assert.equal(binding.isEnabled, false);
   });
 });

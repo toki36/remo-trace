@@ -337,3 +337,72 @@ func TestLogsEndpointPagesOlderLogsWithBefore(t *testing.T) {
 		t.Fatalf("unknown cursor status = %d, want %d", unknown.Code, http.StatusBadRequest)
 	}
 }
+
+func TestUpdateBindingEndpointTogglesEnabledAndDetectionRejection(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	ctx := context.Background()
+	binding, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up",
+		ActionID: "action-plug-a-on",
+	})
+	if err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+	logHub := events.NewLogHub()
+	recorder := &recordingExecutor{}
+	server := New(repository, service.New(repository, executor.NewRegistry(recorder), 0, logHub), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"*"}, logHub)
+
+	disabled := performRequest(server, http.MethodPatch, "/api/bindings/"+binding.ID, `{"isEnabled":false}`)
+	if disabled.Code != http.StatusOK {
+		t.Fatalf("PATCH disable status = %d, body = %s", disabled.Code, disabled.Body.String())
+	}
+	var disabledBody domain.MotionBinding
+	if err := json.Unmarshal(disabled.Body.Bytes(), &disabledBody); err != nil {
+		t.Fatalf("decode disabled binding: %v", err)
+	}
+	if disabledBody.IsEnabled {
+		t.Fatalf("disabled binding = %+v, want isEnabled=false", disabledBody)
+	}
+
+	payload := `{"event_id":"event-disabled-binding","camera_id":"demo-camera-1","motion_code":"POSE_RIGHT_HAND_UP","confidence":0.93,"detected_at":"2026-08-05T12:00:00Z"}`
+	rejected := performRequest(server, http.MethodPost, "/internal/detections", payload)
+	if rejected.Code != http.StatusOK || !strings.Contains(rejected.Body.String(), `"status":"rejected"`) {
+		t.Fatalf("detection with disabled binding = %d %s", rejected.Code, rejected.Body.String())
+	}
+	recorder.mu.Lock()
+	executedWhileDisabled := len(recorder.actions)
+	recorder.mu.Unlock()
+	if executedWhileDisabled != 0 {
+		t.Fatalf("executed actions while disabled = %d, want 0", executedWhileDisabled)
+	}
+
+	enabled := performRequest(server, http.MethodPatch, "/api/bindings/"+binding.ID, `{"isEnabled":true}`)
+	if enabled.Code != http.StatusOK || !strings.Contains(enabled.Body.String(), `"isEnabled":true`) {
+		t.Fatalf("PATCH enable = %d %s", enabled.Code, enabled.Body.String())
+	}
+	executed := performRequest(server, http.MethodPost, "/internal/detections", strings.Replace(payload, "event-disabled-binding", "event-enabled-binding", 1))
+	if executed.Code != http.StatusOK || !strings.Contains(executed.Body.String(), `"status":"executed"`) {
+		t.Fatalf("detection after enable = %d %s", executed.Code, executed.Body.String())
+	}
+}
+
+func TestUpdateBindingEndpointRejectsUnknownAndInvalidRequests(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	logHub := events.NewLogHub()
+	server := New(repository, service.New(repository, executor.NewRegistry(&recordingExecutor{}), 0, logHub), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"*"}, logHub)
+
+	unknown := performRequest(server, http.MethodPatch, "/api/bindings/binding-missing", `{"isEnabled":false}`)
+	if unknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown binding status = %d, body = %s", unknown.Code, unknown.Body.String())
+	}
+
+	missingField := performRequest(server, http.MethodPatch, "/api/bindings/binding-missing", `{}`)
+	if missingField.Code != http.StatusBadRequest {
+		t.Fatalf("missing isEnabled status = %d, body = %s", missingField.Code, missingField.Body.String())
+	}
+
+	wrongType := performRequest(server, http.MethodPatch, "/api/bindings/binding-missing", `{"isEnabled":"off"}`)
+	if wrongType.Code != http.StatusBadRequest {
+		t.Fatalf("wrong isEnabled type status = %d, body = %s", wrongType.Code, wrongType.Body.String())
+	}
+}
