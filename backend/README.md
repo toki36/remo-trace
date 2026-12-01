@@ -77,7 +77,7 @@ IR_LEARNING_TIMEOUT_SECONDS=30
 
 `IR_CONTROLLER_URL` が空の場合もバックエンドは起動し、Tuya機能は利用できる。赤外線APIを呼び出すと `503 Service Unavailable` になる。URLを設定する場合はAPIキーが必須。
 
-任意赤外線の信号本体は `appliance_actions.params` に保存される。PostgreSQLを使用すればバックエンド再起動後も保持される。ESP32には動的信号送信用の `POST /api/send/signal` とone-shot学習APIが必要。詳細は次を参照する。
+任意赤外線の信号本体は `appliance_actions.params` に保存される。PostgreSQLを使用すればバックエンド再起動後も保持される。バックエンドの one-shot 学習 API（`/api/appliances/:id/ir/learn/*`）は実装済みで、学習した信号は Action として保存される。ESP32 側には動的信号送信用の `POST /api/send/signal` と one-shot 学習 API が必要。詳細は次を参照する。
 
 - フロント担当向け: `docs/frontend-ir-api-specification.md`
 - ESP32担当向け: `docs/esp32-ir-http-contract.md`
@@ -90,7 +90,7 @@ LINE Botは今回の認識経路では使用しないため、`LINE_SECRET` と 
 
 初期データにはカメラ、認識サービス側に実装済みのモーション、プラグA〜Cのオン・オフアクションだけを登録します。モーションとアクションの紐付けは初期登録しません。紐付けがない認識JSONを受け取った場合はTuyaを呼ばず、`FAILED` ログを残します。
 
-紐付けはフロントまたは `POST /api/bindings` から明示的に設定します。同じモーションに紐付けられるアクションは1つで、再設定すると指定したアクションへ更新します。不要になった紐付けは `DELETE /api/bindings/:id` で削除できます。
+紐付けはフロントまたは `POST /api/bindings` から明示的に設定します。同じモーションに紐付けられるアクションは1つで、再設定すると指定したアクションへ更新します。有効・無効は `PATCH /api/bindings/:id` の `isEnabled` で切り替え、無効な紐付けのモーションは操作を実行しません。不要になった紐付けは `DELETE /api/bindings/:id` で削除できます。
 
 ## 疎通確認
 
@@ -133,6 +133,7 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | `GET` | `/api/cameras` | カメラ一覧 |
 | `GET` | `/api/motions` | モーション一覧 |
 | `GET` / `POST` | `/api/appliances` | 家電一覧・追加 |
+| `GET` | `/api/appliances/:id/state` | 家電の現在状態（Tuya / ESP32_IR） |
 | `GET` / `POST` | `/api/actions` | アクション一覧・追加 |
 | `DELETE` | `/api/actions/:id` | 登録済みアクション削除（関連する紐付けも削除） |
 | `POST` | `/api/actions/:id/execute` | 手動実行 |
@@ -143,8 +144,9 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | `POST` | `/api/appliances/:id/ir/learn/stop` | 学習中止 |
 | `POST` | `/api/appliances/:id/ir/test` | 赤外線LEDテスト |
 | `GET` / `POST` | `/api/bindings` | 紐付け一覧・作成または更新 |
+| `PATCH` | `/api/bindings/:id` | 紐付けの有効・無効切り替え（`isEnabled`） |
 | `DELETE` | `/api/bindings/:id` | 紐付け削除 |
-| `GET` | `/api/logs?limit=100` | 操作ログ。最大500件 |
+| `GET` | `/api/logs?limit=100&before=<logId>` | 操作ログ。最大500件。`before` で指定ログより古い分を取得 |
 | `GET` | `/api/logs/stream` | 操作ログのSSE通知 |
 
 リストAPIのレスポンスはフロントの既存型に合わせて `{ "cameras": [...] }` のような包み形式です。作成APIは作成したオブジェクトを直接返します。`Appliance.controlProvider` と `Action.providerType` は `"TUYA" | "ESP32_IR"`。既存のprovider未指定デバイス作成は後方互換のためTuyaとして扱います。
