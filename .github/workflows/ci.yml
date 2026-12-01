@@ -80,12 +80,12 @@ jobs:
         run: docker compose up -d
       - name: フロントの起動・応答確認
         run: |
-          curl -fsS --retry 30 --retry-delay 2 --retry-connrefused \
+          curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
             -o /tmp/remo-trace-front.html http://127.0.0.1:5173/
           grep -q "Smart Home Dashboard" /tmp/remo-trace-front.html
       - name: 偽の赤外線端末の起動・応答確認
         run: |
-          curl -fsS --retry 30 --retry-delay 2 --retry-connrefused \
+          curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
             -H "X-API-Key: dev-mock-ir-key" \
             -o /tmp/remo-trace-mock-ir.json http://127.0.0.1:8081/api/health
           grep -q '"ok":true' /tmp/remo-trace-mock-ir.json
