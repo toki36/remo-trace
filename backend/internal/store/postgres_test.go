@@ -1,0 +1,250 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/domain"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// newPostgresTestStore は TEST_DATABASE_URL が設定されているときだけ動き、
+// テストごとに一時スキーマを作って分離する。未設定ならテストを skip する。
+func newPostgresTestStore(t *testing.T) *Postgres {
+	t.Helper()
+	databaseURL := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	suffix := make([]byte, 8)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatalf("generate schema suffix: %v", err)
+	}
+	schema := "store_test_" + hex.EncodeToString(suffix)
+
+	admin, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect for schema setup: %v", err)
+	}
+	if _, err := admin.Exec(ctx, fmt.Sprintf("CREATE SCHEMA %s", schema)); err != nil {
+		admin.Close()
+		t.Fatalf("create schema %s: %v", schema, err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", schema)); err != nil {
+			t.Logf("drop schema %s: %v", schema, err)
+		}
+		admin.Close()
+	})
+
+	separator := "?"
+	if strings.Contains(databaseURL, "?") {
+		separator = "&"
+	}
+	store, err := NewPostgres(ctx, databaseURL+separator+"search_path="+schema)
+	if err != nil {
+		t.Fatalf("NewPostgres() error = %v", err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+func TestPostgresAppliesMigrationsAndSeed(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		t.Fatalf("read migrations: %v", err)
+	}
+	want := 0
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			want++
+		}
+	}
+	var applied int
+	if err := repository.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil {
+		t.Fatalf("count schema_migrations: %v", err)
+	}
+	if applied != want {
+		t.Fatalf("applied migrations = %d, want %d", applied, want)
+	}
+
+	cameras, err := repository.ListCameras(ctx)
+	if err != nil {
+		t.Fatalf("ListCameras() error = %v", err)
+	}
+	if len(cameras) < 2 || cameras[0].ID != "demo-camera-1" {
+		t.Fatalf("ListCameras() = %+v, want seeded demo cameras", cameras)
+	}
+	appliances, err := repository.ListAppliances(ctx)
+	if err != nil {
+		t.Fatalf("ListAppliances() error = %v", err)
+	}
+	found := false
+	for _, appliance := range appliances {
+		if appliance.ID == "appliance-plug-a" && appliance.EffectiveControlProvider() == domain.ProviderTuya {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("ListAppliances() = %+v, want appliance-plug-a with TUYA provider", appliances)
+	}
+}
+
+func TestPostgresClaimDetectionIsIdempotentAndEnforcesCooldown(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	if _, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	event := domain.DetectionEvent{EventID: "event-pg-1", CameraID: "demo-camera-1", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now}
+
+	claim, err := repository.ClaimDetection(ctx, event, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("first ClaimDetection() error = %v", err)
+	}
+	if claim.Action == nil || claim.Action.ID != "action-plug-a-on" {
+		t.Fatalf("first claim = %+v, want action-plug-a-on", claim)
+	}
+
+	duplicate, err := repository.ClaimDetection(ctx, event, 5*time.Second, now)
+	if err != nil || !duplicate.Duplicate {
+		t.Fatalf("duplicate claim = %+v, error = %v, want duplicate", duplicate, err)
+	}
+
+	event.EventID = "event-pg-2"
+	cooling, err := repository.ClaimDetection(ctx, event, 5*time.Second, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("cooling ClaimDetection() error = %v", err)
+	}
+	if cooling.Action != nil || cooling.Log == nil || cooling.Log.Status != domain.LogCoolingDown {
+		t.Fatalf("cooling claim = %+v, want COOLING_DOWN log only", cooling)
+	}
+
+	event.EventID = "event-pg-3"
+	ready, err := repository.ClaimDetection(ctx, event, 5*time.Second, now.Add(5*time.Second))
+	if err != nil || ready.Action == nil {
+		t.Fatalf("ready claim = %+v, error = %v, want action", ready, err)
+	}
+	if ready.Duplicate {
+		t.Fatalf("ready claim = %+v, want not duplicate", ready)
+	}
+}
+
+func TestPostgresCreateBindingUpsertsByMotion(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	first, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	})
+	if err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	event := domain.DetectionEvent{EventID: "event-upsert-1", CameraID: "demo-camera-1", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now}
+	if _, err := repository.ClaimDetection(ctx, event, 5*time.Second, now); err != nil {
+		t.Fatalf("ClaimDetection() error = %v", err)
+	}
+
+	second, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-off",
+	})
+	if err != nil {
+		t.Fatalf("CreateBinding(upsert) error = %v", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("upsert id = %q, want same id %q", second.ID, first.ID)
+	}
+	if !second.IsEnabled || second.ActionID != "action-plug-a-off" {
+		t.Fatalf("upsert binding = %+v, want enabled with action-plug-a-off", second)
+	}
+
+	bindings, err := repository.ListBindings(ctx)
+	if err != nil {
+		t.Fatalf("ListBindings() error = %v", err)
+	}
+	if len(bindings) != 1 || bindings[0].ActionID != "action-plug-a-off" {
+		t.Fatalf("ListBindings() = %+v, want one binding with action-plug-a-off", bindings)
+	}
+	var lastExecutedAt *time.Time
+	if err := repository.pool.QueryRow(ctx, `SELECT last_executed_at FROM motion_bindings WHERE id = $1`, first.ID).Scan(&lastExecutedAt); err != nil {
+		t.Fatalf("read last_executed_at: %v", err)
+	}
+	if lastExecutedAt != nil {
+		t.Fatalf("last_executed_at = %v, want NULL after upsert", lastExecutedAt)
+	}
+}
+
+func TestPostgresListLogsBeforePagesWithoutDuplicates(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if _, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-log-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+		}); err != nil {
+			t.Fatalf("AppendLog(%d) error = %v", i, err)
+		}
+	}
+
+	all, err := repository.ListLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	if len(all) != 5 {
+		t.Fatalf("ListLogs() returned %d logs, want 5", len(all))
+	}
+
+	paged := []domain.ActionLog{}
+	cursor := ""
+	for {
+		var page []domain.ActionLog
+		if cursor == "" {
+			page, err = repository.ListLogs(ctx, 2)
+		} else {
+			page, err = repository.ListLogsBefore(ctx, 2, cursor)
+		}
+		if err != nil {
+			t.Fatalf("page after cursor %q: %v", cursor, err)
+		}
+		paged = append(paged, page...)
+		if len(page) < 2 {
+			break
+		}
+		cursor = page[len(page)-1].ID
+	}
+
+	if len(paged) != len(all) {
+		t.Fatalf("paged %d logs, want %d", len(paged), len(all))
+	}
+	seen := make(map[string]struct{}, len(paged))
+	for i := range paged {
+		if paged[i].ID != all[i].ID {
+			t.Fatalf("paged[%d] = %q, want %q (newest first)", i, paged[i].ID, all[i].ID)
+		}
+		if _, ok := seen[paged[i].ID]; ok {
+			t.Fatalf("log %q returned on more than one page", paged[i].ID)
+		}
+		seen[paged[i].ID] = struct{}{}
+	}
+
+	if _, err := repository.ListLogsBefore(ctx, 2, "log-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ListLogsBefore(unknown) error = %v, want ErrNotFound", err)
+	}
+}
