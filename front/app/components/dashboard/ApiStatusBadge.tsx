@@ -1,35 +1,21 @@
-import { useEffect, useState } from "react";
 import { Badge, Space, Typography } from "antd";
+import { useApiHealth } from "~/hooks/useApiHealth";
 import { getApiBaseUrl } from "~/services/backendApiClient";
 
 const { Text } = Typography;
 
-type HealthStatus = "online" | "offline";
-
 export function ApiStatusBadge() {
-  const [status, setStatus] = useState<HealthStatus>("offline");
   const apiBaseUrl = getApiBaseUrl();
-
-  useEffect(() => {
-    const checkHealth = async () => {
-      try {
-        const res = await fetch(`${apiBaseUrl}/healthz`);
-        setStatus(res.ok ? "online" : "offline");
-      } catch {
-        setStatus("offline");
-      }
-    };
-
-    checkHealth();
-    const interval = setInterval(checkHealth, 10_000);
-    return () => clearInterval(interval);
-  }, [apiBaseUrl]);
+  const health = useApiHealth();
+  // useApiHealth refetches every 10 seconds and reports errors instead of
+  // throwing, so a stopped backend only turns the badge offline.
+  const online = !health.isError && health.data?.status === "ok";
 
   return (
     <Space>
       <Badge
-        status={status === "online" ? "success" : "error"}
-        text={status === "online" ? "online" : "offline"}
+        status={online ? "success" : "error"}
+        text={online ? "オンライン" : "オフライン"}
       />
       <Text type="secondary" style={{ fontSize: 12 }}>
         {apiBaseUrl}
