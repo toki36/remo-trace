@@ -14,6 +14,7 @@ def test_settings_load_required_values() -> None:
 
     assert settings.camera_id == "camera-1"
     assert settings.camera_source == "http://camera/stream"
+    assert settings.camera_api_key == ""
     assert settings.go_api_url == "http://go/internal/detections"
     assert settings.detection_min_confidence == 0.5
     assert settings.webcam_index is None
@@ -147,3 +148,15 @@ def test_settings_reject_invalid_reconnect_range() -> None:
                 "RECONNECT_MAX_SECONDS": "1",
             }
         )
+
+
+def test_settings_load_camera_api_key() -> None:
+    settings = Settings.from_env(
+        {
+            "CAMERA_ID": "camera-1",
+            "CAMERA_SOURCE": "http://camera/stream",
+            "CAMERA_API_KEY": "  secret-key  ",
+        }
+    )
+
+    assert settings.camera_api_key == "secret-key"

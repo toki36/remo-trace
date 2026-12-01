@@ -36,6 +36,11 @@
 #define CAMERA_HTTP_PORT 80
 #endif
 
+// Optional shared secret. Empty keeps the camera open on the LAN.
+#ifndef CAMERA_API_KEY
+#define CAMERA_API_KEY ""
+#endif
+
 #ifndef CAMERA_FRAME_SIZE
 #define CAMERA_FRAME_SIZE FRAMESIZE_SVGA
 #endif
@@ -422,6 +427,92 @@ bool sendHttpResponse(WiFiClient &client, const char *status,
          writeClientBytes(client, body, body_length);
 }
 
+bool sendUnauthorized(WiFiClient &client) {
+  static const char body[] = "unauthorized\n";
+  return sendHttpResponse(client, "401 Unauthorized",
+                          "text/plain; charset=utf-8",
+                          reinterpret_cast<const uint8_t *>(body),
+                          strlen(body));
+}
+
+bool headerNameEquals(const char *name, size_t name_length,
+                      const char *expected) {
+  const size_t expected_length = strlen(expected);
+  if (name_length != expected_length) {
+    return false;
+  }
+
+  for (size_t i = 0; i < name_length; ++i) {
+    char actual = name[i];
+    char wanted = expected[i];
+    if (actual >= 'A' && actual <= 'Z') {
+      actual = static_cast<char>(actual - 'A' + 'a');
+    }
+    if (wanted >= 'A' && wanted <= 'Z') {
+      wanted = static_cast<char>(wanted - 'A' + 'a');
+    }
+    if (actual != wanted) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void readHeaderValue(const char *line, const char *name, char *value,
+                     size_t capacity) {
+  if (line == nullptr || value == nullptr || capacity == 0) {
+    return;
+  }
+
+  const char *colon = strchr(line, ':');
+  if (colon == nullptr) {
+    return;
+  }
+  const char *name_end = colon;
+  while (name_end > line && (name_end[-1] == ' ' || name_end[-1] == '\t')) {
+    --name_end;
+  }
+  if (!headerNameEquals(line, static_cast<size_t>(name_end - line), name)) {
+    return;
+  }
+
+  const char *start = colon + 1;
+  while (*start == ' ' || *start == '\t') {
+    ++start;
+  }
+  const char *end = start + strlen(start);
+  while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+    --end;
+  }
+
+  size_t length = static_cast<size_t>(end - start);
+  if (length >= capacity) {
+    length = capacity - 1;
+  }
+  memcpy(value, start, length);
+  value[length] = '\0';
+}
+
+// An empty CAMERA_API_KEY keeps the previous open behaviour. Otherwise the
+// request must carry exactly the configured X-API-Key value.
+bool requestAuthorized(const char *provided) {
+  const size_t expected_length = strlen(CAMERA_API_KEY);
+  if (expected_length == 0) {
+    return true;
+  }
+
+  const char *candidate = provided == nullptr ? "" : provided;
+  if (strlen(candidate) != expected_length) {
+    return false;
+  }
+
+  uint8_t difference = 0;
+  for (size_t i = 0; i < expected_length; ++i) {
+    difference |= static_cast<uint8_t>(candidate[i] ^ CAMERA_API_KEY[i]);
+  }
+  return difference == 0;
+}
+
 bool sendCameraUnavailable(WiFiClient &client) {
   static const char body[] = "camera frame unavailable\n";
   return sendHttpResponse(
@@ -429,10 +520,13 @@ bool sendCameraUnavailable(WiFiClient &client) {
       reinterpret_cast<const uint8_t *>(body), strlen(body));
 }
 
-bool readCameraRequest(WiFiClient &client, char *path, size_t path_capacity) {
-  if (path == nullptr || path_capacity == 0) {
+bool readCameraRequest(WiFiClient &client, char *path, size_t path_capacity,
+                       char *api_key, size_t api_key_capacity) {
+  if (path == nullptr || path_capacity == 0 || api_key == nullptr ||
+      api_key_capacity == 0) {
     return false;
   }
+  api_key[0] = '\0';
 
   char line[256];
   size_t line_length = 0;
@@ -477,6 +571,8 @@ bool readCameraRequest(WiFiClient &client, char *path, size_t path_capacity) {
         request_line_read = true;
       } else if (line_length == 0) {
         return true;
+      } else {
+        readHeaderValue(line, "x-api-key", api_key, api_key_capacity);
       }
       line_length = 0;
       continue;
@@ -614,7 +710,9 @@ void cameraClientTask(void *parameter) {
   client.setTimeout(2);
 
   char path[128];
-  if (!readCameraRequest(client, path, sizeof(path))) {
+  char api_key[128];
+  if (!readCameraRequest(client, path, sizeof(path), api_key,
+                         sizeof(api_key))) {
     static const char body[] = "bad request\n";
     sendHttpResponse(client, "400 Bad Request", "text/plain; charset=utf-8",
                      reinterpret_cast<const uint8_t *>(body), strlen(body));
@@ -626,6 +724,8 @@ void cameraClientTask(void *parameter) {
         "GET /health for status\n";
     sendHttpResponse(client, "200 OK", "text/plain; charset=utf-8",
                      reinterpret_cast<const uint8_t *>(body), strlen(body));
+  } else if (!requestAuthorized(api_key)) {
+    sendUnauthorized(client);
   } else if (strcmp(path, "/health") == 0) {
     char body[512];
     if (buildHealthJson(body, sizeof(body))) {

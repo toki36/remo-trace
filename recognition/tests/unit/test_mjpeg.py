@@ -2,6 +2,8 @@ from io import BytesIO
 from threading import Event
 from time import monotonic, sleep
 
+from urllib.request import Request
+
 from gesture_recognition.stream.mjpeg import iter_jpegs
 from gesture_recognition.stream.mjpeg import MjpegFrameSource
 
@@ -121,3 +123,52 @@ class _EmptyStream:
 
     def read(self, _size: int) -> bytes:
         return b""
+
+
+def test_mjpeg_source_sends_api_key_header_when_configured() -> None:
+    captured: dict[str, object] = {}
+    stream = _BlockingStream()
+
+    def opener(request, **_kwargs):
+        captured["request"] = request
+        return stream
+
+    source = MjpegFrameSource(
+        "http://camera/stream",
+        api_key="secret-key",
+        opener=opener,
+        stale_after_seconds=0.2,
+    )
+
+    source.start()
+    try:
+        assert _wait_until(lambda: "request" in captured)
+        request = captured["request"]
+        assert isinstance(request, Request)
+        assert request.full_url == "http://camera/stream"
+        assert request.get_header("X-api-key") == "secret-key"
+    finally:
+        stream.release.set()
+        source.stop()
+
+
+def test_mjpeg_source_keeps_url_without_api_key() -> None:
+    captured: dict[str, object] = {}
+
+    def opener(target, **_kwargs):
+        captured["target"] = target
+        return _EmptyStream()
+
+    source = MjpegFrameSource(
+        "http://camera/stream",
+        opener=opener,
+        reconnect_initial_seconds=0.2,
+        reconnect_max_seconds=0.2,
+    )
+
+    source.start()
+    try:
+        assert _wait_until(lambda: "target" in captured)
+        assert captured["target"] == "http://camera/stream"
+    finally:
+        source.stop()

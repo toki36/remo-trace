@@ -21,6 +21,7 @@ class Settings:
     camera_id: str
     camera_source: str | None
     go_api_url: str
+    camera_api_key: str = ""
     webcam_index: int | None = None
     webcam_profile: str = "micon"
     webcam_fps: float = 15.0
@@ -52,6 +53,7 @@ class Settings:
 
         camera_id = _required(values, "CAMERA_ID")
         camera_source = values.get("CAMERA_SOURCE", "").strip() or None
+        camera_api_key = values.get("CAMERA_API_KEY", "").strip()
         webcam_index = _optional_non_negative_int(values, "CAMERA_WEBCAM_INDEX")
         if camera_source is None and webcam_index is None:
             raise ConfigurationError(
@@ -131,6 +133,7 @@ class Settings:
         return cls(
             camera_id=camera_id,
             camera_source=camera_source,
+            camera_api_key=camera_api_key,
             go_api_url=go_api_url,
             webcam_index=webcam_index,
             webcam_profile=webcam_profile,
