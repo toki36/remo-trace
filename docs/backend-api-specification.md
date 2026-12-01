@@ -317,7 +317,7 @@ Content-Type: application/json
 GET /api/appliances/:id/state
 ```
 
-`id` は家電ID（文字列）。OpenAPI では `/api/appliances/{id}/state`。存在しないIDの場合は `404 Not Found`。
+`id` は家電ID（文字列）。OpenAPI では `/api/appliances/{id}/state`。IDが空または空白のみの場合は `400 Bad Request`（`{"error":"id is required"}`）、存在しないIDの場合は `404 Not Found`（`{"error":"resource not found"}`）。
 
 レスポンス `200 OK`（Tuya で制御先が1件の例）:
 
@@ -328,7 +328,10 @@ GET /api/appliances/:id/state
   "value": true,
   "switchCode": "switch",
   "source": "tuya",
-  "fetchedAt": "2026-12-01T06:00:00Z"
+  "fetchedAt": "2026-12-01T06:00:00Z",
+  "states": [
+    { "switchCode": "switch", "online": true, "value": true, "source": "tuya" }
+  ]
 }
 ```
 
@@ -338,7 +341,7 @@ GET /api/appliances/:id/state
 | `online` | boolean | 制御先のオンライン状態。制御先が1件ならその値、0件または2件以上なら `false`（`ESP32_IR` はコントローラーの状態） |
 | `value` | boolean \| null | 電源状態。不明・取得失敗時、制御先が2件以上のときは `null` |
 | `switchCode` | string | 状態を取得した電源DPコード。制御先が0件または2件以上のときは空文字 |
-| `source` | string | 状態の取得元。`tuya` / `dry-run` / `no-action` / `esp32-ir`。制御先が複数で取得元が異なるときは `mixed` |
+| `source` | string | 状態の取得元。`tuya` / `dry-run` / `no-action` / `esp32-ir` / `error`。制御先が複数で取得元が異なるときは `mixed` |
 | `error` | string | 取得に失敗した理由（任意）。失敗しても `200` で返る |
 | `fetchedAt` | string | 取得時刻（RFC 3339） |
 | `states` | array | 解決した制御先ごとの状態。空のときは省略 |
@@ -355,7 +358,8 @@ GET /api/appliances/:id/state
 
 動作:
 
-- 制御先が1件のときは、その値を `states` に加えてトップレベルの `online` / `value` / `switchCode` / `source` / `error` にも複製する（上の例）。
+- 制御先が1件でも `states` は付く（省略しない）。その値をトップレベルの `online` / `value` / `switchCode` / `source` / `error` にも複製する（上の例）。
+- 制御先の取得に失敗したときは、その要素の `source` が `error` になり、トップレベルにも複製される。制御先が複数ですべて失敗したときも、トップレベルの `source` は `error` になる。
 - 制御先が2件以上のときは、トップレベルの `online` は `false`、`value` は `null`、`switchCode` は空文字になり、個々の値は `states` を見る。`source` は全件同じならその値、異なれば `mixed`。
 - `TUYA_DRY_RUN=true` のときは実機へ問い合わせず、`states` の `source` が `dry-run`、`value` は `null` になる。
 - Tuya 側で失敗しても `200` を返し、`value` を `null`、`error` に理由を入れる（UI を止めないため）。
