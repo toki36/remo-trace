@@ -68,6 +68,20 @@ jobs:
         working-directory: recognition
         run: pytest
 
+  recognition-image:
+    name: recognition image (build / import)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: イメージを作成
+        run: docker build --tag remo-trace-recognition:ci ./recognition
+      - name: import と起動引数を確認
+        run: |
+          docker run --rm remo-trace-recognition:ci \
+            python -c "import gesture_recognition.main, gesture_recognition.worker, gesture_recognition.gestures.catalog; print('import ok')"
+          docker run --rm remo-trace-recognition:ci gesture-recognition --help
+
   compose:
     name: compose (起動と統合テスト)
     runs-on: ubuntu-latest
