@@ -16,6 +16,7 @@
 実行せず中断し、テストで作ったものだけ終了時に削除する）。Docker が無い環境ではこの指定を使う。
 
 専用スタックの起動や readiness の待機に失敗した場合も、作られたスタックを down -v で片付ける。
+down -v に失敗した場合は警告を出し、終了コード 1 で終わる。
 
 使い方:
     python3 scripts/integration/detection_flow.py
@@ -116,17 +117,20 @@ def start_isolated_backend() -> tuple[str, Callable[[], None]]:
 
     base_url = f"http://127.0.0.1:{backend_port}"
 
-    def stop() -> None:
+    def stop() -> bool:
+        """専用スタックを削除する。失敗したら False を返す。"""
         try:
-            compose("down", "-v", check=False)
+            result = compose("down", "-v", check=False)
+            return result.returncode == 0
         except SystemExit:
-            pass
+            return False
 
     # up が途中で失敗しても、作られたコンテナ・ネットワーク・ボリュームを片付ける。
     try:
         compose("up", "-d", "db", "backend")
     except SystemExit:
-        stop()
+        if not stop():
+            warn_stop_failed()
         raise
 
     return base_url, stop
@@ -139,6 +143,14 @@ def fail(message: str, status: int | None = None, body: dict | None = None) -> N
     if body:
         detail += f": {json.dumps(body, ensure_ascii=False)}"
     raise SystemExit(f"NG: {detail}")
+
+
+def warn_stop_failed() -> None:
+    print(
+        "NG: テスト専用スタックを削除できませんでした。"
+        " 残っているコンテナ・ネットワーク・ボリュームを docker compose down -v で確認してください",
+        file=sys.stderr,
+    )
 
 
 def find_binding(base_url: str, motion_id: str) -> dict | None:
@@ -257,7 +269,7 @@ def run_flow(base_url: str, sample_path: Path) -> int:
             f" (motionId={motion['id']}, actionId={original.get('actionId')},"
             f" cameraId={original.get('cameraId') or '(なし)'}, isEnabled={original.get('isEnabled')})。"
             " 既存の紐付けを変えないため、この backend ではテストを実行しません。"
-            " テストする場合は --base-url を付けずに専用スタックで実行するか、"
+            " テストする場合は API_BASE_URL を解除して --base-url を付けずに専用スタックで実行するか、"
             "対象モーションの紐付けを削除してから実行してください"
         )
 
@@ -314,6 +326,7 @@ def main() -> int:
     args = parser.parse_args()
 
     stop_backend = None
+    exit_code = 1
     try:
         if args.base_url:
             base_url = args.base_url.rstrip("/")
@@ -324,10 +337,12 @@ def main() -> int:
             print(f"テスト専用の backend を起動しました: {base_url}")
             # readiness の待機中に失敗しても、下の finally で専用スタックを片付ける。
             wait_until_ready(base_url, 180)
-        return run_flow(base_url, args.sample)
+        exit_code = run_flow(base_url, args.sample)
     finally:
-        if stop_backend is not None:
-            stop_backend()
+        if stop_backend is not None and not stop_backend():
+            warn_stop_failed()
+            exit_code = 1
+    return exit_code
 
 
 if __name__ == "__main__":
