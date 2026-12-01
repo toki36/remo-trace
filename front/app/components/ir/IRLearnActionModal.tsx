@@ -61,6 +61,15 @@ export function IRLearnActionModal({
     sessionRef.current = { id: sessionId, phase };
   }, [sessionId, phase]);
 
+  // 応答待ちの間にアンマウントされたかを判定する。
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const clearPolling = useCallback(() => {
     if (pollTimer.current) {
       clearInterval(pollTimer.current);
@@ -129,6 +138,11 @@ export function IRLearnActionModal({
     setErrorMessage(null);
     try {
       const session = await startIRLearning(applianceId, timeoutSeconds);
+      if (!mountedRef.current) {
+        // 画面を離れた後に応答が届いた場合も、開始した学習を止める。
+        stopLearning(session.sessionId);
+        return;
+      }
       setSessionId(session.sessionId);
       setPhase("learning");
     } catch (err) {
