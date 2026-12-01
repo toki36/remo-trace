@@ -79,8 +79,8 @@ COMPOSE_PROJECT_NAME=remo-trace-b FRONT_PORT=5273 BACKEND_PORT=8180 MOCK_IR_PORT
 ```
 
 `COMPOSE_PROJECT_NAME` はコンテナ名・ネットワーク名・ボリューム名の接頭辞になります。画面の API 接続先と
-CORS は `BACKEND_PORT` / `FRONT_PORT` に追従します。停止も同じ環境変数を付けて `docker compose down -v` を
-実行してください。
+CORS は `BACKEND_PORT` / `FRONT_PORT` に追従します。停止も同じ環境変数を付けて `docker compose down` を
+実行してください。DB のデータも消す場合は `docker compose down -v` です。
 
 ### 認識結果の見本を送る
 
