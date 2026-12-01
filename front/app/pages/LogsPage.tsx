@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   Descriptions,
@@ -13,7 +13,7 @@ import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useLogs } from "~/hooks/useLogs";
-import { appendOlderLogs, hasMoreLogs } from "~/lib/logs";
+import { appendOlderLogs, hasMoreLogs, mergeLogSnapshot } from "~/lib/logs";
 import { getLogs } from "~/services/backendApiClient";
 import type { ActionLog } from "~/types/backendApi";
 
@@ -68,15 +68,18 @@ const LOG_PAGE_SIZE = 200;
 export function LogsPage() {
   const { data: logs = [], isLoading } = useLogs(LOG_PAGE_SIZE);
   const [selectedLog, setSelectedLog] = useState<ActionLog | null>(null);
-  const [olderLogs, setOlderLogs] = useState<ActionLog[]>([]);
+  const [displayedLogs, setDisplayedLogs] = useState<ActionLog[]>([]);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [reachedOldest, setReachedOldest] = useState(false);
 
-  // Newest first: the live query result followed by older pages.
-  const displayedLogs = appendOlderLogs(logs, olderLogs);
+  // Keep the displayed range contiguous when a refetch (or SSE update) shifts
+  // the newest page while older pages are loaded.
+  useEffect(() => {
+    setDisplayedLogs((current) => mergeLogSnapshot(current, logs));
+  }, [logs]);
+
   const lastLogId = displayedLogs[displayedLogs.length - 1]?.id;
-  const canLoadOlder =
-    logs.length >= LOG_PAGE_SIZE || olderLogs.length > 0;
+  const canLoadOlder = displayedLogs.length >= LOG_PAGE_SIZE;
 
   const loadOlder = async () => {
     if (!lastLogId || loadingOlder) return;
@@ -86,7 +89,7 @@ export function LogsPage() {
         limit: LOG_PAGE_SIZE,
         before: lastLogId,
       });
-      setOlderLogs((current) => appendOlderLogs(current, older));
+      setDisplayedLogs((current) => appendOlderLogs(current, older));
       setReachedOldest(!hasMoreLogs(older.length, LOG_PAGE_SIZE));
     } catch (error) {
       message.error(

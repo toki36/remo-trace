@@ -1,7 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { ActionLog } from "~/types/backendApi";
-import { appendOlderLogs, hasMoreLogs, mergeLogList } from "./logs";
+import {
+  appendOlderLogs,
+  hasMoreLogs,
+  mergeLogList,
+  mergeLogSnapshot,
+} from "./logs";
 
 const createLog = (id: string): ActionLog => ({
   id,
@@ -55,5 +60,47 @@ describe("hasMoreLogs", () => {
     assert.equal(hasMoreLogs(200, 200), true);
     assert.equal(hasMoreLogs(199, 200), false);
     assert.equal(hasMoreLogs(0, 200), false);
+  });
+});
+
+describe("mergeLogSnapshot", () => {
+  const page = (ids: string[]) => ids.map((id) => createLog(id));
+  const ids = (logs: ActionLog[]) => logs.map((log) => log.id);
+
+  it("keeps the boundary log when new logs shift the newest page", () => {
+    const current = page(
+      Array.from({ length: 262 }, (_, index) => `log-${index}`),
+    );
+    const snapshot = page([
+      "log-new",
+      ...Array.from({ length: 199 }, (_, index) => `log-${index}`),
+    ]);
+
+    const merged = mergeLogSnapshot(current, snapshot);
+
+    assert.equal(merged.length, 263);
+    assert.deepEqual(
+      ids(merged),
+      ["log-new", ...Array.from({ length: 262 }, (_, index) => `log-${index}`)],
+    );
+    assert.ok(ids(merged).includes("log-199"));
+  });
+
+  it("keeps an unchanged snapshot as-is", () => {
+    const current = page(Array.from({ length: 4 }, (_, index) => `log-${index}`));
+    const snapshot = page(
+      Array.from({ length: 3 }, (_, index) => `log-${index}`),
+    );
+
+    assert.deepEqual(
+      ids(mergeLogSnapshot(current, snapshot)),
+      ["log-0", "log-1", "log-2", "log-3"],
+    );
+  });
+
+  it("returns the snapshot for the first load", () => {
+    const snapshot = page(["log-2", "log-1"]);
+
+    assert.deepEqual(ids(mergeLogSnapshot([], snapshot)), ["log-2", "log-1"]);
   });
 });
