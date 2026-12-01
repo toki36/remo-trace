@@ -123,6 +123,27 @@ def test_partial_download_is_removed_on_network_error(
     assert not list(tmp_path.glob("*.part"))
 
 
+def test_failed_redownload_keeps_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset: tuple[bytes, object]
+) -> None:
+    _, model = asset
+    destination = tmp_path / "model.task"
+    destination.write_bytes(b"broken")
+
+    def fail(url: str, timeout: float | None = None) -> io.BytesIO:
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(download_models, "urlopen", fail)
+    monkeypatch.setattr(download_models, "MODELS", {"model.task": model})
+
+    with pytest.raises(OSError):
+        download_models.download_models(tmp_path)
+
+    # 他の実行が保存したファイルを消さない（失敗時も元のファイルを残す）。
+    assert destination.read_bytes() == b"broken"
+    assert not list(tmp_path.glob("*.part"))
+
+
 def test_concurrent_downloads_do_not_share_temporary_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset: tuple[bytes, object]
 ) -> None:

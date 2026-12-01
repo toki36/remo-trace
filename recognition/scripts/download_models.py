@@ -98,8 +98,8 @@ def download_models(output_dir: Path) -> None:
             print(f"verified: {destination}")
             continue
         if destination.exists():
+            # 他の実行が正しいファイルを保存している場合があるので、消さずに置き換える。
             print(f"invalid: {destination} (sha256 mismatch, re-download)")
-            destination.unlink(missing_ok=True)
         _download(asset.url, destination, asset.sha256)
 
 
