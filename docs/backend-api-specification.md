@@ -359,7 +359,7 @@ GET /api/appliances/:id/state
 動作:
 
 - 制御先が1件でも `states` は付く（省略しない）。その値をトップレベルの `online` / `value` / `switchCode` / `source` / `error` にも複製する（上の例）。
-- 制御先の取得に失敗したときは、その要素の `source` が `error` になり、トップレベルにも複製される。制御先が複数ですべて失敗したときも、トップレベルの `source` は `error` になる。
+- 制御先の取得に失敗したときは、その要素の `source` が `error` になる。トップレベルへの複製は制御先が1件のときだけで、2件以上では複製しない（複数件は下の共通値または `mixed` の規則に従う）。
 - 制御先が2件以上のときは、トップレベルの `online` は `false`、`value` は `null`、`switchCode` は空文字になり、個々の値は `states` を見る。`source` は全件同じならその値、異なれば `mixed`。
 - `TUYA_DRY_RUN=true` のときは実機へ問い合わせず、`states` の `source` が `dry-run`、`value` は `null` になる。
 - Tuya 側で失敗しても `200` を返し、`value` を `null`、`error` に理由を入れる（UI を止めないため）。
