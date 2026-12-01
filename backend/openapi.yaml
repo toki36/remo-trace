@@ -74,7 +74,7 @@ paths:
   /api/appliances/{id}/state:
     get:
       summary: Get the current state of an appliance
-      description: Resolves the appliance actions to their provider devices and returns the state of each switchCode. A provider failure (for example Tuya) still answers 200 with value=null and the reason in error.
+      description: Resolves the appliance actions to their provider devices and returns the state of each resolved target. A provider failure (for example Tuya) still answers 200 with value=null and the reason in error. ESP32_IR appliances are not resolved through actions; their controller health is used instead.
       parameters:
         - $ref: "#/components/parameters/ApplianceId"
       responses:
@@ -83,6 +83,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ApplianceState" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
   /api/actions:
@@ -417,26 +419,29 @@ components:
           description: Optional for ESP32_IR; defaults to IR_CONTROLLER_ID. Invalid for TUYA.
     ApplianceState:
       type: object
-      description: Current state of an appliance. value is null when it cannot be determined. states holds one entry per switchCode and is omitted when empty.
+      description: Current state of an appliance. value is null when it cannot be determined. states holds one entry per resolved target (provider, deviceId, switchCode) and is omitted when empty. The top-level state fields copy the only entry when states has exactly one element; with two or more they are left unfilled (switchCode empty, value null, online false) and source summarizes the entries. ESP32_IR appliances are not resolved through actions and report only online from the controller health.
       required: [applianceId, online, value, switchCode, source, fetchedAt]
       properties:
         applianceId: { type: string }
-        online: { type: boolean }
+        online:
+          type: boolean
+          description: Copied from the only states entry; false when there is no entry or more than one.
         value:
           type: [boolean, "null"]
-          description: Null when the state is unknown or the provider failed.
+          description: Null when the state is unknown or the provider failed, or when states has more than one entry.
         switchCode:
           type: string
-          description: Primary switch code; empty when no action or target is available.
+          description: Copied from the only states entry; empty when there is no entry or more than one.
         source:
           type: string
-          description: Where the state came from, such as tuya, dry-run, no-action, esp32-ir, mixed, or error.
+          description: Where the state came from, such as tuya, dry-run, no-action, esp32-ir, or error. When states has two or more entries it is their shared source, or mixed when they differ.
         error:
           type: string
           description: Present when a provider call failed; the response is still 200.
         fetchedAt: { type: string, format: date-time }
         states:
           type: array
+          description: One entry per resolved target; the same switchCode can appear more than once when it comes from different devices.
           items: { $ref: "#/components/schemas/ApplianceSwitchState" }
     ApplianceSwitchState:
       type: object
