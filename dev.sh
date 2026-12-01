@@ -148,16 +148,18 @@ fi
 # --- ポート確保 ---------------------------------------------------------------
 free_port() {
   local port="$1"
-  # ポートを占有している Docker コンテナ(他プロジェクト)があれば停止する
+  # このスクリプトは Docker コンテナを起動しないため、ポートを占有している
+  # コンテナは他プロジェクトのもの。停止せず、名前とポートを知らせて終了する。
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     local names
     names=$(docker ps --filter "publish=$port" --format '{{.Names}}' 2>/dev/null || true)
     if [ -n "$names" ]; then
-      info "ポート $port を使用中のコンテナを停止します: $(echo "$names" | tr '\n' ' ')"
-      echo "$names" | xargs docker stop >/dev/null 2>&1 || true
+      err "ポート $port は Docker コンテナが使用中です: $(echo "$names" | tr '\n' ' ')"
+      err "他プロジェクトのコンテナは停止しません。対象のコンテナを止めるかポートを変更してください。"
+      exit 1
     fi
   fi
-  # それでも空かない場合は明示的にエラー
+  # 空かない場合は明示的にエラー
   local i
   for i in 1 2 3 4 5 6 7 8 9 10; do
     if ! lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
