@@ -4,6 +4,8 @@
 - 見本 JSON（既定: scripts/integration/detection-sample.json）を POST /internal/detections に送る
 - 操作が実行され、action_logs に記録が残ることを GET /api/logs で確認する
 - 同じ event_id をもう一度送り、status が duplicate になることを確認する
+- 実行前に見本のモーションの既存の紐付けを保存し、成功・失敗どちらでも終了時に元へ戻す
+  （既存が無ければ、テストで作った紐付けを削除する）
 
 外部ネットワーク・実機・Tuya の実認証情報は使わない。docker compose（issue #2 の構成）で
 起動した backend に対して実行する。
@@ -74,6 +76,39 @@ def fail(message: str, status: int | None = None, body: dict | None = None) -> N
     raise SystemExit(f"NG: {detail}")
 
 
+def find_binding(base_url: str, motion_id: str) -> dict | None:
+    """対象モーションの既存の紐付けを返す（無ければ None）。"""
+    status, body = request(base_url, "GET", "/api/bindings")
+    if status != 200:
+        fail("紐付け一覧を取得できません", status, body)
+    return next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
+
+
+def restore_binding(base_url: str, original: dict | None, created_id: str | None) -> bool:
+    """テスト前の紐付けへ戻す。失敗したらメッセージを出して False を返す。"""
+    if original is not None:
+        status, body = request(
+            base_url,
+            "POST",
+            "/api/bindings",
+            {
+                "motionId": original.get("motionId", ""),
+                "actionId": original.get("actionId", ""),
+                "cameraId": original.get("cameraId") or "",
+            },
+        )
+        if status not in (200, 201):
+            print(f"NG: 元の紐付けに戻せませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
+            return False
+        return True
+    if created_id:
+        status, body = request(base_url, "DELETE", f"/api/bindings/{created_id}")
+        if status not in (200, 204):
+            print(f"NG: テストで作った紐付けを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
+            return False
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"backend の URL（既定: {DEFAULT_BASE_URL}）")
@@ -99,33 +134,53 @@ def main() -> int:
     if motion is None:
         fail(f"motion_code={sample['motion_code']} のモーションが登録されていません", status, motions)
 
-    status, body = request(
-        base_url,
-        "POST",
-        "/api/bindings",
-        {"motionId": motion["id"], "actionId": ACTION_ID},
-    )
-    if status not in (200, 201):
-        fail("バインディングを作成できません", status, body)
+    # 実行前の紐付けを保存しておき、成功・失敗どちらでも終了時に元へ戻す。
+    original = find_binding(base_url, motion["id"])
+    if original is not None and original.get("isEnabled") is False:
+        print(
+            "警告: 既存の紐付けは無効（isEnabled=false）です。API では無効のまま戻せないため、テスト後は有効になります",
+            file=sys.stderr,
+        )
 
-    status, first = request(base_url, "POST", "/internal/detections", sample)
-    if status != 200 or first.get("status") != "executed":
-        fail("認識結果の見本が実行されません", status, first)
-    log = first.get("log") or {}
-    if log.get("eventId") != event_id or log.get("status") != "SUCCESS":
-        fail("操作ログが成功として返りません", status, first)
+    created_id = None
+    restore_failed = False
+    try:
+        status, body = request(
+            base_url,
+            "POST",
+            "/api/bindings",
+            {"motionId": motion["id"], "actionId": ACTION_ID},
+        )
+        if status not in (200, 201):
+            fail("バインディングを作成できません", status, body)
+        created_id = body.get("id")
 
-    status, logs = request(base_url, "GET", "/api/logs?limit=100")
-    if status != 200:
-        fail("操作ログを取得できません", status, logs)
-    stored = [item for item in logs.get("logs", []) if item.get("eventId") == event_id]
-    if not stored or stored[0].get("status") != "SUCCESS":
-        fail(f"action_logs に {event_id} の記録が残っていません", status, logs)
+        status, first = request(base_url, "POST", "/internal/detections", sample)
+        if status != 200 or first.get("status") != "executed":
+            fail("認識結果の見本が実行されません", status, first)
+        log = first.get("log") or {}
+        if log.get("eventId") != event_id or log.get("status") != "SUCCESS":
+            fail("操作ログが成功として返りません", status, first)
 
-    status, second = request(base_url, "POST", "/internal/detections", sample)
-    if status != 200 or second.get("status") != "duplicate":
-        fail("同じ event_id の再送が duplicate になりません", status, second)
+        status, logs = request(base_url, "GET", "/api/logs?limit=100")
+        if status != 200:
+            fail("操作ログを取得できません", status, logs)
+        stored = [item for item in logs.get("logs", []) if item.get("eventId") == event_id]
+        if not stored or stored[0].get("status") != "SUCCESS":
+            fail(f"action_logs に {event_id} の記録が残っていません", status, logs)
 
+        status, second = request(base_url, "POST", "/internal/detections", sample)
+        if status != 200 or second.get("status") != "duplicate":
+            fail("同じ event_id の再送が duplicate になりません", status, second)
+    finally:
+        if created_id is not None:
+            if restore_binding(base_url, original, created_id):
+                print("紐付けを元に戻しました")
+            else:
+                restore_failed = True
+
+    if restore_failed:
+        return 1
     print(f"OK: event_id={event_id} で操作ログ SUCCESS を記録し、再送は duplicate になりました")
     return 0
 
