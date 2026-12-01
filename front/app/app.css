@@ -13,3 +13,9 @@ body {
   background: #141414;
   color: rgba(255, 255, 255, 0.85);
 }
+
+/* クリックできるサマリーカードをキーボードで操作したときのフォーカス表示 */
+.summary-card-clickable:focus-visible {
+  outline: 2px solid #1677ff;
+  outline-offset: 2px;
+}
