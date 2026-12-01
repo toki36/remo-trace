@@ -194,6 +194,12 @@ cmd_backend() {
 
 cmd_front() {
   cd "$ROOT_DIR/front"
+  # このスクリプトで backend を起動するときだけ、その PORT に合わせて API の接続先を渡す。
+  # --no-backend では Vite の既存設定（front/.env、.env.local）と既定値をそのまま使う。
+  # 外から VITE_API_BASE_URL を指定した場合は、そちらを優先する。
+  if [ "$START_BACKEND" -eq 1 ] && [ -z "${VITE_API_BASE_URL:-}" ]; then
+    export VITE_API_BASE_URL="http://127.0.0.1:${BACKEND_PORT}"
+  fi
   exec npm run dev
 }
 

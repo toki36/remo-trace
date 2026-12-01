@@ -6,6 +6,15 @@ on:
     branches:
       - main
 
+# checkout とビルドだけなので、GITHUB_TOKEN は読み取りに絞る。
+permissions:
+  contents: read
+
+# 同じ ref へ続けて push したときは、古い実行を打ち切る。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     name: backend (go vet / go test)
