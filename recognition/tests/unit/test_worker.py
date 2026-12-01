@@ -293,13 +293,19 @@ def test_worker_drops_oldest_event_when_queue_is_full(caplog) -> None:
 
 def test_worker_drops_non_retryable_delivery_and_continues() -> None:
     stop = Event()
-    source = ScriptedSource(stop, frames=2)
+    source = ScriptedSource(stop, frames=2, stop_after_reads=100_000)
     client = NonRetryableOnceClient()
     worker = _worker(stop, source, client)
 
-    worker.run(stop)
-    if worker._sender is not None:
-        worker._sender.join(timeout=5)
+    runner = Thread(target=worker.run, args=(stop,), daemon=True)
+    runner.start()
+    try:
+        assert _wait_for(lambda: len(client.delivered) == 1)
+    finally:
+        stop.set()
+        runner.join(timeout=5)
+        if worker._sender is not None:
+            worker._sender.join(timeout=5)
 
     assert len(client.attempts) == 2
     assert client.delivered == [client.attempts[1]]

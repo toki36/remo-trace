@@ -79,31 +79,6 @@ class RecognitionWorker:
             if self._pending and self._pending[0].event_id == event.event_id:
                 self._pending.popleft()
 
-    def _send_event(self, event: DetectionEvent) -> None:
-        try:
-            self._client.send(event)
-        except NonRetryableDeliveryError as exc:
-            # 4xx は再送しても通らない。先頭に残して後続を塞がず、捨てる。
-            logger.error(
-                "detection delivery rejected permanently, dropping event "
-                "camera_id=%s motion_code=%s event_id=%s error=%s",
-                self.camera_id,
-                event.motion_code,
-                event.event_id,
-                exc,
-            )
-        except DeliveryError as exc:
-            logger.error(
-                "detection delivery failed camera_id=%s motion_code=%s "
-                "event_id=%s queued=%d error=%s",
-                self.camera_id,
-                event.motion_code,
-                event.event_id,
-                len(self._pending),
-                exc,
-            )
-            self._queue_event(event)
-
     def _delivery_loop(self, stop: Event) -> None:
         delay = _RETRY_INITIAL_SECONDS
         while not stop.is_set():
@@ -187,7 +162,10 @@ class RecognitionWorker:
                         confidence=detection.confidence,
                         detected_at=landmarks.captured_at,
                     )
-                    self._send_event(event)
+                    # 送信は配信スレッドに任せる。ここで同期送信すると、
+                    # 再送待ちの古いイベントを追い越したり、障害中に
+                    # フレーム処理をブロックしたりする。
+                    self._queue_event(event)
                 if stop.is_set():
                     break
         finally:
