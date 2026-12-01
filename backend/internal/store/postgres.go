@@ -278,6 +278,24 @@ func (p *Postgres) CreateBinding(ctx context.Context, input domain.CreateBinding
 	return item, mapPostgresError(err)
 }
 
+func (p *Postgres) UpdateBinding(ctx context.Context, id string, isEnabled bool) (domain.MotionBinding, error) {
+	var item domain.MotionBinding
+	err := p.pool.QueryRow(ctx, `
+		UPDATE motion_bindings SET is_enabled = $2
+		WHERE id = $1
+		RETURNING id, COALESCE(camera_id, ''), motion_id, action_id, is_enabled, created_at`,
+		id, isEnabled).Scan(
+		&item.ID, &item.CameraID, &item.MotionID, &item.ActionID, &item.IsEnabled, &item.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.MotionBinding{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.MotionBinding{}, mapPostgresError(err)
+	}
+	return item, nil
+}
+
 func (p *Postgres) DeleteAction(ctx context.Context, id string) error {
 	tag, err := p.pool.Exec(ctx, `DELETE FROM appliance_actions WHERE id = $1`, id)
 	if err != nil {
