@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""認識結果の見本から操作記録までの流れを、起動済みの backend で確認する統合テスト。
+"""認識結果の見本から操作記録までの流れを、テスト専用の backend で確認する統合テスト。
+
+既定では docker compose でテスト専用のプロジェクト（DB・backend・mock-ir、空きポート）を
+起動して実行し、終了時に `docker compose down -v` で削除する。共有の開発 DB には書き込まない。
 
 - 見本 JSON（既定: scripts/integration/detection-sample.json）を POST /internal/detections に送る
 - 操作が実行され、action_logs に記録が残ることを GET /api/logs で確認する
 - 同じ event_id をもう一度送り、status が duplicate になることを確認する
-- 実行前に見本のモーションの既存の紐付けを取得し、既存があればテストは上書きせずに中断する
-  （API では isEnabled や last_executed_at を元の値に戻せないため）
-- 既存が無ければテスト専用のアクションを作り、そのアクションを指す紐付けだけを
-  成功・失敗どちらでも終了時に削除する（作成の応答を受け取れなかった場合も、
-  紐付けの actionId がテスト用アクションと一致するときだけ削除する）
+- テスト専用のアクションを作り、そのアクションを指す紐付けだけを成功・失敗どちらでも
+  終了時に削除する（作成の応答を受け取れなかった場合も actionId で判定する）
 
-外部ネットワーク・実機・Tuya の実認証情報は使わない。docker compose（issue #2 の構成）で
-起動した backend に対して実行する。
+外部ネットワーク・実機・Tuya の実認証情報は使わない。Docker と Docker Compose v2 が必要。
+起動済みの backend を使う場合は --base-url を指定する（その backend の DB を書き換えるため、
+既存の紐付けがある場合は実行せず中断する）。
 
 使い方:
-    docker compose up -d --build
-    python3 scripts/integration/detection_flow.py --wait 120
+    python3 scripts/integration/detection_flow.py
+    python3 scripts/integration/detection_flow.py --base-url http://127.0.0.1:8080 --wait 120
 """
 
 from __future__ import annotations
@@ -23,13 +24,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
-DEFAULT_BASE_URL = os.environ.get("API_BASE_URL", "http://127.0.0.1:8080")
 DEFAULT_SAMPLE = Path(__file__).with_name("detection-sample.json")
 
 
@@ -66,6 +69,58 @@ def wait_until_ready(base_url: str, seconds: int) -> None:
             last_error = str(error)
         time.sleep(1)
     raise SystemExit(f"backend が {seconds} 秒以内に応答しません: {last_error}")
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def start_isolated_backend() -> tuple[str, Callable[[], None]]:
+    """テスト専用の compose プロジェクト（db・backend・mock-ir）を起動する。"""
+    root = Path(__file__).resolve().parents[2]
+    project = f"remo-trace-integration-{time.time_ns()}"
+    backend_port = free_port()
+    env = dict(os.environ)
+    env.update(
+        {
+            "COMPOSE_PROJECT_NAME": project,
+            "BACKEND_PORT": str(backend_port),
+            "MOCK_IR_PORT": str(free_port()),
+            "FRONT_PORT": str(free_port()),
+        }
+    )
+
+    def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(
+                ["docker", "compose", *args],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=check,
+            )
+        except FileNotFoundError:
+            raise SystemExit("NG: docker が見つかりません。--base-url で起動済み backend を指定してください")
+        except subprocess.TimeoutExpired:
+            raise SystemExit("NG: テスト用 backend の docker compose がタイムアウトしました")
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or "").strip()
+            raise SystemExit(f"NG: テスト用 backend を起動できません: {detail}")
+
+    compose("up", "-d", "db", "backend")
+    base_url = f"http://127.0.0.1:{backend_port}"
+
+    def stop() -> None:
+        try:
+            compose("down", "-v", check=False)
+        except SystemExit:
+            pass
+
+    return base_url, stop
 
 
 def fail(message: str, status: int | None = None, body: dict | None = None) -> None:
@@ -169,23 +224,12 @@ def cleanup_test(base_url: str, motion_id: str, action_id: str) -> bool:
     return ok
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"backend の URL（既定: {DEFAULT_BASE_URL}）")
-    parser.add_argument("--sample", type=Path, default=DEFAULT_SAMPLE, help="認識結果の見本 JSON")
-    parser.add_argument("--wait", type=int, default=0, help="起動を待つ秒数（0 なら待たない）")
-    args = parser.parse_args()
-
-    base_url = args.base_url.rstrip("/")
-    if args.wait:
-        wait_until_ready(base_url, args.wait)
-
-    sample = json.loads(args.sample.read_text(encoding="utf-8"))
+def run_flow(base_url: str, sample_path: Path) -> int:
+    sample = json.loads(sample_path.read_text(encoding="utf-8"))
     # 再実行しても duplicate にならないよう、event_id を毎回ずらす。
     event_id = f"{sample['event_id']}-{time.time_ns()}"
     sample["event_id"] = event_id
 
-    # 見本のモーションに操作を割り当てる（同じ割り当ての再送は上書き）。
     # /internal/detections はモーションの code を受け取るが、バインディングは id を使う。
     status, motions = request(base_url, "GET", "/api/motions")
     if status != 200:
@@ -195,14 +239,16 @@ def main() -> int:
         fail(f"motion_code={sample['motion_code']} のモーションが登録されていません", status, motions)
 
     # 既存の紐付けは API で完全には元へ戻せない（isEnabled を無効のまま保てず、
-    # last_executed_at も任意の値に戻せない）。そのため、既存があれば上書きせずに中断する。
+    # last_executed_at も任意の値に戻せない）。--base-url で共有 backend を指定した
+    # 場合に既存があれば、上書きせずに中断する。
     original = find_binding(base_url, motion["id"])
     if original is not None:
         fail(
             "対象モーションには既に紐付けがあるため、実行せずに中断しました"
             f" (motionId={motion['id']}, actionId={original.get('actionId')},"
             f" cameraId={original.get('cameraId') or '(なし)'}, isEnabled={original.get('isEnabled')})。"
-            " 既存の紐付けを変えないため、まっさらな DB で実行するか、紐付けを削除してから実行してください"
+            " 既存の紐付けを変えないため、まっさらな DB（docker compose down -v のあと起動）で実行するか、"
+            "紐付けを削除してから実行してください"
         )
 
     create_attempted = False
@@ -248,6 +294,30 @@ def main() -> int:
         return 1
     print(f"OK: event_id={event_id} で操作ログ SUCCESS を記録し、再送は duplicate になりました")
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base-url", default=os.environ.get("API_BASE_URL") or None, help="起動済み backend の URL（省略時はテスト専用の compose スタックを起動）")
+    parser.add_argument("--sample", type=Path, default=DEFAULT_SAMPLE, help="認識結果の見本 JSON")
+    parser.add_argument("--wait", type=int, default=0, help="--base-url の backend を待つ秒数（0 なら待たない）")
+    args = parser.parse_args()
+
+    stop_backend = None
+    if args.base_url:
+        base_url = args.base_url.rstrip("/")
+        if args.wait:
+            wait_until_ready(base_url, args.wait)
+    else:
+        base_url, stop_backend = start_isolated_backend()
+        print(f"テスト専用の backend を起動しました: {base_url}")
+        wait_until_ready(base_url, 180)
+
+    try:
+        return run_flow(base_url, args.sample)
+    finally:
+        if stop_backend is not None:
+            stop_backend()
 
 
 if __name__ == "__main__":
