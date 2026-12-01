@@ -106,6 +106,26 @@ jobs:
           curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
             -o /tmp/remo-trace-front.html http://127.0.0.1:5173/
           grep -q "Smart Home Dashboard" /tmp/remo-trace-front.html
+      - name: 各画面の起動・応答確認
+        run: |
+          check_page() {
+            local path="$1" heading="$2" file
+            file="/tmp/remo-trace-page$(echo "$path" | tr '/' '-').html"
+            if ! curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
+              -o "$file" "http://127.0.0.1:5173$path"; then
+              echo "NG: $path を取得できませんでした（200 以外または接続不可）" >&2
+              exit 1
+            fi
+            if ! grep -q "$heading" "$file"; then
+              echo "NG: $path の HTML に「$heading」がありません" >&2
+              exit 1
+            fi
+            echo "OK: $path ($heading)"
+          }
+          check_page "/motions" "Motions"
+          check_page "/devices" "Devices"
+          check_page "/bindings" "Binding Management"
+          check_page "/logs" "Action Logs"
       - name: 偽の赤外線端末の起動・応答確認
         run: |
           curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
