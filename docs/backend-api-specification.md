@@ -615,6 +615,18 @@ GET /api/logs?limit=100
 - 最大: 500件
 - 新しいログから順に返す
 
+過去方向へのページング:
+
+```http
+GET /api/logs?limit=100&before=log-xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx
+```
+
+- `before` に指定したログより古いログを、新しい順に `limit` 件返す（指定したログ自体は含まない）。
+- 続きを取得するときは、直前のレスポンスの最後（最も古い）ログの `id` を `before` に指定する。
+- `limit` の既定値100・範囲1〜500は `before` を指定しても同じ。
+- `before` を省略すると最新から返す。
+- `before` が128文字を超える場合と、存在しないログIDの場合（このAPIが返した `id` 以外）は `400 Bad Request` を返す。エラー本文は `{"error":"before must be a log id returned by this endpoint"}`。
+
 レスポンス `200 OK`:
 
 ```json
