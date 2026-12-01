@@ -11,8 +11,11 @@
   終了時に削除する（作成の応答を受け取れなかった場合も actionId で判定する）
 
 外部ネットワーク・実機・Tuya の実認証情報は使わない。Docker と Docker Compose v2 が必要。
-起動済みの backend を使う場合は --base-url を指定する（その backend の DB を書き換えるため、
-既存の紐付けがある場合は実行せず中断する）。
+起動済みの backend を使うのは --base-url または環境変数 API_BASE_URL を指定した場合だけ。
+その backend の DB には、テスト用のアクションと紐付けを一時的に作る（既存の紐付けがあれば
+実行せず中断し、テストで作ったものだけ終了時に削除する）。Docker が無い環境ではこの指定を使う。
+
+専用スタックの起動や readiness の待機に失敗した場合も、作られたスタックを down -v で片付ける。
 
 使い方:
     python3 scripts/integration/detection_flow.py
@@ -111,7 +114,6 @@ def start_isolated_backend() -> tuple[str, Callable[[], None]]:
             detail = (error.stderr or error.stdout or "").strip()
             raise SystemExit(f"NG: テスト用 backend を起動できません: {detail}")
 
-    compose("up", "-d", "db", "backend")
     base_url = f"http://127.0.0.1:{backend_port}"
 
     def stop() -> None:
@@ -119,6 +121,13 @@ def start_isolated_backend() -> tuple[str, Callable[[], None]]:
             compose("down", "-v", check=False)
         except SystemExit:
             pass
+
+    # up が途中で失敗しても、作られたコンテナ・ネットワーク・ボリュームを片付ける。
+    try:
+        compose("up", "-d", "db", "backend")
+    except SystemExit:
+        stop()
+        raise
 
     return base_url, stop
 
@@ -247,8 +256,9 @@ def run_flow(base_url: str, sample_path: Path) -> int:
             "対象モーションには既に紐付けがあるため、実行せずに中断しました"
             f" (motionId={motion['id']}, actionId={original.get('actionId')},"
             f" cameraId={original.get('cameraId') or '(なし)'}, isEnabled={original.get('isEnabled')})。"
-            " 既存の紐付けを変えないため、まっさらな DB（docker compose down -v のあと起動）で実行するか、"
-            "紐付けを削除してから実行してください"
+            " 既存の紐付けを変えないため、この backend ではテストを実行しません。"
+            " テストする場合は --base-url を付けずに専用スタックで実行するか、"
+            "対象モーションの紐付けを削除してから実行してください"
         )
 
     create_attempted = False
@@ -304,16 +314,16 @@ def main() -> int:
     args = parser.parse_args()
 
     stop_backend = None
-    if args.base_url:
-        base_url = args.base_url.rstrip("/")
-        if args.wait:
-            wait_until_ready(base_url, args.wait)
-    else:
-        base_url, stop_backend = start_isolated_backend()
-        print(f"テスト専用の backend を起動しました: {base_url}")
-        wait_until_ready(base_url, 180)
-
     try:
+        if args.base_url:
+            base_url = args.base_url.rstrip("/")
+            if args.wait:
+                wait_until_ready(base_url, args.wait)
+        else:
+            base_url, stop_backend = start_isolated_backend()
+            print(f"テスト専用の backend を起動しました: {base_url}")
+            # readiness の待機中に失敗しても、下の finally で専用スタックを片付ける。
+            wait_until_ready(base_url, 180)
         return run_flow(base_url, args.sample)
     finally:
         if stop_backend is not None:
