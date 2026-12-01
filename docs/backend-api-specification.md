@@ -153,6 +153,7 @@ http://localhost:5173
 | `POST` | `/api/appliances/:id/ir/test` | 赤外線LEDテスト | フロント |
 | `GET` | `/api/bindings` | モーション紐付け一覧 | フロント |
 | `POST` | `/api/bindings` | モーション紐付け作成・更新 | フロント |
+| `PATCH` | `/api/bindings/:id` | モーション紐付けの有効・無効切り替え | フロント |
 | `DELETE` | `/api/bindings/:id` | モーション紐付け削除 | フロント |
 | `GET` | `/api/logs` | 操作ログ一覧 | フロント |
 | `GET` | `/api/logs/stream` | 操作ログのSSE通知 | フロント |
@@ -584,6 +585,44 @@ Content-Type: application/json
 - すでに紐付けがある場合は `actionId` を更新
 - 更新の場合もHTTPステータスは `201 Created`
 - 更新時はクールダウン状態をリセット
+
+### 5.10.1 モーション紐付けの有効・無効切り替え
+
+```http
+PATCH /api/bindings/:id
+Content-Type: application/json
+```
+
+`id` は紐付けID。紐付けの有効・無効だけを変更する。
+
+リクエスト:
+
+```json
+{
+  "isEnabled": false
+}
+```
+
+レスポンス `200 OK`:
+
+```json
+{
+  "id": "binding-xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx",
+  "cameraId": "demo-camera-1",
+  "motionId": "motion-pose-right-hand-up",
+  "actionId": "action-plug-a-on",
+  "isEnabled": false,
+  "createdAt": "2026-08-05T03:00:00Z"
+}
+```
+
+動作:
+
+- `isEnabled` は必須（boolean）。省略・型違い・未定義フィールドがある場合は `400 Bad Request`
+- `Content-Type` が `application/json` でない場合は `415 Unsupported Media Type`、本文がJSONとして不正な場合も `400 Bad Request`
+- 指定したIDの紐付けが無い場合は `404 Not Found`
+- `isEnabled: false` の紐付けは、そのモーションの認識結果が届いても操作を実行しない（検出結果の `status` は `rejected`）
+- `motionId` と `actionId` は変更しない（付け替えは `POST /api/bindings`）
 
 ### 5.11 モーション紐付け削除
 

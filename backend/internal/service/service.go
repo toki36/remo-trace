@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -162,7 +163,24 @@ func (s *Service) CreateAction(ctx context.Context, input domain.CreateActionInp
 	if appliance.EffectiveControlProvider() != input.ProviderType {
 		return domain.Action{}, fmt.Errorf("%w: action provider %s does not match appliance provider %s", ErrInvalidAction, input.ProviderType, appliance.EffectiveControlProvider())
 	}
-	action := domain.Action{ApplianceID: input.ApplianceID, Name: input.Name, ProviderType: input.ProviderType, Params: input.Params}
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return domain.Action{}, fmt.Errorf("%w: name is required", ErrInvalidAction)
+	}
+	if len([]rune(name)) > 100 {
+		return domain.Action{}, fmt.Errorf("%w: name must be at most 100 characters", ErrInvalidAction)
+	}
+	actions, err := s.store.ListActions(ctx, input.ApplianceID)
+	if err != nil {
+		return domain.Action{}, err
+	}
+	for _, existing := range actions {
+		if strings.EqualFold(strings.TrimSpace(existing.Name), name) {
+			return domain.Action{}, ErrDuplicateAction
+		}
+	}
+	input.Name = name
+	action := domain.Action{ApplianceID: input.ApplianceID, Name: name, ProviderType: input.ProviderType, Params: input.Params}
 	if err := s.executor.Validate(action); err != nil {
 		return domain.Action{}, fmt.Errorf("%w: %v", ErrInvalidAction, err)
 	}

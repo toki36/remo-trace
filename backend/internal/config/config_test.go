@@ -89,3 +89,46 @@ func clearEnvironment(t *testing.T) {
 		t.Setenv(key, "")
 	}
 }
+
+func TestLoadAcceptsPORT(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty uses default", raw: "", want: "8080"},
+		{name: "custom value", raw: "9090", want: "9090"},
+		{name: "lower bound", raw: "1", want: "1"},
+		{name: "upper bound", raw: "65535", want: "65535"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnvironment(t)
+			t.Setenv("TUYA_DRY_RUN", "true")
+			t.Setenv("PORT", tc.raw)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.Port != tc.want {
+				t.Fatalf("Port = %q, want %q", cfg.Port, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidPORT(t *testing.T) {
+	for _, raw := range []string{"abc", "0", "65536", "8080x"} {
+		t.Run(raw, func(t *testing.T) {
+			clearEnvironment(t)
+			t.Setenv("TUYA_DRY_RUN", "true")
+			t.Setenv("PORT", raw)
+
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "PORT") {
+				t.Fatalf("Load() error = %v, want PORT error", err)
+			}
+		})
+	}
+}

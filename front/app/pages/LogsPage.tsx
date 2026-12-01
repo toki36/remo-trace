@@ -169,6 +169,13 @@ export function LogsPage() {
         }}
         onRow={(record) => ({
           onClick: () => setSelectedLog(record),
+          onKeyDown: (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            setSelectedLog(record);
+          },
+          tabIndex: 0,
+          "aria-label": `${record.motionName ?? record.motionCode} の操作ログ詳細を開く`,
           style: { cursor: "pointer" },
         })}
       />

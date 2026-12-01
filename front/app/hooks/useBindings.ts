@@ -1,6 +1,10 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { MotionBinding, CreateBindingRequest } from "~/types/backendApi";
-import { deleteBinding, request } from "~/services/backendApiClient";
+import {
+  deleteBinding,
+  request,
+  updateBinding,
+} from "~/services/backendApiClient";
 import { queryKeys } from "./queryKeys";
 
 export function useBindings() {
@@ -22,6 +26,23 @@ export function useCreateBinding() {
         method: "POST",
         body: JSON.stringify(input),
       }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.bindings });
+    },
+  });
+}
+
+export function useUpdateBinding() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      bindingId,
+      isEnabled,
+    }: {
+      bindingId: string;
+      isEnabled: boolean;
+    }) => updateBinding(bindingId, isEnabled),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.bindings });
     },
