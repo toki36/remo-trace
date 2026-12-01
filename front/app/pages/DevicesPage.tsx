@@ -14,7 +14,7 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import { PlusOutlined } from "@ant-design/icons";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import dayjs from "dayjs";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useAppliances, useCreateAppliance } from "~/hooks/useAppliances";
@@ -48,7 +48,7 @@ export function DevicesPage() {
       dataIndex: "name",
       key: "name",
       render: (name: string, record: Appliance) => (
-        <a onClick={() => navigate(`/devices/${record.id}`)}>{name}</a>
+        <Link to={`/devices/${record.id}`}>{name}</Link>
       ),
     },
     {
