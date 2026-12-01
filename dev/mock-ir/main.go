@@ -88,6 +88,11 @@ type server struct {
 	// captureAt は見本の受信が成立する時刻。ゼロ値は「受信しない設定」。
 	captureAt  time.Time
 	guardUntil time.Time
+	// timedOut は、受信が成立しないまま期限を過ぎたことを status で1回だけ伝えるための印。
+	timedOut bool
+
+	// now はテストで時刻を進めるために差し替える。
+	now func() time.Time
 
 	sent []sentRecord
 }
@@ -125,8 +130,22 @@ func main() {
 		apiKey:       apiKey,
 		captureDelay: time.Duration(delay) * time.Millisecond,
 		phase:        phaseNone,
+		now:          time.Now,
 	}
 
+	log.Printf("mock infrared controller listening on :%s (capture delay %s)", port, s.captureDelay)
+	httpServer := &http.Server{
+		Addr:              ":" + port,
+		Handler:           s.routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("serve: %v", err)
+	}
+}
+
+// routes は API のルーティング。テストからも同じものを使う。
+func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.auth(s.health))
 	mux.HandleFunc("POST /api/send/signal", s.auth(s.sendSignal))
@@ -136,16 +155,7 @@ func main() {
 	mux.HandleFunc("POST /api/test/ir", s.auth(s.testIR))
 	// 契約外。送信の記録を確認するための開発用エンドポイント。
 	mux.HandleFunc("GET /api/mock/sends", s.auth(s.listSends))
-
-	log.Printf("mock infrared controller listening on :%s (capture delay %s)", port, s.captureDelay)
-	httpServer := &http.Server{
-		Addr:              ":" + port,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("serve: %v", err)
-	}
+	return mux
 }
 
 // auth は契約 2.1 の API キー確認。X-API-Key か Bearer のどちらかを受け付ける。
@@ -167,6 +177,7 @@ func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
+	s.advanceLocked(s.now())
 	state := stateIdle
 	if s.phase == phaseLearning {
 		state = stateLearning
@@ -202,13 +213,18 @@ func (s *server) sendSignal(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	s.advanceLocked(now)
 	if s.phase == phaseLearning {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Sending is disabled while learning")
 		return
 	}
-	s.guardUntil = time.Now().Add(sendGuard)
+	// 期限切れを status で報告する前でも送信は成功させる。送信した以上、
+	// その学習セッションのタイムアウトはもう報告しない。
+	s.timedOut = false
+	s.guardUntil = now.Add(sendGuard)
 	s.sent = append(s.sent, sentRecord{
-		At:       time.Now().UTC(),
+		At:       now.UTC(),
 		Repeat:   input.Repeat,
 		Protocol: input.Signal.Protocol,
 		Code:     input.Signal.Code,
@@ -243,6 +259,8 @@ func (s *server) startLearning(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	s.advanceLocked(now)
 	if s.phase == phaseLearning {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Learning is already in progress")
 		return
@@ -250,7 +268,8 @@ func (s *server) startLearning(w http.ResponseWriter, r *http.Request) {
 	// 新しい学習は以前の受信結果を破棄する（契約 7 章）。
 	s.phase = phaseLearning
 	s.capture = nil
-	s.learnStartedAt = time.Now()
+	s.timedOut = false
+	s.learnStartedAt = now
 	s.learnUntil = s.learnStartedAt.Add(time.Duration(timeout) * time.Second)
 	// 受信の成立時刻は学習開始時に決める。状態確認が遅れても、
 	// 期限内に成立した受信を取りこぼさない。
@@ -265,24 +284,10 @@ func (s *server) startLearning(w http.ResponseWriter, r *http.Request) {
 func (s *server) learningStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
+	now := s.now()
+	s.advanceLocked(now)
 	switch s.phase {
 	case phaseLearning:
-		// 受信の成立時刻を過ぎていれば、期限を過ぎた後でも captured を返す。
-		if !s.captureAt.IsZero() && !now.Before(s.captureAt) {
-			s.captureSeq++
-			s.capture = &capture{CaptureID: fmt.Sprintf("capture-%d", s.captureSeq), Signal: sampleSignal}
-			s.phase = phaseCaptured
-			writeCaptured(w, s.capture)
-			return
-		}
-		if !now.Before(s.learnUntil) {
-			// 契約 4 章: タイムアウト後は自動的に idle へ戻る。
-			s.phase = phaseNone
-			s.capture = nil
-			writeLearnTimeout(w)
-			return
-		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"state":     stateLearning,
@@ -293,6 +298,12 @@ func (s *server) learningStatus(w http.ResponseWriter, r *http.Request) {
 		// 送信後も同じ受信結果を返す。次の learn/start か stop まで保持する。
 		writeCaptured(w, s.capture)
 	default:
+		if s.timedOut {
+			// 受信が成立しないまま期限を過ぎたことを1回だけ伝える。
+			s.timedOut = false
+			writeLearnTimeout(w)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateIdle, "capture": nil})
 	}
 }
@@ -302,6 +313,7 @@ func (s *server) stopLearning(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.phase = phaseNone
 	s.capture = nil
+	s.timedOut = false
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateIdle})
 }
@@ -309,11 +321,34 @@ func (s *server) stopLearning(w http.ResponseWriter, r *http.Request) {
 func (s *server) testIR(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.advanceLocked(s.now())
 	if s.phase == phaseLearning {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Sending is disabled while learning")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateIdle})
+}
+
+// advanceLocked は時刻に基づいて学習状態を確定する。s.mu を保持したまま呼ぶ。
+// status を呼ばなくても、送信や health など学習状態を見るすべての経路で
+// 期限切れ・受信成立を反映するために使う。
+func (s *server) advanceLocked(now time.Time) {
+	if s.phase != phaseLearning {
+		return
+	}
+	// 受信の成立時刻を過ぎていれば、期限を過ぎた後でも captured にする。
+	if !s.captureAt.IsZero() && !now.Before(s.captureAt) {
+		s.captureSeq++
+		s.capture = &capture{CaptureID: fmt.Sprintf("capture-%d", s.captureSeq), Signal: sampleSignal}
+		s.phase = phaseCaptured
+		return
+	}
+	if !now.Before(s.learnUntil) {
+		// 契約 4 章: タイムアウト後は自動的に idle へ戻る。
+		s.phase = phaseNone
+		s.capture = nil
+		s.timedOut = true
+	}
 }
 
 func (s *server) listSends(w http.ResponseWriter, r *http.Request) {
