@@ -219,9 +219,8 @@ func (s *server) sendSignal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Sending is disabled while learning")
 		return
 	}
-	// 期限切れを status で報告する前でも送信は成功させる。送信した以上、
-	// その学習セッションのタイムアウトはもう報告しない。
-	s.timedOut = false
+	// 期限切れを status で報告する前でも送信は成功させる。ただし、
+	// 受信が成立しないまま期限を過ぎた事実は消さず、次の status で1回だけ伝える。
 	s.guardUntil = now.Add(sendGuard)
 	s.sent = append(s.sent, sentRecord{
 		At:       now.UTC(),

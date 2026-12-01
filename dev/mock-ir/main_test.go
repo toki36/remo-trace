@@ -139,6 +139,7 @@ func TestTimeoutResponseIncludesState(t *testing.T) {
 }
 
 // 受信が成立しないまま期限を過ぎても、status を呼ばずに送信できること。
+// 送信が先に起きても、タイムアウトの通知は次の status で1回だけ返す。
 func TestSendAfterTimeoutWithoutCapture(t *testing.T) {
 	_, clock, h := newTestServer(10 * time.Second)
 	startLearning(t, h, 5)
@@ -149,8 +150,12 @@ func TestSendAfterTimeoutWithoutCapture(t *testing.T) {
 		t.Fatalf("send after timeout = %d %v, want 200 sent", code, body)
 	}
 	code, body = call(t, h, http.MethodGet, "/api/learn/status", nil)
+	if code != http.StatusRequestTimeout || body["state"] != stateTimeout {
+		t.Fatalf("status after send = %d %v, want 408 timeout", code, body)
+	}
+	code, body = call(t, h, http.MethodGet, "/api/learn/status", nil)
 	if code != http.StatusOK || body["state"] != stateIdle {
-		t.Fatalf("status after send = %d %v, want 200 idle", code, body)
+		t.Fatalf("second status after send = %d %v, want 200 idle", code, body)
 	}
 }
 
