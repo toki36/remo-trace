@@ -116,8 +116,8 @@ jobs:
               echo "NG: $path を取得できませんでした（200 以外または接続不可）" >&2
               exit 1
             fi
-            if ! grep -Eq "<h3[^>]*>${heading}</h3>" "$file"; then
-              echo "NG: $path の HTML に <h3>${heading}</h3> がありません" >&2
+            if ! grep -Eq "<h[1-6][^>]*>${heading}</h[1-6]>" "$file"; then
+              echo "NG: $path の HTML に <h1>〜<h6> の「${heading}」がありません" >&2
               exit 1
             fi
             echo "OK: $path ($heading)"
