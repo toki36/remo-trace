@@ -7,6 +7,8 @@
 - 見本 JSON（既定: scripts/integration/detection-sample.json）を POST /internal/detections に送る
 - 操作が実行され、action_logs に記録が残ることを GET /api/logs で確認する
 - 同じ event_id をもう一度送り、status が duplicate になることを確認する
+- 紐付けの無いモーションを1件送り、status が rejected で操作が実行されず、
+  FAILED の操作ログだけが残ることを確認する（紐付けは作らない・変えない）
 - テスト専用のアクションを作り、そのアクションを指す紐付けだけを成功・失敗どちらでも
   終了時に削除する（作成の応答を受け取れなかった場合も actionId で判定する）
 
@@ -141,6 +143,50 @@ def start_isolated_backend() -> tuple[str, Callable[[], None]]:
         raise
 
     return base_url, stop
+
+
+def check_unbound_detection_is_rejected(base_url: str, bound_motion_ids: set[str]) -> str:
+    """紐付けの無いモーションが rejected になり、FAILED ログだけ残ることを確認する。
+
+    紐付けは作成も変更もしないため、終了時の復元処理とは独立している。
+    """
+    status, body = request(base_url, "GET", "/api/motions")
+    if status != 200:
+        fail("モーション一覧を取得できません", status, body)
+    candidate = next(
+        (item for item in body.get("motions", []) if item.get("id") not in bound_motion_ids),
+        None,
+    )
+    if candidate is None:
+        fail("紐付けの無いモーションが無いため、rejected の確認ができません")
+
+    event_id = f"integration-unbound-{time.time_ns()}"
+    payload = {
+        "event_id": event_id,
+        "camera_id": "demo-camera-1",
+        "motion_code": candidate["code"],
+        "confidence": 0.9,
+        "detected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    status, response = request(base_url, "POST", "/internal/detections", payload)
+    if status != 200 or response.get("status") != "rejected":
+        fail("紐付けの無いモーションの検出が rejected になりません", status, response)
+
+    log = response.get("log") or {}
+    if log.get("eventId") != event_id or log.get("status") != "FAILED":
+        fail("rejected の操作ログが FAILED として返りません", status, response)
+    if log.get("actionId"):
+        fail("紐付けが無いのに操作が実行されました", status, response)
+
+    status, logs = request(base_url, "GET", "/api/logs?limit=100")
+    if status != 200:
+        fail("操作ログを取得できません", status, logs)
+    stored = [item for item in logs.get("logs", []) if item.get("eventId") == event_id]
+    if not stored or stored[0].get("status") != "FAILED":
+        fail(f"action_logs に {event_id} の FAILED 記録が残っていません", status, logs)
+    if stored[0].get("actionId"):
+        fail("紐付けが無いのに操作ログへ actionId が記録されました", status, logs)
+    return event_id
 
 
 def fail(message: str, status: int | None = None, body: dict | None = None) -> None:
@@ -306,6 +352,18 @@ def run_flow(base_url: str, sample_path: Path) -> int:
         status, second = request(base_url, "POST", "/internal/detections", sample)
         if status != 200 or second.get("status") != "duplicate":
             fail("同じ event_id の再送が duplicate になりません", status, second)
+
+        # 紐付けの無いモーションの検出は rejected になり、操作は実行されず
+        # FAILED ログだけが残る。紐付けは作成しないので後片付けの対象外。
+        status, bindings = request(base_url, "GET", "/api/bindings")
+        if status != 200:
+            fail("紐付け一覧を取得できません", status, bindings)
+        bound_motion_ids = {
+            item.get("motionId") for item in bindings.get("bindings", [])
+        }
+        rejected_event_id = check_unbound_detection_is_rejected(
+            base_url, bound_motion_ids
+        )
     finally:
         if create_attempted:
             if not cleanup_test(base_url, motion["id"], test_action["id"]):
@@ -313,7 +371,10 @@ def run_flow(base_url: str, sample_path: Path) -> int:
 
     if cleanup_failed:
         return 1
-    print(f"OK: event_id={event_id} で操作ログ SUCCESS を記録し、再送は duplicate になりました")
+    print(
+        f"OK: event_id={event_id} で操作ログ SUCCESS を記録し、再送は duplicate になりました。"
+        f" 紐付けの無い検出（{rejected_event_id}）は rejected で FAILED ログのみ残りました"
+    )
     return 0
 
 
