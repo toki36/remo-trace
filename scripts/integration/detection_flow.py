@@ -4,8 +4,9 @@
 - 見本 JSON（既定: scripts/integration/detection-sample.json）を POST /internal/detections に送る
 - 操作が実行され、action_logs に記録が残ることを GET /api/logs で確認する
 - 同じ event_id をもう一度送り、status が duplicate になることを確認する
-- 実行前に見本のモーションの既存の紐付けを保存し、成功・失敗どちらでも終了時に元へ戻す
-  （既存が無ければ、テストで作った紐付けを削除する）
+- 実行前に見本のモーションの既存の紐付けを取得し、既存があればテストは上書きせずに中断する
+  （API では isEnabled や last_executed_at を元の値に戻せないため）
+- 既存が無ければ、テストで作った紐付けを成功・失敗どちらでも終了時に削除する
 
 外部ネットワーク・実機・Tuya の実認証情報は使わない。docker compose（issue #2 の構成）で
 起動した backend に対して実行する。
@@ -84,28 +85,12 @@ def find_binding(base_url: str, motion_id: str) -> dict | None:
     return next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
 
 
-def restore_binding(base_url: str, original: dict | None, created_id: str | None) -> bool:
-    """テスト前の紐付けへ戻す。失敗したらメッセージを出して False を返す。"""
-    if original is not None:
-        status, body = request(
-            base_url,
-            "POST",
-            "/api/bindings",
-            {
-                "motionId": original.get("motionId", ""),
-                "actionId": original.get("actionId", ""),
-                "cameraId": original.get("cameraId") or "",
-            },
-        )
-        if status not in (200, 201):
-            print(f"NG: 元の紐付けに戻せませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
-            return False
-        return True
-    if created_id:
-        status, body = request(base_url, "DELETE", f"/api/bindings/{created_id}")
-        if status not in (200, 204):
-            print(f"NG: テストで作った紐付けを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
-            return False
+def delete_binding(base_url: str, binding_id: str) -> bool:
+    """テストで作った紐付けを削除する。失敗したらメッセージを出して False を返す。"""
+    status, body = request(base_url, "DELETE", f"/api/bindings/{binding_id}")
+    if status not in (200, 204):
+        print(f"NG: テストで作った紐付けを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
+        return False
     return True
 
 
@@ -134,16 +119,19 @@ def main() -> int:
     if motion is None:
         fail(f"motion_code={sample['motion_code']} のモーションが登録されていません", status, motions)
 
-    # 実行前の紐付けを保存しておき、成功・失敗どちらでも終了時に元へ戻す。
+    # 既存の紐付けは API で完全には元へ戻せない（isEnabled を無効のまま保てず、
+    # last_executed_at も任意の値に戻せない）。そのため、既存があれば上書きせずに中断する。
     original = find_binding(base_url, motion["id"])
-    if original is not None and original.get("isEnabled") is False:
-        print(
-            "警告: 既存の紐付けは無効（isEnabled=false）です。API では無効のまま戻せないため、テスト後は有効になります",
-            file=sys.stderr,
+    if original is not None:
+        fail(
+            "対象モーションには既に紐付けがあるため、実行せずに中断しました"
+            f" (motionId={motion['id']}, actionId={original.get('actionId')},"
+            f" cameraId={original.get('cameraId') or '(なし)'}, isEnabled={original.get('isEnabled')})。"
+            " 既存の紐付けを変えないため、まっさらな DB で実行するか、紐付けを削除してから実行してください"
         )
 
     created_id = None
-    restore_failed = False
+    cleanup_failed = False
     try:
         status, body = request(
             base_url,
@@ -174,12 +162,12 @@ def main() -> int:
             fail("同じ event_id の再送が duplicate になりません", status, second)
     finally:
         if created_id is not None:
-            if restore_binding(base_url, original, created_id):
-                print("紐付けを元に戻しました")
+            if delete_binding(base_url, created_id):
+                print("テストで作った紐付けを削除しました")
             else:
-                restore_failed = True
+                cleanup_failed = True
 
-    if restore_failed:
+    if cleanup_failed:
         return 1
     print(f"OK: event_id={event_id} で操作ログ SUCCESS を記録し、再送は duplicate になりました")
     return 0
