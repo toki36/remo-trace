@@ -6,7 +6,7 @@ Python の認識ワーカーがカメラ映像から動きを判定し、Go の 
 
 ## できること
 
-- カメラ映像から 11 種類の手の動きを認識する（右手上げ、スワイプ、指パッチン、拍手など）
+- カメラ映像から手の動きを認識する（カタログは 11 種類、通常の起動で使うのは 7 種類）
 - 認識した動きに家電の操作を割り当てる（モーションとアクションの紐付け）
 - 家電を操作する: Tuya スマートプラグ、ESP32 赤外線コントローラー（信号の学習・保存・送信）
 - 管理画面で確認する: ダッシュボード、モーション、家電とアクション、紐付け、操作ログ（SSE で更新）
@@ -126,16 +126,25 @@ API の仕様は [docs/esp32-ir-http-contract.md](docs/esp32-ir-http-contract.md
 ### カメラと認識ワーカー
 
 `recognition` は compose の外で起動します。`recognition/.env` にカメラと送信先を設定し、
-MediaPipe のモデルを取得してから起動します。
+MediaPipe のモデルを取得してから起動します。`.env` は自動では読み込まれないため、シェルに読み込みます。
 
 ```bash
 cd recognition
-cp .env.example .env          # CAMERA_ID / CAMERA_SOURCE / GO_API_URL を設定
+cp .env.example .env          # 無ければ作成し、CAMERA_ID / CAMERA_SOURCE / GO_API_URL を設定
 python -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 .venv/bin/python scripts/download_models.py --output-dir models
+
+# .env の値を環境変数として読み込んでから起動する
+set -a
+. ./.env
+set +a
 .venv/bin/python -m gesture_recognition.main
 ```
+
+通常の起動で使う動きは 7 種類です（右手上げ、左手上げ、右スワイプ、左スワイプ、Good から上、
+Bad から下、指パッチン）。カタログにはこのほかに拍手、パーからグーで下げる、右回し、左回しがありますが、
+通常の起動では既定で無効です。管理画面のモーション一覧にはカタログの 11 件が出ます。
 
 compose の backend に送る場合は `GO_API_URL=http://127.0.0.1:8080/internal/detections` にします。
 `CAMERA_SOURCE` には micon の `/stream`（例: `http://192.168.10.106/stream`）を指定します。
