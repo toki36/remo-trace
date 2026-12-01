@@ -14,7 +14,7 @@ import dayjs from "dayjs";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useLogs } from "~/hooks/useLogs";
 import {
-  appendOlderLogs,
+  appendOlderPageIfCurrent,
   hasMoreLogs,
   mergeLogWindow,
 } from "~/lib/logs";
@@ -110,13 +110,24 @@ export function LogsPage() {
     if (!lastLogId || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const older = await getLogs({
-        limit: LOG_PAGE_SIZE,
-        before: lastLogId,
-      });
-      if (older.length > 0) olderLoadedRef.current = true;
-      showLogs(appendOlderLogs(displayedLogsRef.current, older));
-      setReachedOldest(!hasMoreLogs(older.length, LOG_PAGE_SIZE));
+      let from: string | undefined = lastLogId;
+      for (let attempt = 0; attempt < 2 && from; attempt += 1) {
+        const older = await getLogs({
+          limit: LOG_PAGE_SIZE,
+          before: from,
+        });
+        const current = displayedLogsRef.current;
+        const next = appendOlderPageIfCurrent(current, from, older);
+        if (next) {
+          if (older.length > 0) olderLoadedRef.current = true;
+          showLogs(next);
+          setReachedOldest(!hasMoreLogs(older.length, LOG_PAGE_SIZE));
+          return;
+        }
+        // The newest page moved while the request was in flight: retry from
+        // the current tail so the appended range stays contiguous.
+        from = current[current.length - 1]?.id;
+      }
     } catch (error) {
       message.error(
         error instanceof Error

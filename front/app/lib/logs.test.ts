@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { ActionLog } from "~/types/backendApi";
 import {
   appendOlderLogs,
+  appendOlderPageIfCurrent,
   hasMoreLogs,
   mergeLogList,
   mergeLogSnapshot,
@@ -195,5 +196,50 @@ describe("mergeLogSnapshot with a large reconnect", () => {
       "old-0",
       "old-1",
     ]);
+  });
+});
+
+describe("appendOlderPageIfCurrent", () => {
+  const page = (ids: string[]) => ids.map((id) => createLog(id));
+  const ids = (logs: ActionLog[]) => logs.map((log) => log.id);
+
+  it("appends the page when the tail still matches the request", () => {
+    const current = page(["log-0", "log-1"]);
+    const older = page(["log-2", "log-3"]);
+
+    assert.deepEqual(
+      ids(appendOlderPageIfCurrent(current, "log-1", older) ?? []),
+      ["log-0", "log-1", "log-2", "log-3"],
+    );
+  });
+
+  it("drops a page whose cursor is no longer the displayed tail", () => {
+    // An SSE log moved the 200-entry window (and its tail) before the
+    // response for the old cursor arrived.
+    const current = page(["log-new", "log-0"]);
+    const stalePage = page(["log-1"]);
+
+    assert.equal(appendOlderPageIfCurrent(current, "log-1", stalePage), undefined);
+  });
+
+  it("retries from the new tail without a gap", () => {
+    const shifted = page(["log-new", "log-0"]);
+    const retried = page(["log-1", "log-2"]);
+
+    assert.deepEqual(
+      ids(appendOlderPageIfCurrent(shifted, "log-0", retried) ?? []),
+      ["log-new", "log-0", "log-1", "log-2"],
+    );
+  });
+
+  it("drops a stale page after the newest page was reset", () => {
+    const reset = page(["new-0", "new-1"]);
+    const stalePage = page(["old-0"]);
+
+    assert.equal(appendOlderPageIfCurrent(reset, "old-9", stalePage), undefined);
+    assert.deepEqual(
+      ids(appendOlderPageIfCurrent(reset, "new-1", stalePage) ?? []),
+      ["new-0", "new-1", "old-0"],
+    );
   });
 });

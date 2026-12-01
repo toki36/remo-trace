@@ -72,6 +72,23 @@ export function mergeLogWindow(
   return { logs: mergeLogSnapshot(currentLogs, snapshotLogs) };
 }
 
+/**
+ * Applies an older page only when the displayed list still ends at the cursor
+ * the request used. A response that raced with an SSE update or a reset is
+ * returned as undefined so the caller can retry from the current tail instead
+ * of leaving a hole.
+ */
+export function appendOlderPageIfCurrent(
+  currentLogs: ActionLog[],
+  requestedFrom: string,
+  page: ActionLog[],
+): ActionLog[] | undefined {
+  if (currentLogs[currentLogs.length - 1]?.id !== requestedFrom) {
+    return undefined;
+  }
+  return appendOlderLogs(currentLogs, page);
+}
+
 /** A full page means another older page may exist. */
 export function hasMoreLogs(received: number, requested: number): boolean {
   return received >= requested;
