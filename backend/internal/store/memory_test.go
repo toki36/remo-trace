@@ -297,3 +297,40 @@ func TestMemoryUpdateBindingTogglesEnabled(t *testing.T) {
 		t.Fatalf("UpdateBinding() unknown id error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestMemoryClaimDetectionPrunesProcessedEventsOlderThanRetention(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	repository := NewMemory(DefaultSeed(now))
+	ctx := context.Background()
+	if _, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+	event := domain.DetectionEvent{EventID: "event-retained", CameraID: "demo-camera-1", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now}
+	if _, err := repository.ClaimDetection(ctx, event, 0, now); err != nil {
+		t.Fatalf("first ClaimDetection() error = %v", err)
+	}
+
+	withinDay, err := repository.ClaimDetection(ctx, event, 0, now.Add(23*time.Hour))
+	if err != nil || !withinDay.Duplicate {
+		t.Fatalf("claim within 24h = %+v, error = %v, want duplicate", withinDay, err)
+	}
+
+	next := event
+	next.EventID = "event-next"
+	if _, err := repository.ClaimDetection(ctx, next, 0, now.Add(25*time.Hour)); err != nil {
+		t.Fatalf("ClaimDetection(25h later) error = %v", err)
+	}
+	if _, ok := repository.processed["event-retained"]; ok {
+		t.Fatalf("processed events still contain the event older than 24h")
+	}
+
+	reclaimed, err := repository.ClaimDetection(ctx, event, 0, now.Add(25*time.Hour))
+	if err != nil {
+		t.Fatalf("re-claim after retention error = %v", err)
+	}
+	if reclaimed.Duplicate {
+		t.Fatalf("re-claim after retention = %+v, want not duplicate", reclaimed)
+	}
+}
