@@ -118,19 +118,26 @@ def start_isolated_backend() -> tuple[str, Callable[[], None]]:
     base_url = f"http://127.0.0.1:{backend_port}"
 
     def stop() -> bool:
-        """専用スタックを削除する。失敗したら False を返す。"""
+        """専用スタックを削除する。失敗したら警告を出して False を返す。"""
         try:
             result = compose("down", "-v", check=False)
-            return result.returncode == 0
+            failed = result.returncode != 0
         except SystemExit:
+            failed = True
+        if failed:
+            print(
+                f"NG: テスト専用スタック（プロジェクト {project}）を削除できませんでした。"
+                f" 残っている場合は docker compose -p {project} down -v を実行してください",
+                file=sys.stderr,
+            )
             return False
+        return True
 
     # up が途中で失敗しても、作られたコンテナ・ネットワーク・ボリュームを片付ける。
     try:
         compose("up", "-d", "db", "backend")
     except SystemExit:
-        if not stop():
-            warn_stop_failed()
+        stop()
         raise
 
     return base_url, stop
@@ -143,14 +150,6 @@ def fail(message: str, status: int | None = None, body: dict | None = None) -> N
     if body:
         detail += f": {json.dumps(body, ensure_ascii=False)}"
     raise SystemExit(f"NG: {detail}")
-
-
-def warn_stop_failed() -> None:
-    print(
-        "NG: テスト専用スタックを削除できませんでした。"
-        " 残っているコンテナ・ネットワーク・ボリュームを docker compose down -v で確認してください",
-        file=sys.stderr,
-    )
 
 
 def find_binding(base_url: str, motion_id: str) -> dict | None:
@@ -340,7 +339,6 @@ def main() -> int:
         exit_code = run_flow(base_url, args.sample)
     finally:
         if stop_backend is not None and not stop_backend():
-            warn_stop_failed()
             exit_code = 1
     return exit_code
 
