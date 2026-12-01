@@ -68,6 +68,20 @@ compose では次のように動きます。
 - ポートはホストの 127.0.0.1 にだけ公開します。
 - 認識ワーカー（`recognition`）はカメラが必要なため compose に含めません。
 
+### プロジェクト名とポートを変える
+
+同じ PC で別の clone を同時に動かすときは、プロジェクト名と公開ポートを環境変数で変えます。
+指定しなければ既定値（`remo-trace`、front 5173、backend 8080、mock-ir 8081）で、これまでと同じ動きです。
+
+```bash
+COMPOSE_PROJECT_NAME=remo-trace-b FRONT_PORT=5273 BACKEND_PORT=8180 MOCK_IR_PORT=8181 \
+  docker compose up --build
+```
+
+`COMPOSE_PROJECT_NAME` はコンテナ名・ネットワーク名・ボリューム名の接頭辞になります。画面の API 接続先と
+CORS は `BACKEND_PORT` / `FRONT_PORT` に追従します。停止も同じ環境変数を付けて `docker compose down` を
+実行してください。DB のデータも消す場合は `docker compose down -v` です。
+
 ### 認識結果の見本を送る
 
 紐付けが無い状態で検出を送ると、操作は実行されず `status: rejected` のログだけが残ります。
