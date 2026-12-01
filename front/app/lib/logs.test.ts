@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { ActionLog } from "~/types/backendApi";
-import { mergeLogList } from "./logs";
+import { appendOlderLogs, hasMoreLogs, mergeLogList } from "./logs";
 
 const createLog = (id: string): ActionLog => ({
   id,
@@ -25,5 +25,35 @@ describe("mergeLogList", () => {
     const latest = createLog("latest");
 
     assert.deepEqual(mergeLogList([latest, existing], latest, 1), [latest]);
+  });
+});
+
+describe("appendOlderLogs", () => {
+  it("appends older pages after the current logs", () => {
+    const current = [createLog("newest"), createLog("middle")];
+    const older = [createLog("old"), createLog("oldest")];
+
+    assert.deepEqual(
+      appendOlderLogs(current, older).map((log) => log.id),
+      ["newest", "middle", "old", "oldest"],
+    );
+  });
+
+  it("drops entries that are already displayed", () => {
+    const current = [createLog("newest"), createLog("middle")];
+    const older = [createLog("middle"), createLog("old")];
+
+    assert.deepEqual(
+      appendOlderLogs(current, older).map((log) => log.id),
+      ["newest", "middle", "old"],
+    );
+  });
+});
+
+describe("hasMoreLogs", () => {
+  it("needs a full page to continue", () => {
+    assert.equal(hasMoreLogs(200, 200), true);
+    assert.equal(hasMoreLogs(199, 200), false);
+    assert.equal(hasMoreLogs(0, 200), false);
   });
 });

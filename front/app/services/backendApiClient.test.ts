@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { deleteAction, deleteBinding } from "./backendApiClient";
+import { deleteAction, deleteBinding, getLogs } from "./backendApiClient";
 
 const originalFetch = globalThis.fetch;
 
@@ -39,5 +39,41 @@ describe("deleteAction", () => {
 
     assert.equal(requestUrl, "http://localhost:8080/api/actions/action%2Fone");
     assert.equal(requestMethod, "DELETE");
+  });
+});
+
+describe("getLogs", () => {
+  it("requests older logs with the before cursor", async () => {
+    let requestUrl = "";
+    globalThis.fetch = async (input) => {
+      requestUrl = String(input);
+      return new Response(JSON.stringify({ logs: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const logs = await getLogs({ limit: 200, before: "log-abc" });
+
+    assert.equal(
+      requestUrl,
+      "http://localhost:8080/api/logs?limit=200&before=log-abc",
+    );
+    assert.deepEqual(logs, []);
+  });
+
+  it("omits the cursor for the first page", async () => {
+    let requestUrl = "";
+    globalThis.fetch = async (input) => {
+      requestUrl = String(input);
+      return new Response(JSON.stringify({ logs: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    await getLogs({ limit: 100 });
+
+    assert.equal(requestUrl, "http://localhost:8080/api/logs?limit=100");
   });
 });

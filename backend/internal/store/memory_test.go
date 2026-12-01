@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -196,5 +197,64 @@ func TestMemoryRejectsUnknownDetection(t *testing.T) {
 	}
 	if claim.Log == nil || claim.Log.Status != domain.LogFailed {
 		t.Fatalf("claim = %+v, want failed log", claim)
+	}
+}
+
+func TestMemoryListLogsBeforePagesOlderLogs(t *testing.T) {
+	repository := NewMemory(SeedData{})
+	ctx := context.Background()
+	ids := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		item, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+		})
+		if err != nil {
+			t.Fatalf("AppendLog() error = %v", err)
+		}
+		ids = append(ids, item.ID)
+	}
+
+	first, err := repository.ListLogs(ctx, 2)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	second, err := repository.ListLogsBefore(ctx, 2, first[len(first)-1].ID)
+	if err != nil {
+		t.Fatalf("ListLogsBefore() error = %v", err)
+	}
+	third, err := repository.ListLogsBefore(ctx, 2, second[len(second)-1].ID)
+	if err != nil {
+		t.Fatalf("ListLogsBefore() error = %v", err)
+	}
+	rest, err := repository.ListLogsBefore(ctx, 2, third[len(third)-1].ID)
+	if err != nil {
+		t.Fatalf("ListLogsBefore() error = %v", err)
+	}
+
+	pages := [][]domain.ActionLog{first, second, third, rest}
+	counts := []int{2, 2, 1, 0}
+	seen := make(map[string]bool, len(ids))
+	position := len(ids) - 1
+	for pageIndex, page := range pages {
+		if len(page) != counts[pageIndex] {
+			t.Fatalf("page %d length = %d, want %d", pageIndex, len(page), counts[pageIndex])
+		}
+		for _, item := range page {
+			if seen[item.ID] {
+				t.Fatalf("log %q returned on more than one page", item.ID)
+			}
+			seen[item.ID] = true
+			if item.ID != ids[position] {
+				t.Fatalf("page %d item = %q, want %q (newest first)", pageIndex, item.ID, ids[position])
+			}
+			position--
+		}
+	}
+
+	if _, err := repository.ListLogsBefore(ctx, 2, "log-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ListLogsBefore() with unknown cursor error = %v, want ErrNotFound", err)
 	}
 }

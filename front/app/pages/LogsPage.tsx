@@ -1,16 +1,20 @@
 import { useState } from "react";
 import {
+  Button,
   Descriptions,
   Drawer,
   Space,
   Table,
   Tag,
   Typography,
+  message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useLogs } from "~/hooks/useLogs";
+import { appendOlderLogs, hasMoreLogs } from "~/lib/logs";
+import { getLogs } from "~/services/backendApiClient";
 import type { ActionLog } from "~/types/backendApi";
 
 const { Title } = Typography;
@@ -59,9 +63,41 @@ const columns: ColumnsType<ActionLog> = [
   },
 ];
 
+const LOG_PAGE_SIZE = 200;
+
 export function LogsPage() {
-  const { data: logs = [], isLoading } = useLogs(200);
+  const { data: logs = [], isLoading } = useLogs(LOG_PAGE_SIZE);
   const [selectedLog, setSelectedLog] = useState<ActionLog | null>(null);
+  const [olderLogs, setOlderLogs] = useState<ActionLog[]>([]);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [reachedOldest, setReachedOldest] = useState(false);
+
+  // Newest first: the live query result followed by older pages.
+  const displayedLogs = appendOlderLogs(logs, olderLogs);
+  const lastLogId = displayedLogs[displayedLogs.length - 1]?.id;
+  const canLoadOlder =
+    logs.length >= LOG_PAGE_SIZE || olderLogs.length > 0;
+
+  const loadOlder = async () => {
+    if (!lastLogId || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const older = await getLogs({
+        limit: LOG_PAGE_SIZE,
+        before: lastLogId,
+      });
+      setOlderLogs((current) => appendOlderLogs(current, older));
+      setReachedOldest(!hasMoreLogs(older.length, LOG_PAGE_SIZE));
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : "古い操作ログを取得できませんでした",
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   return (
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
@@ -71,11 +107,26 @@ export function LogsPage() {
       </Title>
       <Table
         columns={columns}
-        dataSource={logs}
+        dataSource={displayedLogs}
         rowKey="id"
         loading={isLoading}
         pagination={{ pageSize: 50, showSizeChanger: false }}
         size="middle"
+        footer={() => {
+          if (isLoading) return null;
+          if (!canLoadOlder || reachedOldest) {
+            return (
+              <Typography.Text type="secondary">
+                これより古い操作ログはありません
+              </Typography.Text>
+            );
+          }
+          return (
+            <Button block loading={loadingOlder} onClick={() => void loadOlder()}>
+              さらに読み込む
+            </Button>
+          );
+        }}
         onRow={(record) => ({
           onClick: () => setSelectedLog(record),
           style: { cursor: "pointer" },

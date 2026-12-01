@@ -188,11 +188,33 @@ func (p *Postgres) ListBindings(ctx context.Context) ([]domain.MotionBinding, er
 	return items, rows.Err()
 }
 
-func (p *Postgres) ListLogs(ctx context.Context, limit int) ([]domain.ActionLog, error) {
-	rows, err := p.pool.Query(ctx, `
+const selectLogs = `
 		SELECT id, event_id, camera_id, camera_name, motion_code, motion_name,
 		       COALESCE(action_id, ''), action_name, status, error_message, detected_at
-		FROM action_logs ORDER BY created_at DESC LIMIT $1`, limit)
+		FROM action_logs`
+
+func (p *Postgres) ListLogs(ctx context.Context, limit int) ([]domain.ActionLog, error) {
+	return p.queryLogs(ctx, selectLogs+` ORDER BY created_at DESC, id DESC LIMIT $1`, limit)
+}
+
+// ListLogsBefore uses the (created_at, id) key of the cursor row so that pages
+// stay consistent when new logs are appended while the client is paging.
+func (p *Postgres) ListLogsBefore(ctx context.Context, limit int, before string) ([]domain.ActionLog, error) {
+	var createdAt time.Time
+	err := p.pool.QueryRow(ctx, `SELECT created_at FROM action_logs WHERE id = $1`, before).Scan(&createdAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p.queryLogs(ctx,
+		selectLogs+` WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3`,
+		createdAt, before, limit)
+}
+
+func (p *Postgres) queryLogs(ctx context.Context, query string, args ...any) ([]domain.ActionLog, error) {
+	rows, err := p.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
