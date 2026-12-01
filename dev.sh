@@ -185,6 +185,19 @@ wait_port() {
   exit 1
 }
 
+# 起動直後に終了していないか確認する。設定不備などで即時失敗したときに、
+# 「すべて起動しました」を出さず、エラーとログを見せる。
+verify_service_alive() {
+  local name="$1" logfile="$2" pgid="$3"
+  if kill -0 "$pgid" 2>/dev/null; then
+    return 0
+  fi
+  err "${name} が起動に失敗しました (ログ: ${logfile#$ROOT_DIR/})"
+  echo "----- ${logfile#$ROOT_DIR/} の最後の20行 -----" >&2
+  tail -n 20 "$logfile" >&2 || true
+  exit 1
+}
+
 # --- サービス定義 -------------------------------------------------------------
 cmd_backend() {
   cd "$ROOT_DIR/backend"
@@ -247,11 +260,22 @@ fi
 
 if [ "$START_RECOGNITION" -eq 1 ]; then
   start_service recognition "$C_RECOG" cmd_recognition
+  # 認識ワーカーはポートを持たないため、少し待ってプロセスの生存を確認する。
+  recognition_index=$((${#PGIDS[@]} - 1))
+  for _ in 1 2 3; do
+    sleep 0.5
+    verify_service_alive "認識ワーカー" "${LOGS[$recognition_index]}" "${PGIDS[$recognition_index]}"
+  done
 fi
 
 if [ "$START_FRONT" -eq 1 ]; then
   wait_port 5173 front
 fi
+
+# 起動したサービスが終了していないことを確認してから完了を表示する。
+for idx in "${!PGIDS[@]}"; do
+  verify_service_alive "${NAMES[$idx]}" "${LOGS[$idx]}" "${PGIDS[$idx]}"
+done
 
 # --- 起動完了 -----------------------------------------------------------------
 echo

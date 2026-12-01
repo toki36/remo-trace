@@ -10,6 +10,7 @@ import { useMotions } from "~/hooks/useMotions";
 import { useAppliances } from "~/hooks/useAppliances";
 import { useBindings } from "~/hooks/useBindings";
 import { useLogs } from "~/hooks/useLogs";
+import { ApiErrorAlert } from "~/components/common/ApiErrorAlert";
 import { SummaryCard } from "../components/dashboard/SummaryCard";
 import { LogsTable } from "../components/dashboard/LogsTable";
 
@@ -17,14 +18,46 @@ const { Title } = Typography;
 
 export function DashboardPage() {
   const navigate = useNavigate();
-  const { data: motions = [], isLoading: motionsLoading } = useMotions();
+  const motionsQuery = useMotions();
+  const appliancesQuery = useAppliances();
+  const bindingsQuery = useBindings();
+  const logsQuery = useLogs(100);
+
+  const { data: motions = [], isLoading: motionsLoading } = motionsQuery;
   const { data: appliances = [], isLoading: appliancesLoading } =
-    useAppliances();
-  const { data: bindings = [], isLoading: bindingsLoading } = useBindings();
-  const { data: logs = [], isLoading: logsLoading } = useLogs(100);
+    appliancesQuery;
+  const { data: bindings = [], isLoading: bindingsLoading } = bindingsQuery;
+  const { data: logs = [], isLoading: logsLoading } = logsQuery;
+
+  const failures = [
+    { label: "モーション", query: motionsQuery },
+    { label: "家電", query: appliancesQuery },
+    { label: "紐付け", query: bindingsQuery },
+    { label: "操作ログ", query: logsQuery },
+  ].filter((failure) => failure.query.isError);
+
+  const retryFailed = () => {
+    for (const failure of failures) {
+      void failure.query.refetch();
+    }
+  };
 
   return (
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
+      {failures.length > 0 && (
+        <ApiErrorAlert
+          title={
+            failures.length === 4
+              ? "データを取得できませんでした"
+              : `一部のデータを取得できませんでした（${failures
+                  .map((failure) => failure.label)
+                  .join("、")}）`
+          }
+          error={failures[0].query.error}
+          onRetry={retryFailed}
+          retrying={failures.some((failure) => failure.query.isFetching)}
+        />
+      )}
       {/* Summary Cards */}
       <Row gutter={[16, 16]}>
         <SummaryCard
