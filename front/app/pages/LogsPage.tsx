@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Button,
   Descriptions,
@@ -13,7 +13,12 @@ import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useLogs } from "~/hooks/useLogs";
-import { appendOlderLogs, hasMoreLogs, mergeLogSnapshot } from "~/lib/logs";
+import {
+  appendOlderLogs,
+  hasMoreLogs,
+  mergeLogWindow,
+} from "~/lib/logs";
+
 import { getLogs } from "~/services/backendApiClient";
 import type { ActionLog } from "~/types/backendApi";
 
@@ -71,11 +76,31 @@ export function LogsPage() {
   const [displayedLogs, setDisplayedLogs] = useState<ActionLog[]>([]);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [reachedOldest, setReachedOldest] = useState(false);
+  const displayedLogsRef = useRef<ActionLog[]>([]);
+  const olderLoadedRef = useRef(false);
+
+  const showLogs = (next: ActionLog[]) => {
+    displayedLogsRef.current = next;
+    setDisplayedLogs(next);
+  };
 
   // Keep the displayed range contiguous when a refetch (or SSE update) shifts
-  // the newest page while older pages are loaded.
+  // the newest page while older pages are loaded. Without older pages the
+  // newest 200-entry window is kept as it was.
   useEffect(() => {
-    setDisplayedLogs((current) => mergeLogSnapshot(current, logs));
+    const current = displayedLogsRef.current;
+    const win = mergeLogWindow(
+      current,
+      logs,
+      olderLoadedRef.current,
+    );
+    if (win.resetOlder) {
+      olderLoadedRef.current = false;
+      setReachedOldest(false);
+    }
+    showLogs(win.logs);
+    // showLogs only mirrors state into a ref, so the effect depends on logs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [logs]);
 
   const lastLogId = displayedLogs[displayedLogs.length - 1]?.id;
@@ -89,7 +114,8 @@ export function LogsPage() {
         limit: LOG_PAGE_SIZE,
         before: lastLogId,
       });
-      setDisplayedLogs((current) => appendOlderLogs(current, older));
+      if (older.length > 0) olderLoadedRef.current = true;
+      showLogs(appendOlderLogs(displayedLogsRef.current, older));
       setReachedOldest(!hasMoreLogs(older.length, LOG_PAGE_SIZE));
     } catch (error) {
       message.error(

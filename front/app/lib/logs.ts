@@ -37,6 +37,41 @@ export function mergeLogSnapshot(
   return [...snapshotLogs, ...tail.filter((log) => !snapshotIds.has(log.id))];
 }
 
+export interface LogWindow {
+  logs: ActionLog[];
+  /** Set when the newest page no longer overlaps the displayed list. */
+  resetOlder?: boolean;
+}
+
+/**
+ * Decides how to combine the newest page with the displayed list.
+ *
+ * Before the user loads older pages the newest page alone is shown, so the
+ * list keeps its original 200-entry window. Once older pages are loaded the
+ * displayed range must stay contiguous: an overlapping newest page is merged
+ * at its boundary. When the newest page has no ID in common with the displayed
+ * list (for example after a long disconnect), the older pages are dropped and
+ * the caller can load them again from the fresh newest page instead of leaving
+ * a hole in the middle.
+ */
+export function mergeLogWindow(
+  currentLogs: ActionLog[],
+  snapshotLogs: ActionLog[],
+  olderLoaded: boolean,
+): LogWindow {
+  if (snapshotLogs.length === 0) return { logs: currentLogs };
+  if (!olderLoaded || currentLogs.length === 0) {
+    return { logs: snapshotLogs };
+  }
+  const boundaryIndex = currentLogs.findIndex(
+    (log) => log.id === snapshotLogs[snapshotLogs.length - 1].id,
+  );
+  if (boundaryIndex < 0) {
+    return { logs: snapshotLogs, resetOlder: true };
+  }
+  return { logs: mergeLogSnapshot(currentLogs, snapshotLogs) };
+}
+
 /** A full page means another older page may exist. */
 export function hasMoreLogs(received: number, requested: number): boolean {
   return received >= requested;
