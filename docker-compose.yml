@@ -1,0 +1,94 @@
+# 実機（ESP32・赤外線・Tuya）なしで、画面・API・DB・偽の赤外線端末をまとめて起動する開発用 compose。
+#
+#   docker compose up --build      # 起動（初回はイメージ作成で数分かかる）
+#   docker compose down            # 停止して後片付け
+#   docker compose down -v         # DB のデータも削除
+#
+# - 外部公開はしない（ホストの 127.0.0.1 のみ）。
+# - Tuya は TUYA_DRY_RUN=true なので認証情報・実機が無くても動く。
+# - 偽の赤外線端末は dev/mock-ir。backend から IR_CONTROLLER_URL で届く。
+# - 認識ワーカー（recognition）はカメラが必要なため含めない。必要なら ./dev.sh を使う。
+# - ここに書く DB のパスワードはローカル開発専用。本番では使わない。
+name: remo-trace
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: remo-trace-db
+    environment:
+      POSTGRES_DB: remo_trace
+      POSTGRES_USER: remo_trace
+      POSTGRES_PASSWORD: remo_trace_dev
+    volumes:
+      - remo-trace-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U remo_trace -d remo_trace"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - remo-trace
+
+  # docs/esp32-ir-http-contract.md の v1 API を満たす偽の赤外線端末。
+  # 学習を開始すると約1秒後に見本の NEC 信号を1件返す（実機の受信の代わり）。
+  mock-ir:
+    build:
+      context: ./dev/mock-ir
+    container_name: remo-trace-mock-ir
+    environment:
+      MOCK_IR_API_KEY: dev-mock-ir-key
+      MOCK_IR_CAPTURE_DELAY_MS: "1000"
+    ports:
+      - "127.0.0.1:8081:8080"
+    networks:
+      - remo-trace
+
+  backend:
+    build:
+      context: ./backend
+    container_name: remo-trace-backend
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://remo_trace:remo_trace_dev@db:5432/remo_trace?sslmode=disable
+      ALLOWED_ORIGINS: http://localhost:5173
+      TUYA_DRY_RUN: "true"
+      IR_CONTROLLER_ID: main-ir
+      IR_CONTROLLER_URL: http://mock-ir:8080
+      IR_CONTROLLER_API_KEY: dev-mock-ir-key
+      IR_REQUEST_TIMEOUT_MS: "3000"
+      IR_LEARNING_TIMEOUT_SECONDS: "30"
+      ACTION_COOLDOWN_SECONDS: "5"
+    depends_on:
+      db:
+        condition: service_healthy
+      mock-ir:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - remo-trace
+
+  front:
+    build:
+      context: ./front
+      args:
+        # ブラウザから見た backend の URL（コンテナ名ではなくホストの公開ポート）。
+        VITE_API_BASE_URL: http://localhost:8080
+    container_name: remo-trace-front
+    environment:
+      PORT: "3000"
+      HOST: 0.0.0.0
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:5173:3000"
+    networks:
+      - remo-trace
+
+volumes:
+  remo-trace-db-data:
+    name: remo-trace-db-data
+
+networks:
+  remo-trace:
+    name: remo-trace-net
