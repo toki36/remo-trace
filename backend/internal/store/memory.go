@@ -213,6 +213,18 @@ func (m *Memory) CreateBinding(_ context.Context, input domain.CreateBindingInpu
 	return item, nil
 }
 
+func (m *Memory) UpdateBinding(_ context.Context, id string, isEnabled bool) (domain.MotionBinding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.bindings[id]
+	if !ok {
+		return domain.MotionBinding{}, ErrNotFound
+	}
+	item.IsEnabled = isEnabled
+	m.bindings[id] = item
+	return item, nil
+}
+
 func (m *Memory) DeleteAction(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

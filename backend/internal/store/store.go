@@ -30,6 +30,9 @@ type Store interface {
 	CreateAppliance(context.Context, domain.CreateApplianceInput) (domain.Appliance, error)
 	CreateAction(context.Context, domain.CreateActionInput) (domain.Action, error)
 	CreateBinding(context.Context, domain.CreateBindingInput) (domain.MotionBinding, error)
+	// UpdateBinding sets isEnabled and returns the updated binding.
+	// It returns ErrNotFound when the binding does not exist.
+	UpdateBinding(context.Context, string, bool) (domain.MotionBinding, error)
 	DeleteAction(context.Context, string) error
 	DeleteBinding(context.Context, string) error
 	ActionByID(context.Context, string) (domain.Action, error)
