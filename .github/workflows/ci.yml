@@ -89,6 +89,9 @@ jobs:
       - name: 依存関係をインストール
         working-directory: recognition
         run: pip install -e '.[dev]'
+      - name: ruff
+        working-directory: recognition
+        run: ruff check .
       - name: pytest
         working-directory: recognition
         run: pytest
