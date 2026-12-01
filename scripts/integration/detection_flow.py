@@ -6,8 +6,9 @@
 - 同じ event_id をもう一度送り、status が duplicate になることを確認する
 - 実行前に見本のモーションの既存の紐付けを取得し、既存があればテストは上書きせずに中断する
   （API では isEnabled や last_executed_at を元の値に戻せないため）
-- 既存が無ければ、テストで作った紐付けを成功・失敗どちらでも終了時に削除する
-  （作成の応答を受け取れなかった場合も、一覧から探して削除する）
+- 既存が無ければテスト専用のアクションを作り、そのアクションを指す紐付けだけを
+  成功・失敗どちらでも終了時に削除する（作成の応答を受け取れなかった場合も、
+  紐付けの actionId がテスト用アクションと一致するときだけ削除する）
 
 外部ネットワーク・実機・Tuya の実認証情報は使わない。docker compose（issue #2 の構成）で
 起動した backend に対して実行する。
@@ -30,8 +31,6 @@ from pathlib import Path
 
 DEFAULT_BASE_URL = os.environ.get("API_BASE_URL", "http://127.0.0.1:8080")
 DEFAULT_SAMPLE = Path(__file__).with_name("detection-sample.json")
-# 見本のモーションを実行する既存アクション（compose の初期データ）。
-ACTION_ID = "action-plug-a-on"
 
 
 def request(base_url: str, method: str, path: str, body: dict | None = None, timeout: float = 10) -> tuple[int, dict]:
@@ -86,29 +85,88 @@ def find_binding(base_url: str, motion_id: str) -> dict | None:
     return next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
 
 
-def cleanup_binding(base_url: str, motion_id: str) -> bool:
-    """テストで作った紐付けを探して削除する。失敗したらメッセージを出して False を返す。
+def create_test_action(base_url: str) -> dict:
+    """テスト専用のアクションを作る。紐付けの所有者をこの id で判定する。"""
+    status, body = request(base_url, "GET", "/api/appliances")
+    if status != 200:
+        fail("アプライアンス一覧を取得できません", status, body)
+    appliances = [item for item in body.get("appliances", []) if item.get("controlProvider") == "TUYA"]
+    if not appliances:
+        fail("テスト用アクションを作れる TUYA のアプライアンスがありません", status, body)
+    name = f"integration-test-{time.time_ns()}"
+    try:
+        status, body = request(
+            base_url,
+            "POST",
+            "/api/actions",
+            {
+                "applianceId": appliances[0]["id"],
+                "name": name,
+                "providerType": "TUYA",
+                "params": {"deviceIdEnv": "PLUG_A_ID", "switchCode": "switch", "value": True},
+            },
+        )
+    except OSError as error:
+        delete_action_by_name(base_url, name)
+        fail("テスト用アクションの作成中に接続が切れました", None, {"error": str(error)})
+    if status not in (200, 201):
+        fail("テスト用アクションを作成できません", status, body)
+    return body
 
-    作成 POST の応答を受け取れなかった場合でも消せるよう、id を覚えるのではなく
-    実行後の一覧から対象モーションの紐付けを探す。
+
+def delete_action_by_name(base_url: str, name: str) -> None:
+    """名前でテスト用アクションを探して削除する（作成の応答を失ったとき用）。"""
+    status, body = request(base_url, "GET", "/api/actions")
+    if status != 200:
+        return
+    for action in body.get("actions", []):
+        if action.get("name") == name and action.get("id"):
+            request(base_url, "DELETE", f"/api/actions/{action['id']}")
+            return
+
+
+def cleanup_test(base_url: str, motion_id: str, action_id: str) -> bool:
+    """テストで作った紐付けとアクションを片付ける。失敗したら False を返す。
+
+    作成 POST の応答を失った場合でも、紐付けの actionId がテスト用アクションと
+    一致するときだけ削除する。別のアクションを指す紐付けには触れない。
     """
+    ok = True
     status, body = request(base_url, "GET", "/api/bindings")
     if status != 200:
-        print(f"NG: 紐付けの後片付けができません（一覧を取得できません, HTTP {status}）: {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
-        return False
-    binding = next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
-    if binding is None:
-        return True
-    binding_id = binding.get("id")
-    if not binding_id:
-        print("NG: 紐付けの id が分からず削除できません", file=sys.stderr)
-        return False
-    status, body = request(base_url, "DELETE", f"/api/bindings/{binding_id}")
+        print(
+            f"NG: 紐付けを確認できません (HTTP {status}): {json.dumps(body, ensure_ascii=False)}"
+            "。テストで作った紐付けが残っていないか GET /api/bindings で確認してください",
+            file=sys.stderr,
+        )
+        ok = False
+    else:
+        binding = next((item for item in body.get("bindings", []) if item.get("motionId") == motion_id), None)
+        if binding is not None and binding.get("actionId") == action_id:
+            binding_id = binding.get("id")
+            if not binding_id:
+                print("NG: テストで作った紐付けの id が分からず削除できません", file=sys.stderr)
+                ok = False
+            else:
+                status, body = request(base_url, "DELETE", f"/api/bindings/{binding_id}")
+                if status in (200, 204):
+                    print("テストで作った紐付けを削除しました")
+                else:
+                    print(f"NG: テストで作った紐付けを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
+                    ok = False
+        elif binding is not None:
+            print(
+                f"注意: 対象モーションの紐付けはテスト用アクション（{action_id}）ではなく"
+                f" {binding.get('actionId')} を指しているため、削除しません。"
+                " テストで作った紐付けか確認する場合は GET /api/bindings と操作ログを見てください",
+                file=sys.stderr,
+            )
+    # テスト用アクションを削除する（残っていれば、それを指す紐付けも一緒に消える）
+    status, body = request(base_url, "DELETE", f"/api/actions/{action_id}")
     if status not in (200, 204):
-        print(f"NG: テストで作った紐付けを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
-        return False
-    print("テストで作った紐付けを削除しました")
-    return True
+        print(f"NG: テスト用アクションを削除できませんでした (HTTP {status}): {json.dumps(body, ensure_ascii=False)}", file=sys.stderr)
+        ok = False
+    return ok
 
 
 def main() -> int:
@@ -149,6 +207,7 @@ def main() -> int:
 
     create_attempted = False
     cleanup_failed = False
+    test_action = create_test_action(base_url)
     try:
         create_attempted = True
         try:
@@ -156,7 +215,7 @@ def main() -> int:
                 base_url,
                 "POST",
                 "/api/bindings",
-                {"motionId": motion["id"], "actionId": ACTION_ID},
+                {"motionId": motion["id"], "actionId": test_action["id"]},
             )
         except OSError as error:
             fail("紐付けの作成中に接続が切れました", None, {"error": str(error)})
@@ -182,7 +241,7 @@ def main() -> int:
             fail("同じ event_id の再送が duplicate になりません", status, second)
     finally:
         if create_attempted:
-            if not cleanup_binding(base_url, motion["id"]):
+            if not cleanup_test(base_url, motion["id"], test_action["id"]):
                 cleanup_failed = True
 
     if cleanup_failed:
