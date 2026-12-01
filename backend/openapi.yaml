@@ -425,7 +425,7 @@ components:
         applianceId: { type: string }
         online:
           type: boolean
-          description: Copied from the only states entry; false when there is no entry or more than one.
+          description: Copied from the only states entry; false when there is no entry or more than one. For ESP32_IR appliances there are no states and online follows the controller health (ok and Wi-Fi connected).
         value:
           type: [boolean, "null"]
           description: Null when the state is unknown or the provider failed, or when states has more than one entry.
