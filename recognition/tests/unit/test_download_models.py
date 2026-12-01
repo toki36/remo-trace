@@ -7,6 +7,7 @@ import importlib.util
 import io
 import re
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,46 @@ def test_partial_download_is_removed_on_network_error(
         download_models.download_models(tmp_path)
 
     assert not (tmp_path / "model.task").exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_concurrent_downloads_do_not_share_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset: tuple[bytes, object]
+) -> None:
+    payload, model = asset
+    both_opened = threading.Barrier(2)
+
+    class SlowResponse(io.BytesIO):
+        waited = False
+
+        def read(self, size: int = -1) -> bytes:
+            # 両方が一時ファイルを開いたことを確認してから書き込みを進める。
+            if not self.waited:
+                self.waited = True
+                both_opened.wait(timeout=5)
+            return super().read(size)
+
+    monkeypatch.setattr(
+        download_models, "urlopen", lambda url, timeout=None: SlowResponse(payload)
+    )
+    monkeypatch.setattr(download_models, "MODELS", {"model.task": model})
+
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            download_models.download_models(tmp_path)
+        except BaseException as error:  # noqa: BLE001 - 失敗をテストで集める
+            errors.append(error)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert errors == []
+    assert (tmp_path / "model.task").read_bytes() == payload
     assert not list(tmp_path.glob("*.part"))
 
 

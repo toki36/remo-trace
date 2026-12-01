@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
@@ -60,14 +61,22 @@ def _matches(path: Path, expected_sha256: str) -> bool:
 
 
 def _download(url: str, destination: Path, expected_sha256: str) -> None:
-    temporary = destination.with_suffix(destination.suffix + ".part")
+    # 同じ出力先へ同時に取得されても壊れないよう、一時ファイルは取得ごとに固有にする。
+    temporary: Path | None = None
     digest = hashlib.sha256()
     try:
         print(f"download: {url}")
-        with urlopen(url, timeout=60) as response, temporary.open("wb") as file:
-            while chunk := response.read(CHUNK_SIZE):
-                file.write(chunk)
-                digest.update(chunk)
+        with urlopen(url, timeout=60) as response:
+            with tempfile.NamedTemporaryFile(
+                dir=destination.parent,
+                prefix=f"{destination.name}.",
+                suffix=".part",
+                delete=False,
+            ) as file:
+                temporary = Path(file.name)
+                while chunk := response.read(CHUNK_SIZE):
+                    file.write(chunk)
+                    digest.update(chunk)
         actual = digest.hexdigest()
         if actual != expected_sha256:
             raise ModelVerificationError(
@@ -76,7 +85,8 @@ def _download(url: str, destination: Path, expected_sha256: str) -> None:
             )
         temporary.replace(destination)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     print(f"saved: {destination}")
 
 
@@ -89,7 +99,7 @@ def download_models(output_dir: Path) -> None:
             continue
         if destination.exists():
             print(f"invalid: {destination} (sha256 mismatch, re-download)")
-            destination.unlink()
+            destination.unlink(missing_ok=True)
         _download(asset.url, destination, asset.sha256)
 
 
