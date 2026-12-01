@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -280,4 +282,58 @@ func performRequest(server http.Handler, method, path, body string) *httptest.Re
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	return response
+}
+
+func TestLogsEndpointPagesOlderLogsWithBefore(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	ctx := context.Background()
+	ids := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		item, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-page-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+		})
+		if err != nil {
+			t.Fatalf("AppendLog() error = %v", err)
+		}
+		ids = append(ids, item.ID)
+	}
+
+	logHub := events.NewLogHub()
+	server := New(repository, service.New(repository, executor.NewRegistry(&recordingExecutor{}), 0, logHub), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"*"}, logHub)
+	decodeLogs := func(response *httptest.ResponseRecorder) []domain.ActionLog {
+		t.Helper()
+		var body struct {
+			Logs []domain.ActionLog `json:"logs"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode logs: %v", err)
+		}
+		return body.Logs
+	}
+
+	first := performRequest(server, http.MethodGet, "/api/logs?limit=2", "")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first page status = %d, body = %s", first.Code, first.Body.String())
+	}
+	firstLogs := decodeLogs(first)
+	if len(firstLogs) != 2 || firstLogs[0].ID != ids[2] || firstLogs[1].ID != ids[1] {
+		t.Fatalf("first page = %+v, want [%s %s]", firstLogs, ids[2], ids[1])
+	}
+
+	second := performRequest(server, http.MethodGet, "/api/logs?limit=2&before="+url.QueryEscape(firstLogs[1].ID), "")
+	if second.Code != http.StatusOK {
+		t.Fatalf("second page status = %d, body = %s", second.Code, second.Body.String())
+	}
+	secondLogs := decodeLogs(second)
+	if len(secondLogs) != 1 || secondLogs[0].ID != ids[0] {
+		t.Fatalf("second page = %+v, want [%s]", secondLogs, ids[0])
+	}
+
+	unknown := performRequest(server, http.MethodGet, "/api/logs?before=log-missing", "")
+	if unknown.Code != http.StatusBadRequest {
+		t.Fatalf("unknown cursor status = %d, want %d", unknown.Code, http.StatusBadRequest)
+	}
 }

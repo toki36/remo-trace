@@ -117,6 +117,27 @@ export function deleteBinding(bindingId: string): Promise<void> {
   });
 }
 
+export interface GetLogsOptions {
+  limit?: number;
+  /** Return logs older than this log ID. */
+  before?: string;
+}
+
+export async function getLogs(
+  { limit, before }: GetLogsOptions = {},
+  signal?: AbortSignal,
+): Promise<ActionLog[]> {
+  const params = new URLSearchParams();
+  if (limit !== undefined) params.set("limit", String(limit));
+  if (before) params.set("before", before);
+  const query = params.toString();
+  const data = await request<{ logs: ActionLog[] }>(
+    `/api/logs${query ? `?${query}` : ""}`,
+    { signal },
+  );
+  return data.logs;
+}
+
 export function executeAction(
   actionId: string,
 ): Promise<ExecuteActionResponse> {
