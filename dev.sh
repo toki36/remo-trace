@@ -194,7 +194,23 @@ cmd_backend() {
 
 cmd_front() {
   cd "$ROOT_DIR/front"
+  # backend の PORT（backend/.env、既定 8080）に合わせて API の接続先を渡す。
+  # 外から VITE_API_BASE_URL を指定した場合は、そちらを優先する。
+  export VITE_API_BASE_URL="$(front_api_base_url)"
   exec npm run dev
+}
+
+# front が呼ぶ API の URL。backend を起動しない場合も backend/.env の PORT に合わせる。
+front_api_base_url() {
+  if [ -n "${VITE_API_BASE_URL:-}" ]; then
+    printf '%s' "$VITE_API_BASE_URL"
+    return 0
+  fi
+  local port=8080
+  if [ -f "$ROOT_DIR/backend/.env" ]; then
+    port=$(cd "$ROOT_DIR/backend" && set -a && . ./.env && set +a && printf '%s' "${PORT:-8080}")
+  fi
+  printf 'http://127.0.0.1:%s' "$port"
 }
 
 cmd_recognition() {
