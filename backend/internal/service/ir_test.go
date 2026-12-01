@@ -148,3 +148,61 @@ func TestIRControllerTimeoutClearsLearningSession(t *testing.T) {
 		t.Fatalf("second IRLearningStatus() error = %v, want not found", err)
 	}
 }
+
+func TestCloseStopsActiveIRLearningOnce(t *testing.T) {
+	repository := store.NewMemory(store.SeedData{Appliances: []domain.Appliance{{
+		ID: "ir-1", ControlProvider: domain.ProviderESP32IR, ControllerID: "main-ir",
+	}}})
+	provider := &fakeIRProvider{}
+	appService := New(repository, executor.NewRegistry(noopExecutor{}, provider), 0, nil)
+	if _, err := appService.StartIRLearning(context.Background(), "ir-1", 30*time.Second); err != nil {
+		t.Fatalf("StartIRLearning() error = %v", err)
+	}
+
+	appService.Close(context.Background())
+	if provider.stopCalls != 1 {
+		t.Fatalf("StopLearning calls = %d, want 1", provider.stopCalls)
+	}
+	if _, err := appService.IRLearningStatus(context.Background(), "ir-1"); err != ErrIRLearningNotFound {
+		t.Fatalf("status after Close error = %v, want ErrIRLearningNotFound", err)
+	}
+
+	// 2回目の Close では二重停止しない。
+	appService.Close(context.Background())
+	if provider.stopCalls != 1 {
+		t.Fatalf("StopLearning calls after second Close = %d, want 1", provider.stopCalls)
+	}
+}
+
+func TestCloseWithoutIRLearningDoesNotStop(t *testing.T) {
+	repository := store.NewMemory(store.SeedData{Appliances: []domain.Appliance{{
+		ID: "ir-1", ControlProvider: domain.ProviderESP32IR, ControllerID: "main-ir",
+	}}})
+	provider := &fakeIRProvider{}
+	appService := New(repository, executor.NewRegistry(noopExecutor{}, provider), 0, nil)
+
+	appService.Close(context.Background())
+	if provider.stopCalls != 0 {
+		t.Fatalf("StopLearning calls = %d, want 0", provider.stopCalls)
+	}
+}
+
+func TestCloseAfterExplicitStopDoesNotStopAgain(t *testing.T) {
+	repository := store.NewMemory(store.SeedData{Appliances: []domain.Appliance{{
+		ID: "ir-1", ControlProvider: domain.ProviderESP32IR, ControllerID: "main-ir",
+	}}})
+	provider := &fakeIRProvider{}
+	appService := New(repository, executor.NewRegistry(noopExecutor{}, provider), 0, nil)
+	session, err := appService.StartIRLearning(context.Background(), "ir-1", 30*time.Second)
+	if err != nil {
+		t.Fatalf("StartIRLearning() error = %v", err)
+	}
+	if err := appService.StopIRLearning(context.Background(), "ir-1", session.SessionID); err != nil {
+		t.Fatalf("StopIRLearning() error = %v", err)
+	}
+
+	appService.Close(context.Background())
+	if provider.stopCalls != 1 {
+		t.Fatalf("StopLearning calls = %d, want 1 (no double stop)", provider.stopCalls)
+	}
+}

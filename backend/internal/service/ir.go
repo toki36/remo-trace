@@ -260,6 +260,22 @@ func (s *Service) StopIRLearning(ctx context.Context, applianceID, sessionID str
 	return stopErr
 }
 
+// Close はアクティブな赤外線学習セッションを止める（シャットダウン時のベストエフォート）。
+// ESP32 側が学習のまま残らないようにする。停止できなくてもエラーは返さない。
+func (s *Service) Close(ctx context.Context) {
+	s.irMu.Lock()
+	defer s.irMu.Unlock()
+	session := s.activeSessionLocked()
+	if session == nil {
+		return
+	}
+	if provider, err := s.executor.IRProvider(); err == nil {
+		_, _ = provider.StopLearning(ctx)
+	}
+	delete(s.irSessions, session.SessionID)
+	s.activeIRSessionID = ""
+}
+
 func (s *Service) TestIR(ctx context.Context, applianceID string) error {
 	appliance, err := s.store.ApplianceByID(ctx, applianceID)
 	if err != nil {

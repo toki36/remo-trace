@@ -81,6 +81,11 @@ func run(logger *slog.Logger) error {
 		logHub.Close()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutdownCancel()
-		return e.Shutdown(shutdownCtx)
+		if err := e.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+		// 学習中に停止した場合も、ESP32 側が学習状態のまま残らないようにする。
+		appService.Close(shutdownCtx)
+		return nil
 	}
 }
