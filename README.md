@@ -130,7 +130,7 @@ MediaPipe のモデルを取得してから起動します。`.env` は自動で
 
 ```bash
 cd recognition
-cp .env.example .env          # 無ければ作成し、CAMERA_ID / CAMERA_SOURCE / GO_API_URL を設定
+[ -f .env ] || cp .env.example .env   # 無い場合だけ作成し、CAMERA_ID / CAMERA_SOURCE / GO_API_URL を設定
 python -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 .venv/bin/python scripts/download_models.py --output-dir models
