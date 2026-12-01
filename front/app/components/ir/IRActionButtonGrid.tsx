@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Button, Card, Col, Empty, Popconfirm, Row, message } from "antd";
 import { DeleteOutlined } from "@ant-design/icons";
 import { useDeleteAction } from "~/hooks/useActions";
+import { useBindings } from "~/hooks/useBindings";
 import { useExecuteAction } from "~/hooks/useExecuteAction";
+import { useMotions } from "~/hooks/useMotions";
 import type { IRAction } from "~/types/backendApi";
 
 interface IRActionButtonGridProps {
@@ -18,6 +20,8 @@ export function IRActionButtonGrid({
 }: IRActionButtonGridProps) {
   const executeAction = useExecuteAction();
   const deleteAction = useDeleteAction();
+  const { data: bindings = [] } = useBindings();
+  const { data: motions = [] } = useMotions();
   const [executingId, setExecutingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -41,6 +45,23 @@ export function IRActionButtonGrid({
     } finally {
       setExecutingId(null);
     }
+  };
+
+  const describeDelete = (action: IRAction) => {
+    const affected = bindings.filter((binding) => binding.actionId === action.id);
+    if (affected.length === 0) {
+      return "この操作は元に戻せません。";
+    }
+    const motionNames = [
+      ...new Set(
+        affected.map(
+          (binding) =>
+            motions.find((motion) => motion.id === binding.motionId)?.name ??
+            binding.motionId,
+        ),
+      ),
+    ];
+    return `このボタンを使っている紐付け ${affected.length} 件（${motionNames.join("、")}）も削除されます。この操作は元に戻せません。`;
   };
 
   const handleDelete = async (action: IRAction) => {
@@ -88,7 +109,7 @@ export function IRActionButtonGrid({
               </Button>
               <Popconfirm
                 title={`「${action.name}」を削除しますか？`}
-                description="このボタンに紐づくモーション設定も削除されます。この操作は元に戻せません。"
+                description={describeDelete(action)}
                 okText="削除"
                 cancelText="キャンセル"
                 okButtonProps={{ danger: true }}
