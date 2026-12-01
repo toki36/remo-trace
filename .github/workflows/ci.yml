@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   backend:
-    name: backend (go vet / go test)
+    name: backend (go vet / go test -race)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -42,16 +42,16 @@ jobs:
       - name: go vet
         working-directory: backend
         run: go vet ./...
-      - name: go test
+      - name: go test -race
         working-directory: backend
         env:
           TEST_DATABASE_URL: postgres://remo_trace:remo_trace_test@127.0.0.1:5432/remo_trace_test?sslmode=disable
-        run: go test ./...
-      - name: 偽の赤外線端末 (go vet / go test)
+        run: go test -race ./...
+      - name: 偽の赤外線端末 (go vet / go test -race)
         working-directory: dev/mock-ir
         run: |
           go vet ./...
-          go test ./...
+          go test -race ./...
 
   front:
     name: front (typecheck / test / build)
