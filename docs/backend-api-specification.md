@@ -140,6 +140,7 @@ http://localhost:5173
 | `GET` | `/api/motions` | モーション一覧 | フロント |
 | `GET` | `/api/appliances` | 家電一覧 | フロント |
 | `POST` | `/api/appliances` | 家電作成 | フロント |
+| `GET` | `/api/appliances/:id/state` | 家電状態取得 | フロント |
 | `GET` | `/api/actions` | 家電アクション一覧 | フロント |
 | `POST` | `/api/actions` | 家電アクション作成 | フロント |
 | `DELETE` | `/api/actions/:id` | 登録済み家電アクション削除 | フロント |
@@ -307,6 +308,93 @@ Content-Type: application/json
 ```
 
 `name` と `category` は必須。`controlProvider` は `TUYA | ESP32_IR` で、省略時は後方互換のため `TUYA`。`ESP32_IR` で `controllerId` を省略した場合はバックエンド既定値を使用する。
+
+### 5.4.1 家電状態取得
+
+現在の家電の状態を取得する。家電に紐づくアクションから制御先（Tuya のデバイスIDと電源DPコード）を解決して問い合わせる。
+
+```http
+GET /api/appliances/:id/state
+```
+
+`id` は家電ID（文字列）。OpenAPI では `/api/appliances/{id}/state`。IDが空または空白のみの場合は `400 Bad Request`（`{"error":"id is required"}`）、存在しないIDの場合は `404 Not Found`（`{"error":"resource not found"}`）。
+
+レスポンス `200 OK`（Tuya で制御先が1件の例）:
+
+```json
+{
+  "applianceId": "appliance-plug-a",
+  "online": true,
+  "value": true,
+  "switchCode": "switch",
+  "source": "tuya",
+  "fetchedAt": "2026-12-01T06:00:00Z",
+  "states": [
+    { "switchCode": "switch", "online": true, "value": true, "source": "tuya" }
+  ]
+}
+```
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `applianceId` | string | 家電ID |
+| `online` | boolean | 制御先のオンライン状態。制御先が1件ならその値、0件または2件以上なら `false`（`ESP32_IR` はコントローラーの状態） |
+| `value` | boolean \| null | 電源状態。不明・取得失敗時、制御先が2件以上のときは `null` |
+| `switchCode` | string | 状態を取得した電源DPコード。制御先が0件または2件以上のときは空文字 |
+| `source` | string | 状態の取得元。`tuya` / `dry-run` / `no-action` / `esp32-ir` / `error`。制御先が複数で取得元が異なるときは `mixed` |
+| `error` | string | 取得に失敗した理由（任意）。失敗しても `200` で返る |
+| `fetchedAt` | string | 取得時刻（RFC 3339） |
+| `states` | array | 解決した制御先ごとの状態。空のときは省略 |
+
+`states` の各要素:
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `switchCode` | string | 電源DPコード |
+| `online` | boolean | オンライン状態 |
+| `value` | boolean \| null | 電源状態。不明なときは `null` |
+| `source` | string | `tuya` / `dry-run` / `error` |
+| `error` | string | その制御先の取得に失敗した理由（任意） |
+
+動作:
+
+- 制御先が1件でも `states` は付く（省略しない）。その値をトップレベルの `online` / `value` / `switchCode` / `source` / `error` にも複製する（上の例）。
+- 制御先の取得に失敗したときは、その要素の `source` が `error` になる。トップレベルへの複製は制御先が1件のときだけで、2件以上では複製しない（複数件は下の共通値または `mixed` の規則に従う）。
+- 制御先が2件以上のときは、トップレベルの `online` は `false`、`value` は `null`、`switchCode` は空文字になり、個々の値は `states` を見る。`source` は全件同じならその値、異なれば `mixed`。
+- `TUYA_DRY_RUN=true` のときは実機へ問い合わせず、`states` の `source` が `dry-run`、`value` は `null` になる。
+- Tuya 側で失敗しても `200` を返し、`value` を `null`、`error` に理由を入れる（UI を止めないため）。
+- 家電に紐づくアクションが無いときは `source` が `no-action`、`value` は `null`。
+- `ESP32_IR` の家電はアクションから解決せず、赤外線コントローラーの状態を使う。`source` は `esp32-ir`、`online` はコントローラーが正常かつ Wi-Fi 接続中のとき `true`、`value` は `null` で `states` は付かない。
+
+制御先が2件（`switch_1` と `switch_2`）の例:
+
+```json
+{
+  "applianceId": "appliance-light",
+  "online": false,
+  "value": null,
+  "switchCode": "",
+  "source": "tuya",
+  "fetchedAt": "2026-12-01T06:00:00Z",
+  "states": [
+    { "switchCode": "switch_1", "online": true, "value": true, "source": "tuya" },
+    { "switchCode": "switch_2", "online": true, "value": false, "source": "tuya" }
+  ]
+}
+```
+
+`ESP32_IR` の家電の例:
+
+```json
+{
+  "applianceId": "appliance-ir-light",
+  "online": true,
+  "value": null,
+  "switchCode": "",
+  "source": "esp32-ir",
+  "fetchedAt": "2026-12-01T06:00:00Z"
+}
+```
 
 ### 5.5 家電アクション一覧取得
 
