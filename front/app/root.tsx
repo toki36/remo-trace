@@ -7,6 +7,7 @@ import {
   ScrollRestoration,
 } from "react-router";
 import { ConfigProvider, theme } from "antd";
+import jaJP from "antd/locale/ja_JP";
 
 import type { Route } from "./+types/root";
 import { QueryProvider } from "./components/common/QueryProvider";
@@ -47,6 +48,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <ConfigProvider
+      locale={jaJP}
       theme={{
         algorithm: theme.darkAlgorithm,
         token: {
