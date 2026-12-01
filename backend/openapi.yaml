@@ -290,6 +290,29 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MotionBinding" }
   /api/bindings/{id}:
+    patch:
+      summary: Toggle whether a motion-to-action binding is enabled
+      description: Sets isEnabled on the binding. A disabled binding rejects detections for its motion instead of executing the action. motionId and actionId are not changed.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateBinding" }
+      responses:
+        "200":
+          description: Updated binding
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MotionBinding" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: Binding not found
     delete:
       summary: Delete a motion-to-action binding
       parameters:
@@ -583,6 +606,12 @@ components:
         actionId: { type: string }
         isEnabled: { type: boolean }
         createdAt: { type: string, format: date-time }
+    UpdateBinding:
+      type: object
+      additionalProperties: false
+      required: [isEnabled]
+      properties:
+        isEnabled: { type: boolean }
     CreateBinding:
       type: object
       additionalProperties: false

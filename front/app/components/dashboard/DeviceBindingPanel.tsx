@@ -5,13 +5,19 @@ import {
   message,
   Popconfirm,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
 } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
-import { useBindings, useCreateBinding, useDeleteBinding } from "~/hooks/useBindings";
+import {
+  useBindings,
+  useCreateBinding,
+  useDeleteBinding,
+  useUpdateBinding,
+} from "~/hooks/useBindings";
 import { useMotions } from "~/hooks/useMotions";
 import { useActions } from "~/hooks/useActions";
 import { useAppliances } from "~/hooks/useAppliances";
@@ -43,6 +49,7 @@ export function DeviceBindingPanel({
 }: DeviceBindingPanelProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const deleteMutation = useDeleteBinding();
+  const updateMutation = useUpdateBinding();
 
   const bindingRows: BindingRow[] = bindings.map((b) => ({
     key: b.id,
@@ -74,10 +81,41 @@ export function DeviceBindingPanel({
     {
       title: "Status",
       key: "status",
+      width: 140,
       render: (_: unknown, row: BindingRow) => (
-        <Tag color={row.binding.isEnabled ? "success" : "default"}>
-          {row.binding.isEnabled ? "有効" : "無効"}
-        </Tag>
+        <Popconfirm
+          title={
+            row.binding.isEnabled
+              ? "この紐付けを無効にしますか？"
+              : "この紐付けを有効にしますか？"
+          }
+          onConfirm={async () => {
+            try {
+              await updateMutation.mutateAsync({
+                bindingId: row.binding.id,
+                isEnabled: !row.binding.isEnabled,
+              });
+              message.success(
+                row.binding.isEnabled
+                  ? "紐付けを無効にしました"
+                  : "紐付けを有効にしました",
+              );
+            } catch (error) {
+              message.error(
+                error instanceof Error
+                  ? error.message
+                  : "紐付けの更新に失敗しました",
+              );
+            }
+          }}
+        >
+          <Switch
+            checked={row.binding.isEnabled}
+            checkedChildren="有効"
+            unCheckedChildren="無効"
+            loading={updateMutation.isPending}
+          />
+        </Popconfirm>
       ),
     },
     {

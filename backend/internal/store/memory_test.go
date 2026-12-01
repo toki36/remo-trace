@@ -258,3 +258,42 @@ func TestMemoryListLogsBeforePagesOlderLogs(t *testing.T) {
 		t.Fatalf("ListLogsBefore() with unknown cursor error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestMemoryUpdateBindingTogglesEnabled(t *testing.T) {
+	repository := NewMemory(DefaultSeed(time.Now()))
+	ctx := context.Background()
+	created, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up",
+		ActionID: "action-plug-a-on",
+	})
+	if err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+
+	disabled, err := repository.UpdateBinding(ctx, created.ID, false)
+	if err != nil {
+		t.Fatalf("UpdateBinding(false) error = %v", err)
+	}
+	if disabled.IsEnabled {
+		t.Fatalf("UpdateBinding(false) = %+v, want disabled", disabled)
+	}
+	items, err := repository.ListBindings(ctx)
+	if err != nil {
+		t.Fatalf("ListBindings() error = %v", err)
+	}
+	if len(items) != 1 || items[0].IsEnabled {
+		t.Fatalf("ListBindings() = %+v, want one disabled binding", items)
+	}
+
+	enabled, err := repository.UpdateBinding(ctx, created.ID, true)
+	if err != nil {
+		t.Fatalf("UpdateBinding(true) error = %v", err)
+	}
+	if !enabled.IsEnabled {
+		t.Fatalf("UpdateBinding(true) = %+v, want enabled", enabled)
+	}
+
+	if _, err := repository.UpdateBinding(ctx, "binding-missing", false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateBinding() unknown id error = %v, want ErrNotFound", err)
+	}
+}

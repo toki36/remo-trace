@@ -3,6 +3,7 @@ import {
   Button,
   Card,
   Descriptions,
+  Popconfirm,
   Result,
   Space,
   Spin,
@@ -19,7 +20,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { useAppliances } from "~/hooks/useAppliances";
-import { useBindings } from "~/hooks/useBindings";
+import { useBindings, useUpdateBinding } from "~/hooks/useBindings";
 import { useActions } from "~/hooks/useActions";
 import { useMotions } from "~/hooks/useMotions";
 import { useExecuteAction } from "~/hooks/useExecuteAction";
@@ -57,30 +58,6 @@ interface BindingRow {
   action?: Action;
 }
 
-const bindingColumns: ColumnsType<BindingRow> = [
-  {
-    title: "Motion",
-    key: "motion",
-    render: (_: unknown, row: BindingRow) =>
-      row.motion?.name ?? row.binding.motionId,
-  },
-  {
-    title: "Action",
-    key: "action",
-    render: (_: unknown, row: BindingRow) =>
-      row.action?.name ?? row.binding.actionId,
-  },
-  {
-    title: "Enabled",
-    key: "enabled",
-    width: 120,
-    render: (_: unknown, row: BindingRow) => (
-      <Tag color={row.binding.isEnabled ? "success" : "default"}>
-        {row.binding.isEnabled ? "有効" : "無効"}
-      </Tag>
-    ),
-  },
-];
 
 export function DeviceDetailPage() {
   const { deviceId } = useParams<{ deviceId: string }>();
@@ -91,6 +68,7 @@ export function DeviceDetailPage() {
     useActions(deviceId);
   const { data: motions = [], isLoading: motionsLoading } = useMotions();
   const executeAction = useExecuteAction();
+  const updateBindingMutation = useUpdateBinding();
   const queryClient = useQueryClient();
   const [executingId, setExecutingId] = useState<string | null>(null);
   const [learnModalOpen, setLearnModalOpen] = useState(false);
@@ -196,6 +174,61 @@ export function DeviceDetailPage() {
     }
     return rows;
   }, [appliance, bindings, actions, motions]);
+
+  const bindingColumns: ColumnsType<BindingRow> = [
+    {
+      title: "Motion",
+      key: "motion",
+      render: (_: unknown, row: BindingRow) =>
+        row.motion?.name ?? row.binding.motionId,
+    },
+    {
+      title: "Action",
+      key: "action",
+      render: (_: unknown, row: BindingRow) =>
+        row.action?.name ?? row.binding.actionId,
+    },
+    {
+      title: "Enabled",
+      key: "enabled",
+      width: 140,
+      render: (_: unknown, row: BindingRow) => (
+        <Popconfirm
+          title={
+            row.binding.isEnabled
+              ? "この紐付けを無効にしますか？"
+              : "この紐付けを有効にしますか？"
+          }
+          onConfirm={async () => {
+            try {
+              await updateBindingMutation.mutateAsync({
+                bindingId: row.binding.id,
+                isEnabled: !row.binding.isEnabled,
+              });
+              message.success(
+                row.binding.isEnabled
+                  ? "紐付けを無効にしました"
+                  : "紐付けを有効にしました",
+              );
+            } catch (error) {
+              message.error(
+                error instanceof Error
+                  ? error.message
+                  : "紐付けの更新に失敗しました",
+              );
+            }
+          }}
+        >
+          <Switch
+            checked={row.binding.isEnabled}
+            checkedChildren="有効"
+            unCheckedChildren="無効"
+            loading={updateBindingMutation.isPending}
+          />
+        </Popconfirm>
+      ),
+    },
+  ];
 
   const handleToggle = async (row: ControlRow, next: boolean) => {
     if (!isRowToggleable(row)) {

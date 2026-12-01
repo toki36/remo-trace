@@ -31,6 +31,8 @@ type Tuya struct {
 	dryRun    bool
 	deviceIDs map[string]string
 	logger    *slog.Logger
+	// fetchState は /devices/{id}/status を取得する。テストでレスポンスを差し替える。
+	fetchState func(context.Context, string) (DeviceStateResponse, error)
 }
 
 type TuyaParams struct {
@@ -56,9 +58,9 @@ type DeviceStateResult struct {
 }
 
 type DeviceStateResponse struct {
-	Code    int                `json:"code"`
-	Message string             `json:"msg"`
-	Success bool               `json:"success"`
+	Code    int                 `json:"code"`
+	Message string              `json:"msg"`
+	Success bool                `json:"success"`
 	Result  []DeviceStateResult `json:"result"`
 }
 
@@ -84,7 +86,20 @@ func NewTuya(cfg config.TuyaConfig, logger *slog.Logger) (*Tuya, error) {
 			env.WithDebugMode(cfg.Debug),
 		)
 	}
-	return &Tuya{dryRun: cfg.DryRun, deviceIDs: cfg.DeviceIDs, logger: logger}, nil
+	return &Tuya{dryRun: cfg.DryRun, deviceIDs: cfg.DeviceIDs, logger: logger, fetchState: fetchTuyaDeviceState}, nil
+}
+
+// fetchTuyaDeviceState は Tuya Cloud からデバイスの状態を取得する。
+func fetchTuyaDeviceState(ctx context.Context, deviceID string) (DeviceStateResponse, error) {
+	var resp DeviceStateResponse
+	if err := connector.MakeGetRequest(
+		ctx,
+		connector.WithAPIUri(fmt.Sprintf("/v1.0/iot-03/devices/%s/status", deviceID)),
+		connector.WithResp(&resp),
+	); err != nil {
+		return DeviceStateResponse{}, err
+	}
+	return resp, nil
 }
 
 func (t *Tuya) Validate(action domain.Action) error {
@@ -109,19 +124,18 @@ func (t *Tuya) GetState(ctx context.Context, deviceID, switchCode string) (Devic
 	if !switchCodePattern.MatchString(code) {
 		return DeviceState{}, fmt.Errorf("Tuya switchCode contains invalid characters")
 	}
-	var resp DeviceStateResponse
-	err := connector.MakeGetRequest(
-		ctx,
-		connector.WithAPIUri(fmt.Sprintf("/v1.0/iot-03/devices/%s/status", deviceID)),
-		connector.WithResp(&resp),
-	)
+	resp, err := t.fetchState(ctx, deviceID)
 	if err != nil {
 		return DeviceState{}, fmt.Errorf("fetch Tuya device state: %w", err)
 	}
 	if !resp.Success {
-		// 20404: device offline, 28841002/28841003: token/permission, 1106: rate limit 等
-		// online=false として扱うかは呼び出し側の責務なので、ここでは false を返す。
-		return DeviceState{Online: false, SwitchCode: code}, nil
+		// 20404 はデバイスがオフライン。状態は取得できないが、操作自体は失敗ではない。
+		if resp.Code == 20404 {
+			return DeviceState{Online: false, SwitchCode: code}, nil
+		}
+		// 権限・レート制限・未知のコードは、状態が分からないのでエラーにする。
+		// 20404 以外をオフラインとして扱うと、画面が消灯と誤表示する。
+		return DeviceState{}, fmt.Errorf("Tuya device state request failed: code=%d msg=%s", resp.Code, strings.TrimSpace(resp.Message))
 	}
 	state := DeviceState{Online: true, SwitchCode: code}
 	for _, item := range resp.Result {

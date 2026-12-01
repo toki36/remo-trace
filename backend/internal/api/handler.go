@@ -38,7 +38,7 @@ func New(repository store.Store, appService *service.Service, logger *slog.Logge
 	e.Use(middleware.BodyLimit("1M"))
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		AllowOrigins: allowedOrigins,
-		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodOptions},
+		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete, http.MethodOptions},
 		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
 	}))
 
@@ -63,6 +63,7 @@ func New(repository store.Store, appService *service.Service, logger *slog.Logge
 	api.POST("/appliances/:id/ir/test", h.testIR)
 	api.GET("/bindings", h.bindings)
 	api.POST("/bindings", h.createBinding)
+	api.PATCH("/bindings/:id", h.updateBinding)
 	api.DELETE("/bindings/:id", h.deleteBinding)
 	api.GET("/logs", h.logs)
 	api.GET("/logs/stream", h.logStream)
@@ -318,6 +319,29 @@ func (h *Handler) createBinding(c echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusCreated, item)
+}
+
+type updateBindingRequest struct {
+	IsEnabled *bool `json:"isEnabled"`
+}
+
+func (h *Handler) updateBinding(c echo.Context) error {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
+	}
+	var input updateBindingRequest
+	if err := bindStrict(c, &input); err != nil {
+		return err
+	}
+	if input.IsEnabled == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "isEnabled is required")
+	}
+	item, err := h.store.UpdateBinding(c.Request().Context(), id, *input.IsEnabled)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, item)
 }
 
 func (h *Handler) deleteBinding(c echo.Context) error {

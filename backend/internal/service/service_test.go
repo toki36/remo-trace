@@ -147,3 +147,29 @@ func TestCreateActionTrimsNameAndRejectsInvalidOrDuplicateNames(t *testing.T) {
 		t.Fatalf("CreateAction(same name on another appliance) error = %v, want nil", err)
 	}
 }
+
+func TestGetApplianceStateReportsProviderErrorAsErrorSource(t *testing.T) {
+	repository := store.NewMemory(store.SeedData{
+		Appliances: []domain.Appliance{{ID: "appliance-1"}},
+		Actions: []domain.Action{
+			{ID: "action-1-on", ApplianceID: "appliance-1", ProviderType: domain.ProviderTuya, Params: stateParams("device-1", "switch_1")},
+		},
+	})
+	// states に無い組み合わせは stateTestExecutor がエラーを返す。
+	provider := &stateTestExecutor{states: map[string]executor.DeviceState{}}
+	appService := New(repository, executor.NewRegistry(provider), 0, events.NewLogHub())
+
+	state, err := appService.GetApplianceState(context.Background(), "appliance-1")
+	if err == nil {
+		t.Fatal("GetApplianceState() error = nil, want the provider error")
+	}
+	if state.Source != "error" {
+		t.Fatalf("Source = %q, want error", state.Source)
+	}
+	if state.Error == "" || !strings.Contains(state.Error, "state not found") {
+		t.Fatalf("Error = %q, want the provider error", state.Error)
+	}
+	if len(state.States) != 1 || state.States[0].Source != "error" {
+		t.Fatalf("States = %+v, want one error state", state.States)
+	}
+}
