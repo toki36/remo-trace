@@ -8,7 +8,7 @@
 // 環境変数:
 //
 //	MOCK_IR_API_KEY          X-API-Key / Bearer で要求するキー（既定: dev-mock-ir-key）
-//	MOCK_IR_CAPTURE_DELAY_MS 学習開始から見本の受信を返すまでの時間（既定: 1000）
+//	MOCK_IR_CAPTURE_DELAY_MS 学習開始から見本の受信が成立するまでの時間（既定: 1000）
 //	PORT                     待ち受けポート（既定: 8080）
 package main
 
@@ -28,11 +28,16 @@ import (
 )
 
 const (
+	// ランタイム状態（契約 4 章）。
 	stateIdle     = "idle"
 	stateLearning = "learning"
-	stateSending  = "sending"
 	stateCaptured = "captured"
 	stateTimeout  = "timeout"
+
+	// 学習セッションの内部フェーズ。
+	phaseNone     = "none"
+	phaseLearning = "learning"
+	phaseCaptured = "captured"
 
 	// 送信直後の自己受信を避けるためのガード時間（契約 4 章）。
 	sendGuard = 500 * time.Millisecond
@@ -73,12 +78,16 @@ type server struct {
 	apiKey       string
 	captureDelay time.Duration
 
-	state          string
-	capture        *capture
-	captureSeq     int
+	// phase は学習セッションの状態。送信の成否では変えない。
+	phase      string
+	capture    *capture
+	captureSeq int
+
 	learnStartedAt time.Time
 	learnUntil     time.Time
-	guardUntil     time.Time
+	// captureAt は見本の受信が成立する時刻。ゼロ値は「受信しない設定」。
+	captureAt  time.Time
+	guardUntil time.Time
 
 	sent []sentRecord
 }
@@ -115,7 +124,7 @@ func main() {
 	s := &server{
 		apiKey:       apiKey,
 		captureDelay: time.Duration(delay) * time.Millisecond,
-		state:        stateIdle,
+		phase:        phaseNone,
 	}
 
 	mux := http.NewServeMux()
@@ -158,11 +167,11 @@ func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	state := s.currentStateLocked()
-	s.mu.Unlock()
-	if state == stateCaptured || state == stateTimeout {
-		state = stateIdle
+	state := stateIdle
+	if s.phase == phaseLearning {
+		state = stateLearning
 	}
+	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"state":           state,
@@ -193,12 +202,10 @@ func (s *server) sendSignal(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := s.currentStateLocked()
-	if state == stateLearning {
+	if s.phase == phaseLearning {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Sending is disabled while learning")
 		return
 	}
-	s.state = stateSending
 	s.guardUntil = time.Now().Add(sendGuard)
 	s.sent = append(s.sent, sentRecord{
 		At:       time.Now().UTC(),
@@ -207,8 +214,8 @@ func (s *server) sendSignal(w http.ResponseWriter, r *http.Request) {
 		Code:     input.Signal.Code,
 		RawCount: len(input.Signal.Raw),
 	})
-	s.state = stateIdle
 	log.Printf("sent signal protocol=%s code=%s raw=%d repeat=%d", input.Signal.Protocol, input.Signal.Code, len(input.Signal.Raw), input.Repeat)
+	// 送信は学習結果を消さない。captured のまま保持する。
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateIdle, "sent": true})
 }
 
@@ -236,40 +243,55 @@ func (s *server) startLearning(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := s.currentStateLocked()
-	if state == stateLearning || state == stateSending {
+	if s.phase == phaseLearning {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Learning is already in progress")
 		return
 	}
-	s.state = stateLearning
+	// 新しい学習は以前の受信結果を破棄する（契約 7 章）。
+	s.phase = phaseLearning
 	s.capture = nil
 	s.learnStartedAt = time.Now()
 	s.learnUntil = s.learnStartedAt.Add(time.Duration(timeout) * time.Second)
+	// 受信の成立時刻は学習開始時に決める。状態確認が遅れても、
+	// 期限内に成立した受信を取りこぼさない。
+	if s.captureDelay < time.Duration(timeout)*time.Second {
+		s.captureAt = s.learnStartedAt.Add(s.captureDelay)
+	} else {
+		s.captureAt = time.Time{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateLearning})
 }
 
 func (s *server) learningStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch s.currentStateLocked() {
-	case stateLearning:
+	now := time.Now()
+	switch s.phase {
+	case phaseLearning:
+		// 受信の成立時刻を過ぎていれば、期限を過ぎた後でも captured を返す。
+		if !s.captureAt.IsZero() && !now.Before(s.captureAt) {
+			s.captureSeq++
+			s.capture = &capture{CaptureID: fmt.Sprintf("capture-%d", s.captureSeq), Signal: sampleSignal}
+			s.phase = phaseCaptured
+			writeCaptured(w, s.capture)
+			return
+		}
+		if !now.Before(s.learnUntil) {
+			// 契約 4 章: タイムアウト後は自動的に idle へ戻る。
+			s.phase = phaseNone
+			s.capture = nil
+			writeLearnTimeout(w)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"state":     stateLearning,
 			"capture":   nil,
 			"expiresAt": s.learnUntil.UTC().Format(time.RFC3339),
 		})
-	case stateCaptured:
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"state":   stateCaptured,
-			"capture": s.capture,
-		})
-	case stateTimeout:
-		// 契約 4 章: タイムアウト後は自動的に idle へ戻る。
-		s.state = stateIdle
-		s.capture = nil
-		writeError(w, http.StatusRequestTimeout, "learn_timeout", "No infrared signal was received before timeout")
+	case phaseCaptured:
+		// 送信後も同じ受信結果を返す。次の learn/start か stop まで保持する。
+		writeCaptured(w, s.capture)
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateIdle, "capture": nil})
 	}
@@ -278,7 +300,7 @@ func (s *server) learningStatus(w http.ResponseWriter, r *http.Request) {
 func (s *server) stopLearning(w http.ResponseWriter, r *http.Request) {
 	// 契約 4 章: すでに受信停止済みでも 200 を返す（冪等）。
 	s.mu.Lock()
-	s.state = stateIdle
+	s.phase = phaseNone
 	s.capture = nil
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stateIdle})
@@ -287,7 +309,7 @@ func (s *server) stopLearning(w http.ResponseWriter, r *http.Request) {
 func (s *server) testIR(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.currentStateLocked() == stateLearning {
+	if s.phase == phaseLearning {
 		writeError(w, http.StatusConflict, "receive_in_progress", "Sending is disabled while learning")
 		return
 	}
@@ -301,31 +323,21 @@ func (s *server) listSends(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sends": records})
 }
 
-// currentStateLocked は学習の進行を反映して現在の状態を返す。s.mu を保持したまま呼ぶ。
-func (s *server) currentStateLocked() string {
-	if s.state != stateLearning {
-		return s.state
-	}
-	now := time.Now()
-	if !now.Before(s.learnUntil) {
-		s.state = stateTimeout
-		s.capture = nil
-		return s.state
-	}
-	// 送信直後のガード時間中は受信しない（自分の信号を拾わない）。
-	if now.Before(s.guardUntil) {
-		return s.state
-	}
-	if now.Sub(s.learnStartedAt) >= s.captureDelay {
-		s.captureSeq++
-		s.capture = &capture{
-			CaptureID: fmt.Sprintf("capture-%d", s.captureSeq),
-			Signal:    sampleSignal,
-		}
-		// 契約 4 章: 学習は one-shot。1件受信したら追加受信しない。
-		s.state = stateCaptured
-	}
-	return s.state
+func writeCaptured(w http.ResponseWriter, cap *capture) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"state":   stateCaptured,
+		"capture": cap,
+	})
+}
+
+func writeLearnTimeout(w http.ResponseWriter) {
+	writeJSON(w, http.StatusRequestTimeout, map[string]any{
+		"ok":      false,
+		"state":   stateTimeout,
+		"error":   "learn_timeout",
+		"message": "No infrared signal was received before timeout",
+	})
 }
 
 func validateSignal(sig signal) error {
