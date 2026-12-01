@@ -304,13 +304,20 @@ paths:
           description: Binding not found
   /api/logs:
     get:
+      description: Returns action logs newest first. Pass the id of the last (oldest) entry of a page as before to fetch older logs.
       parameters:
         - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - in: query
+          name: before
+          description: A log id returned by this endpoint. Returns the logs older than that entry (the entry itself is excluded), newest first, limited by limit. An unknown id or one longer than 128 characters answers 400.
+          schema: { type: string, maxLength: 128 }
       responses:
         "200":
           description: Action log list
+        "400":
+          $ref: "#/components/responses/BadRequest"
   /api/logs/stream:
     get:
       summary: Stream newly persisted action logs
