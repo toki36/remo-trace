@@ -7,5 +7,5 @@ build/
 *.egg-info/
 .env
 models/*.task
-data/
-logs/
+/data/
+/logs/
