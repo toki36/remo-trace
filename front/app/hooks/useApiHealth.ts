@@ -8,7 +8,7 @@ export function useApiHealth() {
   return useQuery({
     queryKey: queryKeys.health,
     queryFn: async () => {
-      const res = await fetch(`${apiBaseUrl}/healthz`);
+      const res = await fetch(`${apiBaseUrl}/api/healthz`);
       if (!res.ok) throw new Error("API unavailable");
       return res.json() as Promise<{ status: string }>;
     },

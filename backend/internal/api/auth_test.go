@@ -65,6 +65,9 @@ func TestAPIRequiresLoginWhenAuthEnabled(t *testing.T) {
 	if response := doRequest(t, client, http.MethodGet, server.URL+"/healthz", "", nil); response.StatusCode != http.StatusOK {
 		t.Fatalf("/healthz status = %d, want 200", response.StatusCode)
 	}
+	if response := doRequest(t, client, http.MethodGet, server.URL+"/api/healthz", "", nil); response.StatusCode != http.StatusOK {
+		t.Fatalf("/api/healthz status = %d, want 200", response.StatusCode)
+	}
 	if response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, nil); response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong password status = %d, want 401", response.StatusCode)
 	}

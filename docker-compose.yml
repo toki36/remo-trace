@@ -91,8 +91,10 @@ services:
     environment:
       PORT: "3000"
       HOST: 0.0.0.0
-      # ブラウザから見た backend の URL（コンテナ名ではなくホストの公開ポート）。
-      # ビルド時ではなく起動時に渡す。
+      # ブラウザは front と同じオリジンの /api を使う（front が backend へ中継）。
+      # 中継先はコンテナ名で届く内部 URL を優先する。
+      BACKEND_INTERNAL_URL: http://backend:8080
+      # 確認・デバッグ用（/config.json が返す値）。
       BACKEND_PUBLIC_URL: http://localhost:${BACKEND_PORT:-8080}
     depends_on:
       - backend

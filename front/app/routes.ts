@@ -4,6 +4,7 @@ export default [
   route("healthz", "routes/healthz.ts"),
   route("config.json", "routes/config-json.ts"),
   route("login", "routes/login.tsx"),
+  route("api/*", "routes/api-proxy.ts"),
   layout("components/layout/AppLayout.tsx", [
     index("routes/dashboard.tsx"),
     route("motions", "routes/motions.tsx"),
