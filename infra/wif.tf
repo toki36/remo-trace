@@ -39,6 +39,13 @@ resource "google_project_iam_member" "deployer_run_admin" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# 夜間・手動の stop で Cloud SQL を停止するため（deploy-stop.yml）。
+resource "google_project_iam_member" "deployer_cloudsql_admin" {
+  project = var.project_id
+  role    = "roles/cloudsql.admin"
+  member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 resource "google_project_iam_member" "deployer_artifact_writer" {
   project = var.project_id
   role    = "roles/artifactregistry.writer"
