@@ -153,6 +153,24 @@ variable "workload_identity_pool_id" {
   description = "Workload Identity Pool の ID。"
 }
 
+variable "stop_service_account_id" {
+  type        = string
+  default     = "github-stop"
+  description = "夜間・手動停止用サービスアカウントの ID。"
+}
+
+variable "stop_workload_identity_provider_id" {
+  type        = string
+  default     = "github-oidc-stop"
+  description = "停止 workflow 用 Workload Identity Provider の ID。"
+}
+
+variable "nightly_stop_role_id" {
+  type        = string
+  default     = "remoTraceNightlyStop"
+  description = "Cloud SQL 起動・停止と Cloud Run 最小インスタンス変更だけの custom role ID。"
+}
+
 variable "workload_identity_provider_id" {
   type        = string
   default     = "github-oidc"
