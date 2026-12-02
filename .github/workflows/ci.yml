@@ -160,6 +160,36 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  prod-like:
+    name: prod-like (認証ありの起動検証)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FRONT_PORT: "35173"
+      BACKEND_PORT: "38080"
+      MOCK_IR_PORT: "38081"
+    steps:
+      - uses: actions/checkout@v4
+      - name: 起動と認証経路の確認
+        run: scripts/prod-like/run.sh
+      - name: 失敗ログ（片付け前に保存したもの）
+        if: failure()
+        run: |
+          if [ -f prod-like-failure.log ]; then
+            cat prod-like-failure.log
+          else
+            echo "prod-like-failure.log はありません（起動前の失敗など）"
+          fi
+      - name: 後片付け（この実行の project だけ）
+        if: always()
+        run: |
+          if [ -f prod-like-project.txt ]; then
+            project="$(cat prod-like-project.txt)"
+            docker compose -p "${project}" -f docker-compose.yml -f docker-compose.prod-like.yml down -v
+          else
+            echo "prod-like-project.txt が無いため、後片付けはしません"
+          fi
+
   micon:
     name: micon (PlatformIO build)
     runs-on: ubuntu-latest

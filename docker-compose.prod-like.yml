@@ -1,0 +1,22 @@
+# 本番相当の設定でローカル起動するための上書きファイル。
+#
+#   scripts/prod-like/run.sh
+#
+# - 認証（#123）を有効にし、Secret Manager から渡す値の代わりにダミー値を入れる。
+# - 値はローカル検証専用。実値・実運用の秘密は書かない。
+# - 通常の docker-compose.yml は認証なし・TUYA_DRY_RUN=true の開発用のまま。
+services:
+  backend:
+    environment:
+      AUTH_REQUIRED: "true"
+      ADMIN_PASSWORD: "prod-like-admin-password"
+      SESSION_SECRET: "prod-like-session-secret-0123456789"
+      SESSION_TTL_HOURS: "12"
+      INTERNAL_API_KEY: "prod-like-internal-key"
+      RELAY_TOKEN: "prod-like-relay-token"
+
+  front:
+    environment:
+      # 本番（#132）と同じく BACKEND_PUBLIC_URL で front から backend へ中継する。
+      # 同じ compose ネットワーク内なので、コンテナ名で届く URL を渡す。
+      BACKEND_PUBLIC_URL: http://backend:8080
