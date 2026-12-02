@@ -6,7 +6,11 @@
 # - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, ARTIFACT_REPOSITORY,
 #   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
 #   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
-#   ALLOW_UNAUTHENTICATED（既定 false。認証 #123 前のデモ公開時だけ true）
+#   FRONT_ALLOW_UNAUTHENTICATED / BACKEND_ALLOW_UNAUTHENTICATED（既定は両方 false）
+#   - front: ブラウザから開くため、公開するときだけ true。
+#   - backend: 家の recognition・中継役が直接呼ぶため、公開するときだけ true。
+#     公開する場合はアプリ側の認証（セッション・X-API-Key・X-Relay-Token）が必須。
+#     片方だけ true にしても deploy はそのまま動く（IAM もサービスごとに設定する）。
 #   ARTIFACT_REPOSITORY は terraform output artifact_repository の値。
 # - 秘密（secrets）は使わない（WIF と Cloud Run の Secret Manager 参照）。
 # - PORT は Cloud Run が注入するため設定しない。VPC（Direct VPC egress）と
@@ -40,7 +44,8 @@ env:
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
-  ALLOW_UNAUTHENTICATED: ${{ vars.ALLOW_UNAUTHENTICATED || 'false' }}
+  FRONT_ALLOW_UNAUTHENTICATED: ${{ vars.FRONT_ALLOW_UNAUTHENTICATED || 'false' }}
+  BACKEND_ALLOW_UNAUTHENTICATED: ${{ vars.BACKEND_ALLOW_UNAUTHENTICATED || 'false' }}
   IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
 
 jobs:
@@ -126,10 +131,10 @@ jobs:
             env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
           fi
           auth_flag="--no-allow-unauthenticated"
-          if [ "${ALLOW_UNAUTHENTICATED}" = "true" ]; then
+          if [ "${BACKEND_ALLOW_UNAUTHENTICATED}" = "true" ]; then
             auth_flag="--allow-unauthenticated"
           fi
-          echo "deploying ${BACKEND_SERVICE} (${image})"
+          echo "deploying ${BACKEND_SERVICE} (${image}) public=${BACKEND_ALLOW_UNAUTHENTICATED}"
           gcloud run deploy "${BACKEND_SERVICE}" \
             --image "${image}" \
             --region "${REGION}" \
@@ -155,10 +160,10 @@ jobs:
           image="${REPOSITORY}/front:${IMAGE_TAG}"
           env_vars="HOST=0.0.0.0,BACKEND_PUBLIC_URL=${BACKEND_URL}"
           auth_flag="--no-allow-unauthenticated"
-          if [ "${ALLOW_UNAUTHENTICATED}" = "true" ]; then
+          if [ "${FRONT_ALLOW_UNAUTHENTICATED}" = "true" ]; then
             auth_flag="--allow-unauthenticated"
           fi
-          echo "deploying ${FRONT_SERVICE} (${image})"
+          echo "deploying ${FRONT_SERVICE} (${image}) public=${FRONT_ALLOW_UNAUTHENTICATED}"
           gcloud run deploy "${FRONT_SERVICE}" \
             --image "${image}" \
             --region "${REGION}" \
