@@ -186,15 +186,21 @@ jobs:
     name: terraform (fmt / validate)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # actions/cache と Terraform で同じ絶対パスを使う（~ は環境変数内で展開されない）。
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-plugin-cache
+      TF_IN_AUTOMATION: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.17.2"
+      - name: プラグインキャッシュのディレクトリを作る
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
       - name: プロバイダーのキャッシュ
         uses: actions/cache@v4
         with:
-          path: ~/.terraform.d/plugin-cache
+          path: ${{ github.workspace }}/.terraform-plugin-cache
           key: terraform-${{ runner.os }}-${{ hashFiles('infra/.terraform.lock.hcl') }}
           restore-keys: |
             terraform-${{ runner.os }}-
@@ -203,12 +209,7 @@ jobs:
         run: terraform fmt -check -recursive
       - name: terraform init（プロバイダー取得のみ）
         working-directory: infra
-        env:
-          TF_PLUGIN_CACHE_DIR: ~/.terraform.d/plugin-cache
-          TF_IN_AUTOMATION: "1"
-        run: |
-          mkdir -p "${TF_PLUGIN_CACHE_DIR}"
-          terraform init -backend=false -input=false
+        run: terraform init -backend=false -input=false
       - name: terraform validate
         working-directory: infra
         run: terraform validate
