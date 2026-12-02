@@ -81,13 +81,13 @@ services:
   front:
     build:
       context: ./front
-      args:
-        # ブラウザから見た backend の URL（コンテナ名ではなくホストの公開ポート）。
-        VITE_API_BASE_URL: http://localhost:${BACKEND_PORT:-8080}
     container_name: ${COMPOSE_PROJECT_NAME:-remo-trace}-front
     environment:
       PORT: "3000"
       HOST: 0.0.0.0
+      # ブラウザから見た backend の URL（コンテナ名ではなくホストの公開ポート）。
+      # ビルド時ではなく起動時に渡す。
+      BACKEND_PUBLIC_URL: http://localhost:${BACKEND_PORT:-8080}
     depends_on:
       - backend
     ports:

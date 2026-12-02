@@ -11,6 +11,7 @@ import jaJP from "antd/locale/ja_JP";
 
 import type { Route } from "./+types/root";
 import { QueryProvider } from "./components/common/QueryProvider";
+import { apiBaseUrlScript } from "./lib/runtimeConfig";
 import "./app.css";
 
 export const links: Route.LinksFunction = () => [
@@ -37,6 +38,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
       </head>
       <body>
+        {/* API の接続先はビルド時ではなく起動時の環境変数から渡す。 */}
+        <script dangerouslySetInnerHTML={{ __html: apiBaseUrlScript() }} />
         {children}
         <ScrollRestoration />
         <Scripts />
