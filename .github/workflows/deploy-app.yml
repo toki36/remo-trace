@@ -85,24 +85,34 @@ jobs:
       - name: Ensure Cloud SQL is running
         run: |
           set -euo pipefail
-          state="$(gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" --format='value(state)')"
-          if [ "${state}" != "RUNNABLE" ]; then
-            echo "Cloud SQL is ${state}; starting it before deploy"
+          # 停止中のインスタンスも state は RUNNABLE のままなので、
+          # settings.activationPolicy で停止を判定する（NEVER = 停止中）。
+          read_sql() {
+            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
+              --format='value(settings.activationPolicy,state)'
+          }
+          read_values="$(read_sql)"
+          policy="$(echo "${read_values}" | awk '{print $1}')"
+          state="$(echo "${read_values}" | awk '{print $2}')"
+          if [ "${policy}" != "ALWAYS" ]; then
+            echo "Cloud SQL is stopped (policy=${policy} state=${state}); starting it before deploy"
             gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --quiet
             for attempt in $(seq 1 60); do
-              state="$(gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" --format='value(state)')"
-              if [ "${state}" = "RUNNABLE" ]; then
+              read_values="$(read_sql)"
+              policy="$(echo "${read_values}" | awk '{print $1}')"
+              state="$(echo "${read_values}" | awk '{print $2}')"
+              if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
                 break
               fi
-              echo "waiting for Cloud SQL (${state}) ${attempt}/60"
+              echo "waiting for Cloud SQL (policy=${policy} state=${state}) ${attempt}/60"
               sleep 10
             done
           fi
-          if [ "${state}" != "RUNNABLE" ]; then
-            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE (state=${state})"
+          if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ]; then
+            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} is not ready (policy=${policy} state=${state})"
             exit 1
           fi
-          echo "Cloud SQL is RUNNABLE"
+          echo "Cloud SQL is ready (policy=${policy} state=${state})"
 
       - name: Deploy backend (Cloud Run)
         run: |
