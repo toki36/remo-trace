@@ -18,6 +18,11 @@ output "cloud_sql_connection_name" {
   description = "Cloud SQL の接続名（PROJECT:REGION:INSTANCE）。"
 }
 
+output "cloud_sql_private_ip" {
+  value       = google_sql_database_instance.main.private_ip_address
+  description = "Cloud SQL のプライベート IP。DATABASE_URL のホストに使う。"
+}
+
 output "secret_ids" {
   value       = { for name, secret in google_secret_manager_secret.this : name => secret.secret_id }
   description = "Secret Manager の秘密の名前（値は含まない）。"

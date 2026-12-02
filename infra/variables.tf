@@ -52,8 +52,8 @@ variable "backend_service_name" {
 
 variable "cloud_run_allow_unauthenticated" {
   type        = bool
-  default     = true
-  description = "Cloud Run を未認証で呼べるようにするか。認証（#123）で backend を閉じる想定。"
+  default     = false
+  description = "Cloud Run を未認証で呼べるようにするか。認証（#123）が入るまでは既定で閉じる。デモ公開時だけ true。"
 }
 
 variable "allowed_origins" {
@@ -114,7 +114,13 @@ variable "secret_names" {
 variable "budget_amount_usd" {
   type        = number
   default     = 20
-  description = "月額予算（USD）。"
+  description = "月額予算の金額。通貨は budget_currency_code。"
+}
+
+variable "budget_currency_code" {
+  type        = string
+  default     = "USD"
+  description = "予算の通貨。請求アカウントの通貨（JPY など）に合わせる。"
 }
 
 variable "budget_threshold_percents" {

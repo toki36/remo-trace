@@ -44,8 +44,13 @@ resource "google_cloud_run_v2_service" "backend" {
       max_instance_count = 3
     }
 
-    annotations = {
-      "run.googleapis.com/cloudsql-instances" = google_sql_database_instance.main.connection_name
+    # Cloud SQL のプライベート IP（10.x）へは Direct VPC egress で届く。
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.db.id
+        subnetwork = google_compute_subnetwork.db.id
+      }
+      egress = "PRIVATE_RANGES_ONLY"
     }
 
     containers {
@@ -60,11 +65,6 @@ resource "google_cloud_run_v2_service" "backend" {
           cpu    = "1"
           memory = "512Mi"
         }
-      }
-
-      env {
-        name  = "PORT"
-        value = "8080"
       }
 
       env {
@@ -104,6 +104,8 @@ resource "google_cloud_run_v2_service" "backend" {
   depends_on = [
     google_sql_database_instance.main,
     google_secret_manager_secret.this,
+    google_project_iam_member.runtime_sql_client,
+    google_project_iam_member.runtime_secrets,
   ]
 }
 
@@ -137,11 +139,6 @@ resource "google_cloud_run_v2_service" "front" {
       }
 
       env {
-        name  = "PORT"
-        value = "8080"
-      }
-
-      env {
         name  = "HOST"
         value = "0.0.0.0"
       }
@@ -165,7 +162,10 @@ resource "google_cloud_run_v2_service" "front" {
     }
   }
 
-  depends_on = [google_cloud_run_v2_service.backend]
+  depends_on = [
+    google_cloud_run_v2_service.backend,
+    google_project_iam_member.runtime_secrets,
+  ]
 }
 
 # ブラウザから直接呼べるようにする（認証はアプリ側の #123 で追加する）。

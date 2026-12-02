@@ -5,13 +5,22 @@ resource "google_artifact_registry_repository" "images" {
   format        = "DOCKER"
   description   = "remo-trace の front / backend イメージ"
 
-  # 直近 5 世代だけ残す（ストレージ課金を抑える）。
+  # 直近 5 世代だけ残し、それより古いものは 30 日後に削除する。
   cleanup_policies {
     id     = "keep-recent"
     action = "KEEP"
 
     most_recent_versions {
       keep_count = 5
+    }
+  }
+
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+
+    condition {
+      older_than = "30d"
     }
   }
 }
