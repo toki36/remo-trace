@@ -43,7 +43,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 - front（Cloud Run）は秘密を使わない。`BACKEND_PUBLIC_URL` は実行時の通常の環境変数。
 - recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
 - backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
-- dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。deploy は `--set-secrets` で列挙したものだけを残すので、実機モードから dry-run に戻すと Tuya の参照も外れる。
+- dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、deploy が `--remove-secrets` で Tuya の参照を外す。
 - `TUYA_REGION` と `TUYA_DRY_RUN` は秘密ではなく通常の env で渡す。
 
 ## 軍曹が手で用意するもの

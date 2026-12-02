@@ -140,20 +140,39 @@ jobs:
           front_url="$(gcloud run services describe "${FRONT_SERVICE}" \
             --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
           # 認証用の env と秘密（#141）。秘密名は infra/variables.tf の secret_names と同じ。
-          # 値は Secret Manager から渡す。--set-secrets は列挙したものだけを残すため、
-          # dry-run に戻したときに前回の Tuya 参照が外れる。AUTH_REQUIRED=true で
-          # 必須の秘密が欠けていれば backend は起動しない（安全側）。
-          env_vars="TUYA_DRY_RUN=${TUYA_DRY_RUN},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
+          # 値は Secret Manager から渡す。AUTH_REQUIRED=true で必須の秘密が欠けて
+          # いれば backend は起動しない（安全側）。
+          # TUYA_DRY_RUN は backend（strconv.ParseBool）と同じ真偽値だけを受け付け、
+          # 実機モード（false）か dry-run（true）かを早期に確定する。
+          case "${TUYA_DRY_RUN}" in
+            true|TRUE|True|1|t|T)
+              tuya_dry_run_value="true"
+              tuya_real_mode=false
+              ;;
+            false|FALSE|False|0|f|F)
+              tuya_dry_run_value="false"
+              tuya_real_mode=true
+              ;;
+            *)
+              echo "NG: TUYA_DRY_RUN must be a boolean (true/false), got '${TUYA_DRY_RUN}'" >&2
+              exit 1
+              ;;
+          esac
+          env_vars="TUYA_DRY_RUN=${tuya_dry_run_value},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
           secret_vars="DATABASE_URL=database-url:latest"
           secret_vars="${secret_vars},ADMIN_PASSWORD=admin-password:latest"
           secret_vars="${secret_vars},SESSION_SECRET=admin-session-secret:latest"
           secret_vars="${secret_vars},INTERNAL_API_KEY=internal-api-key:latest"
           secret_vars="${secret_vars},RELAY_TOKEN=relay-token:latest"
-          # Tuya は実機モード（TUYA_DRY_RUN=false）のときだけ参照する。
-          # dry-run では値の版が無くても起動できるよう参照しない。
-          if [ "${TUYA_DRY_RUN}" = "false" ]; then
+          # Tuya は実機モードのときだけ --update-secrets に加える。dry-run では
+          # 値の版が無くても起動できるよう参照せず、実機モードから戻したときは
+          # --remove-secrets で前回の参照を外す。
+          remove_secret_args=()
+          if [ "${tuya_real_mode}" = "true" ]; then
             secret_vars="${secret_vars},TUYA_ACCESS_ID=tuya-access-id:latest"
             secret_vars="${secret_vars},TUYA_SECRET_KEY=tuya-secret-key:latest"
+          else
+            remove_secret_args=(--remove-secrets "TUYA_ACCESS_ID,TUYA_SECRET_KEY")
           fi
           if [ -n "${front_url}" ]; then
             env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
@@ -169,7 +188,8 @@ jobs:
             --platform managed \
             --port 8080 \
             --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
-            --set-secrets "${secret_vars}" \
+            --update-secrets "${secret_vars}" \
+            "${remove_secret_args[@]}" \
             --update-env-vars "${env_vars}" \
             "${auth_flag}" \
             --quiet
