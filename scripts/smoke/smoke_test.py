@@ -387,7 +387,7 @@ def check_stop_start(args: argparse.Namespace) -> Check:
                 NG,
                 _restore_note(
                     args, instance, original,
-                    "停止設定なのに backend の healthz が 200 のままです",
+                    "停止中に backend の /healthz が 503（DB 不通）になりません",
                 ),
             )
         patch_sql_policy(args, instance, "ALWAYS")
@@ -421,12 +421,15 @@ def check_stop_start(args: argparse.Namespace) -> Check:
 
 
 def wait_for_unhealthy(args: argparse.Namespace, backend_url: str, seconds: int) -> bool:
-    """停止中に backend の healthz が 200 以外になることを待つ。"""
+    """停止中に backend が DB 不通の 503 を返すことを待つ。
+
+    通信断（status 0）や 401 は停止の証拠にならないため、backend 固有の
+    503 だけを「DB が止まった」とみなす。"""
     deadline = time.time() + seconds
     opener = new_opener()
     while time.time() < deadline:
         status, _, _ = request(opener, "GET", f"{backend_url}/healthz", timeout=5)
-        if status != 200:
+        if status == 503:
             return True
         time.sleep(2)
     return False
@@ -443,7 +446,7 @@ def _restore_note(
     except (OSError, subprocess.SubprocessError):
         return (
             f"{message}。activationPolicy を {original} に戻せません。"
-            f" 手動で `gcloud sql instances patch {instance} --activation-policy={original}` を実行してください"
+            f" 手動で `gcloud sql instances patch {instance} --project {args.project} --activation-policy={original}` を実行してください"
         )
 
 
