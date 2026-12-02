@@ -116,7 +116,7 @@ gcloud secrets versions add internal-api-key --data-file=-
 gcloud secrets versions add relay-token --data-file=-
 gcloud secrets versions add admin-session-secret --data-file=-
 gcloud secrets versions add admin-password --data-file=-
-# tuya を使う場合だけ
+# 実機の Tuya を使う場合だけ（TUYA_DRY_RUN=false）。dry-run では登録不要
 gcloud secrets versions add tuya-access-id --data-file=-
 gcloud secrets versions add tuya-secret-key --data-file=-
 ```
@@ -125,9 +125,11 @@ gcloud secrets versions add tuya-secret-key --data-file=-
 
 #### Secret 名 → 環境変数 → サービスの対応
 
-対応表は `infra/README.md` の「秘密名と環境変数の対応」を正とする（ここには重複して置かない）。`deploy-app.yml` の `--update-secrets` と Terraform の `secret_names` も同じ表に合わせる。
+対応表は `infra/README.md` の「秘密名と環境変数の対応」を正とする（ここには重複して置かない）。`deploy-app.yml` の `--set-secrets` と Terraform の `secret_names` も同じ表に合わせる。
 
-- Cloud Run / deploy が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token`・`tuya-access-id`・`tuya-secret-key` の7件（#141/#149/#160）。`TUYA_REGION` と `TUYA_DRY_RUN` は通常の env で渡す。
+- backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
+- dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、`--set-secrets` により Tuya の参照も外れる。
+- `TUYA_REGION` と `TUYA_DRY_RUN` は通常の env で渡す。
 - recognition は家側で `GO_API_KEY`、home-relay は `RELAY_TOKEN` に同じ値を設定する（Secret Manager を直接は読まない）。
 
 

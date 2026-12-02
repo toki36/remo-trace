@@ -140,16 +140,21 @@ jobs:
           front_url="$(gcloud run services describe "${FRONT_SERVICE}" \
             --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
           # 認証用の env と秘密（#141）。秘密名は infra/variables.tf の secret_names と同じ。
-          # 値は Secret Manager から渡す（--update-secrets）。AUTH_REQUIRED=true で
-          # 秘密が欠けていれば backend は起動しない（安全側）。
+          # 値は Secret Manager から渡す。--set-secrets は列挙したものだけを残すため、
+          # dry-run に戻したときに前回の Tuya 参照が外れる。AUTH_REQUIRED=true で
+          # 必須の秘密が欠けていれば backend は起動しない（安全側）。
           env_vars="TUYA_DRY_RUN=${TUYA_DRY_RUN},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
           secret_vars="DATABASE_URL=database-url:latest"
           secret_vars="${secret_vars},ADMIN_PASSWORD=admin-password:latest"
           secret_vars="${secret_vars},SESSION_SECRET=admin-session-secret:latest"
           secret_vars="${secret_vars},INTERNAL_API_KEY=internal-api-key:latest"
           secret_vars="${secret_vars},RELAY_TOKEN=relay-token:latest"
-          secret_vars="${secret_vars},TUYA_ACCESS_ID=tuya-access-id:latest"
-          secret_vars="${secret_vars},TUYA_SECRET_KEY=tuya-secret-key:latest"
+          # Tuya は実機モード（TUYA_DRY_RUN=false）のときだけ参照する。
+          # dry-run では値の版が無くても起動できるよう参照しない。
+          if [ "${TUYA_DRY_RUN}" = "false" ]; then
+            secret_vars="${secret_vars},TUYA_ACCESS_ID=tuya-access-id:latest"
+            secret_vars="${secret_vars},TUYA_SECRET_KEY=tuya-secret-key:latest"
+          fi
           if [ -n "${front_url}" ]; then
             env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
           fi
@@ -164,7 +169,7 @@ jobs:
             --platform managed \
             --port 8080 \
             --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
-            --update-secrets "${secret_vars}" \
+            --set-secrets "${secret_vars}" \
             --update-env-vars "${env_vars}" \
             "${auth_flag}" \
             --quiet
