@@ -30,6 +30,7 @@
    - `artifactregistry.googleapis.com`
    - `secretmanager.googleapis.com`
    - `cloudbilling.googleapis.com`
+   - `billingbudgets.googleapis.com`（予算通知）
    - `servicenetworking.googleapis.com`
    - `compute.googleapis.com`
    - `iam.googleapis.com` / `iamcredentials.googleapis.com`
@@ -53,11 +54,11 @@
    | `STOP_WIF_PROVIDER` | `terraform output stop_workload_identity_provider`（停止用） |
    | `STOP_SERVICE_ACCOUNT` | `terraform output stop_service_account_email` |
    | `RUNTIME_SERVICE_ACCOUNT` | 実行用 SA のメール（`remo-trace-runtime@...`） |
-   | `CLOUD_SQL_INSTANCE` | `terraform output cloud_sql_connection_name` |
+   | `CLOUD_SQL_INSTANCE` | インスタンス名 `remo-trace-db`（`gcloud sql instances patch/describe` が受け取る名前。接続名 `project:region:instance` ではない） |
    | `BACKEND_SERVICE_NAME` | `remo-trace-backend` |
    | `FRONT_SERVICE_NAME` | `remo-trace-front` |
    | `TUYA_DRY_RUN` | `true`（実機を使うときだけ `false`） |
-   | `ALLOW_UNAUTHENTICATED` | `false`（認証 #123 前のデモ公開時だけ `true`） |
+   | `ALLOW_UNAUTHENTICATED` | `false` のまま（公開は #141 / #142 の解決後。#123 と合わせて確定する） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -171,7 +172,7 @@ curl -fsS "$(gcloud run services describe remo-trace-backend --region asia-north
 curl -fsS "$(gcloud run services describe remo-trace-front --region asia-northeast1 --format='value(status.url)')/healthz"
 ```
 
-ブラウザで front の URL を開き、画面が出ること（`ALLOW_UNAUTHENTICATED=true` の間だけ。認証 #123 後はログインが必要）。
+画面の確認は、認証が入るまで**一般公開しない**（`ALLOW_UNAUTHENTICATED=false` のまま）。軍曹の手元から IAM で許可したうえで確認する（例: `gcloud run services proxy remo-trace-front --region asia-northeast1`）。公開の手順は #141 / #142 の解決後に確定する。
 
 ## 4. 日常の deploy
 
@@ -205,11 +206,16 @@ Actions → **Stop app** → Run workflow → `action: stop` → `production` �
 1. Actions → **Stop app** → `action: start`（DB だけ起動）。
 2. **Deploy app** を実行（停止したままでも deploy が DB を起動して待つ）。
 
-### 5.4 公開前に確認する認証（#123）
+### 5.4 公開前に確認する認証（#123 / #141 / #142）
 
-画面と API を公開する前に、認証（#123）の設定が入っていることを確認する。
+**この文書の手順のまま公開しない。** 次の2件が未解決のため、公開・認証の手順は解決後に確定する。
 
-- [ ] Cloud Run の `ALLOW_UNAUTHENTICATED` が `false`（未認証で呼べない）。
+- #141: Cloud Run に認証用の秘密が渡っていない。
+- #142: 公開フラグが front / backend で共通になっている。
+
+現時点の既定は非公開（`ALLOW_UNAUTHENTICATED=false`）で、公開を前提とした確認はしない。解決後に、次のチェックリストを満たすことを確認する。
+
+- [ ] front を公開する場合もアプリのログインが必須で、backend は未認証で呼べない（#142 の分離後）。
 - [ ] 画面のログインが有効（未ログインで管理 API を叩くと 401/403 になる）。
 - [ ] 認識イベント送信の鍵（`internal-api-key`）を Secret Manager に入れ、家の recognition の設定（`GO_API_URL` と鍵）に反映した。
 - [ ] 中継役の `relay-token` を Secret Manager に入れ、中継役に渡した。
