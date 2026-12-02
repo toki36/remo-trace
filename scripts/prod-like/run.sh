@@ -11,16 +11,24 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # COMPOSE_PROJECT_NAME は受け付けない（既存の開発用 project を誤って消さないため）。
-# 並列に動かすときは PROD_LIKE_PROJECT_SUFFIX に英数字だけを指定する。
+# 実行ごとに一意な project 名を使い、前回の残りや他の実行を down しない。
+# 並列に動かすときは PROD_LIKE_PROJECT_SUFFIX に英小文字と数字を指定する。
 suffix="${PROD_LIKE_PROJECT_SUFFIX:-}"
 if [ -n "${suffix}" ] && ! [[ "${suffix}" =~ ^[a-z0-9]+$ ]]; then
   echo "NG: PROD_LIKE_PROJECT_SUFFIX は英小文字と数字だけにしてください: ${suffix}" >&2
   exit 1
 fi
-project="remo-trace-prodlike"
+run_id="${PROD_LIKE_RUN_ID:-$(date -u +%Y%m%d%H%M%S)-$$}"
+if ! [[ "${run_id}" =~ ^[a-z0-9-]+$ ]]; then
+  echo "NG: PROD_LIKE_RUN_ID は英小文字・数字・ハイフンだけにしてください: ${run_id}" >&2
+  exit 1
+fi
+project="remo-trace-prodlike-${run_id}"
 if [ -n "${suffix}" ]; then
   project="${project}-${suffix}"
 fi
+# CI などの後片付けが、この実行で作った project だけを対象にできるようにする。
+printf '%s\n' "${project}" > prod-like-project.txt
 export FRONT_PORT="${FRONT_PORT:-35173}"
 export BACKEND_PORT="${BACKEND_PORT:-38080}"
 export MOCK_IR_PORT="${MOCK_IR_PORT:-38081}"

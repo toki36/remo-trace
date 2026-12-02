@@ -180,9 +180,15 @@ jobs:
           else
             echo "prod-like-failure.log はありません（起動前の失敗など）"
           fi
-      - name: 後片付け
+      - name: 後片付け（この実行の project だけ）
         if: always()
-        run: docker compose -p remo-trace-prodlike -f docker-compose.yml -f docker-compose.prod-like.yml down -v
+        run: |
+          if [ -f prod-like-project.txt ]; then
+            project="$(cat prod-like-project.txt)"
+            docker compose -p "${project}" -f docker-compose.yml -f docker-compose.prod-like.yml down -v
+          else
+            echo "prod-like-project.txt が無いため、後片付けはしません"
+          fi
 
   micon:
     name: micon (PlatformIO build)

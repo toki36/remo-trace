@@ -40,7 +40,12 @@ def request(
         with opener.open(req, timeout=10) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", "replace")
+        try:
+            body = exc.read().decode("utf-8", "replace")
+        except Exception:
+            # 本文を読む途中で切れても、ステータスだけで確認を判定する。
+            body = ""
+        return exc.code, body
     except Exception as exc:  # 接続断・リセット・タイムアウトなども確認名付きで失敗させる。
         return 0, f"connection error: {type(exc).__name__}: {exc}"
 
