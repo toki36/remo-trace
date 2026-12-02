@@ -12,6 +12,10 @@ from .config import Settings
 
 logger = logging.getLogger(__name__)
 
+# start の応答だけ失われた場合に、同じリース内で送信前の状態を確認し直す回数。
+START_ATTEMPTS = 3
+START_RETRY_SECONDS = 0.2
+
 
 class HomeRelay:
     """Claims cloud commands, sends them locally, and reports the result.
@@ -72,12 +76,11 @@ class HomeRelay:
                 self._remember(command_id)
                 continue
 
-            # Announce the send first. If this fails the command was not sent, so
-            # leave it for the lease to expire (the backend re-queues it).
-            try:
-                self._cloud.start(command_id, attempt)
-            except CloudError as exc:
-                logger.warning("could not announce send for %s: %s", command_id, exc)
+            # Announce the send first. The backend makes start idempotent, so a
+            # lost response can be retried within the same lease; only then do
+            # we send. If every attempt fails, do not send and let the lease
+            # expire (the backend re-queues commands that never started).
+            if not self._announce_start(command_id, attempt):
                 continue
 
             try:
@@ -119,12 +122,38 @@ class HomeRelay:
             logger.warning("result for %s not delivered: %s", command_id, exc)
             self._pending_results.append((command_id, attempt, success, error))
 
+    def _announce_start(self, command_id: str, attempt: int) -> bool:
+        for remaining in range(START_ATTEMPTS):
+            try:
+                self._cloud.start(command_id, attempt)
+                return True
+            except CloudError as exc:
+                if exc.status in (404, 409):
+                    logger.warning(
+                        "start for %s was rejected (HTTP %s); not sending",
+                        command_id,
+                        exc.status,
+                    )
+                    return False
+                logger.warning("could not announce send for %s: %s", command_id, exc)
+                if remaining + 1 < START_ATTEMPTS:
+                    time.sleep(START_RETRY_SECONDS)
+        return False
+
     def _flush_pending_results(self) -> None:
         while self._pending_results:
             command_id, attempt, success, error = self._pending_results[0]
             try:
                 self._cloud.report(command_id, attempt, success, error)
-            except CloudError:
+            except CloudError as exc:
+                if exc.status in (404, 409):
+                    logger.info(
+                        "pending result for %s is final (HTTP %s); dropping",
+                        command_id,
+                        exc.status,
+                    )
+                    self._pending_results.popleft()
+                    continue
                 return
             self._pending_results.popleft()
 

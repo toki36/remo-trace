@@ -276,9 +276,22 @@ def test_send_is_announced_before_ir(servers) -> None:
     assert len(ir_state.sends) == 1
 
 
-def test_failed_start_does_not_send(servers) -> None:
+def test_lost_start_response_is_retried_within_the_lease(servers) -> None:
     cloud_state = _CloudState([_command()])
     cloud_state.fail_starts = 1
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    assert len(cloud_state.starts) == 1
+    assert len(ir_state.sends) == 1
+    assert cloud_state.reports[0]["success"] is True
+
+
+def test_failed_start_does_not_send(servers) -> None:
+    cloud_state = _CloudState([_command()])
+    cloud_state.fail_starts = 3
     ir_state = _IRState()
     relay = _relay(servers, cloud_state, ir_state)
 
@@ -287,6 +300,22 @@ def test_failed_start_does_not_send(servers) -> None:
     assert cloud_state.starts == []
     assert ir_state.sends == []
     assert cloud_state.reports == []
+
+
+def test_pending_result_is_dropped_on_conflict(servers) -> None:
+    cloud_state = _CloudState([_command()])
+    cloud_state.fail_reports = 1
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+    assert relay.pending_result_count == 1
+
+    # The first report was actually stored; the retry returns 409 and must be
+    # treated as final instead of occupying a result slot forever.
+    cloud_state.report_409 = 1
+    relay.run_once()
+    assert relay.pending_result_count == 0
 
 
 def test_conflicting_result_is_not_retried(servers) -> None:
