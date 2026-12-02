@@ -13,6 +13,10 @@ var (
 	ErrConflict = errors.New("conflict")
 )
 
+// processedEventRetention は重複判定のために event_id を保持する期間。
+// これより古い記録は再送の判定に不要なので削除する。
+const processedEventRetention = 24 * time.Hour
+
 type Store interface {
 	Health(context.Context) error
 	Close()
