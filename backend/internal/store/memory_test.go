@@ -334,3 +334,64 @@ func TestMemoryClaimDetectionPrunesProcessedEventsOlderThanRetention(t *testing.
 		t.Fatalf("re-claim after retention = %+v, want not duplicate", reclaimed)
 	}
 }
+
+func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
+	repository := NewMemory(SeedData{})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+			ID:           fmt.Sprintf("ir-%d", i),
+			ControllerID: "main-ir",
+			Params:       []byte(`{"controllerId":"main-ir"}`),
+			CreatedAt:    now.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("EnqueueIRCommand() error = %v", err)
+		}
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 2, time.Minute, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 2 || claimed[0].ID != "ir-0" || claimed[1].ID != "ir-1" {
+		t.Fatalf("claimed = %+v, want ir-0 and ir-1 in order", claimed)
+	}
+	if claimed[0].Status != domain.IRCommandInProgress || claimed[0].Attempts != 1 {
+		t.Fatalf("claimed[0] = %+v, want IN_PROGRESS attempts=1", claimed[0])
+	}
+
+	// The lease is still valid, so another claim only sees the third command.
+	second, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(20*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(second) != 1 || second[0].ID != "ir-2" {
+		t.Fatalf("second claim = %+v, want only ir-2", second)
+	}
+
+	// After the lease expires the first command is claimable again.
+	expired, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(expired) != 3 || expired[0].Attempts != 2 {
+		t.Fatalf("expired claim = %+v, want all three with attempts=2", expired)
+	}
+
+	if err := repository.CompleteIRCommand(ctx, "ir-0", false, "controller unreachable", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("CompleteIRCommand() error = %v", err)
+	}
+	remaining, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(4*time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	for _, item := range remaining {
+		if item.ID == "ir-0" {
+			t.Fatalf("completed command was claimed again: %+v", item)
+		}
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-missing", true, "", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CompleteIRCommand() unknown id error = %v, want ErrNotFound", err)
+	}
+}

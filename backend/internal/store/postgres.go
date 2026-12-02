@@ -238,6 +238,81 @@ func (p *Postgres) queryLogs(ctx context.Context, query string, args ...any) ([]
 	return items, rows.Err()
 }
 
+func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand) (domain.IRCommand, error) {
+	if input.Status == "" {
+		input.Status = domain.IRCommandPending
+	}
+	now := time.Now().UTC()
+	if input.CreatedAt.IsZero() {
+		input.CreatedAt = now
+	}
+	input.UpdatedAt = input.CreatedAt
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO ir_commands (id, controller_id, action_id, action_name, params, status, attempts, lease_expires_at, error, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		input.ID, input.ControllerID, input.ActionID, input.ActionName, input.Params,
+		input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
+	if err != nil {
+		return domain.IRCommand{}, mapPostgresError(err)
+	}
+	return input, nil
+}
+
+func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, limit int, lease time.Duration, now time.Time) ([]domain.IRCommand, error) {
+	if limit <= 0 {
+		limit = 1
+	}
+	rows, err := p.pool.Query(ctx, `
+		UPDATE ir_commands
+		SET status = 'IN_PROGRESS',
+		    attempts = attempts + 1,
+		    lease_expires_at = $2,
+		    updated_at = $3
+		WHERE id IN (
+			SELECT id FROM ir_commands
+			WHERE controller_id = $1
+			  AND status <> 'DONE'
+			  AND (status = 'PENDING' OR lease_expires_at IS NULL OR lease_expires_at <= $3)
+			ORDER BY created_at, id
+			LIMIT $4
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, controller_id, action_id, action_name, params, status, attempts, lease_expires_at, error, created_at, updated_at`,
+		controllerID, now.Add(lease), now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.IRCommand{}
+	for rows.Next() {
+		var item domain.IRCommand
+		if err := rows.Scan(&item.ID, &item.ControllerID, &item.ActionID, &item.ActionName,
+			&item.Params, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.Error,
+			&item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, success bool, errorMessage string, now time.Time) error {
+	message := ""
+	if !success {
+		message = errorMessage
+	}
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE ir_commands SET status = 'DONE', error = $2, updated_at = $3 WHERE id = $1`,
+		id, message, now)
+	if err != nil {
+		return mapPostgresError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (p *Postgres) CreateAppliance(ctx context.Context, input domain.CreateApplianceInput) (domain.Appliance, error) {
 	if input.ControlProvider == "" {
 		input.ControlProvider = domain.ProviderTuya

@@ -20,6 +20,7 @@ type Memory struct {
 	logs         []domain.ActionLog
 	processed    map[string]time.Time
 	lastExecuted map[string]time.Time
+	irCommands   map[string]domain.IRCommand
 }
 
 func NewMemory(seed SeedData) *Memory {
@@ -31,6 +32,7 @@ func NewMemory(seed SeedData) *Memory {
 		bindings:     make(map[string]domain.MotionBinding),
 		processed:    make(map[string]time.Time),
 		lastExecuted: make(map[string]time.Time),
+		irCommands:   make(map[string]domain.IRCommand),
 	}
 	for _, value := range seed.Cameras {
 		m.cameras[value.ID] = value
@@ -141,6 +143,84 @@ func (m *Memory) ListLogsBefore(_ context.Context, limit int, before string) ([]
 	items := make([]domain.ActionLog, limit)
 	copy(items, rest[:limit])
 	return items, nil
+}
+
+func (m *Memory) EnqueueIRCommand(_ context.Context, input domain.IRCommand) (domain.IRCommand, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if input.ID == "" {
+		id, err := domain.NewID("ir")
+		if err != nil {
+			return domain.IRCommand{}, err
+		}
+		input.ID = id
+	}
+	if input.Status == "" {
+		input.Status = domain.IRCommandPending
+	}
+	now := time.Now().UTC()
+	if input.CreatedAt.IsZero() {
+		input.CreatedAt = now
+	}
+	input.UpdatedAt = input.CreatedAt
+	m.irCommands[input.ID] = input
+	return input, nil
+}
+
+// ClaimIRCommands leases up to limit pending commands to one controller.
+// Commands whose lease expired are claimable again, so a relay that stops
+// mid-command does not lose the command.
+func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit int, lease time.Duration, now time.Time) ([]domain.IRCommand, error) {
+	if limit <= 0 {
+		limit = 1
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items := make([]domain.IRCommand, 0, len(m.irCommands))
+	for _, item := range m.irCommands {
+		if item.ControllerID != controllerID || item.Status == domain.IRCommandDone {
+			continue
+		}
+		if item.Status == domain.IRCommandInProgress && item.LeaseExpiresAt != nil && item.LeaseExpiresAt.After(now) {
+			continue
+		}
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID < items[j].ID
+		}
+		return items[i].CreatedAt.Before(items[j].CreatedAt)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	expires := now.Add(lease)
+	for i := range items {
+		items[i].Status = domain.IRCommandInProgress
+		items[i].Attempts++
+		items[i].LeaseExpiresAt = &expires
+		items[i].UpdatedAt = now
+		m.irCommands[items[i].ID] = items[i]
+	}
+	return items, nil
+}
+
+func (m *Memory) CompleteIRCommand(_ context.Context, id string, success bool, errorMessage string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.irCommands[id]
+	if !ok {
+		return ErrNotFound
+	}
+	item.Status = domain.IRCommandDone
+	item.Error = ""
+	if !success {
+		item.Error = errorMessage
+	}
+	item.UpdatedAt = now
+	m.irCommands[id] = item
+	return nil
 }
 
 func (m *Memory) CreateAppliance(_ context.Context, input domain.CreateApplianceInput) (domain.Appliance, error) {

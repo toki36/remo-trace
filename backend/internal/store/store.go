@@ -44,4 +44,10 @@ type Store interface {
 
 	ClaimDetection(context.Context, domain.DetectionEvent, time.Duration, time.Time) (domain.DetectionClaim, error)
 	AppendLog(context.Context, domain.ActionLog) (domain.ActionLog, error)
+
+	// IR command queue for the home relay. Claims are leased so one relay
+	// executes a command at a time; expired leases become claimable again.
+	EnqueueIRCommand(context.Context, domain.IRCommand) (domain.IRCommand, error)
+	ClaimIRCommands(context.Context, string, int, time.Duration, time.Time) ([]domain.IRCommand, error)
+	CompleteIRCommand(context.Context, string, bool, string, time.Time) error
 }
