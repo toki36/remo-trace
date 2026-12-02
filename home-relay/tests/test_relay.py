@@ -19,6 +19,9 @@ class _CloudState:
         self.reports: list[dict] = []
         self.fail_reports = 0
         self.claims = 0
+        self.starts: list[dict] = []
+        self.fail_starts = 0
+        self.report_409 = 0
 
 
 class _IRState:
@@ -42,7 +45,20 @@ def _cloud_handler(state: _CloudState):
                 state.commands = state.commands[limit:]
                 self._json(200, {"commands": commands})
                 return
+            if self.path.endswith("/start"):
+                if state.fail_starts > 0:
+                    state.fail_starts -= 1
+                    self._json(500, {"error": "temporary"})
+                    return
+                command_id = self.path.split("/")[-2]
+                state.starts.append({"id": command_id, **body})
+                self._json(200, {"ok": True})
+                return
             if "/result" in self.path:
+                if state.report_409 > 0:
+                    state.report_409 -= 1
+                    self._json(409, {"error": "stale attempt"})
+                    return
                 if state.fail_reports > 0:
                     state.fail_reports -= 1
                     self._json(500, {"error": "temporary"})
@@ -247,3 +263,39 @@ def test_full_result_queue_stops_new_claims(servers) -> None:
     assert cloud_state.claims == 2
     assert len(ir_state.sends) == 2
     assert [report["id"] for report in cloud_state.reports] == ["ir-1", "ir-2"]
+
+
+def test_send_is_announced_before_ir(servers) -> None:
+    cloud_state = _CloudState([_command()])
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    assert cloud_state.starts == [{"id": "ir-1", "attempt": 1}]
+    assert len(ir_state.sends) == 1
+
+
+def test_failed_start_does_not_send(servers) -> None:
+    cloud_state = _CloudState([_command()])
+    cloud_state.fail_starts = 1
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    assert cloud_state.starts == []
+    assert ir_state.sends == []
+    assert cloud_state.reports == []
+
+
+def test_conflicting_result_is_not_retried(servers) -> None:
+    cloud_state = _CloudState([_command()])
+    cloud_state.report_409 = 1
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    assert relay.pending_result_count == 0
+    assert cloud_state.reports == []

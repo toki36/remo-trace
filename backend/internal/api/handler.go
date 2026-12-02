@@ -83,6 +83,7 @@ func NewWithAuth(repository store.Store, appService *service.Service, logger *sl
 	// 家の中継役（outbound ポーリング）。画面セッションではなく専用トークンで認証する。
 	relay := api.Group("/relay", h.requireRelayToken)
 	relay.POST("/ir/commands/claim", h.claimIRCommands)
+	relay.POST("/ir/commands/:id/start", h.startIRCommand)
 	relay.POST("/ir/commands/:id/result", h.completeIRCommand)
 	return e
 }
@@ -417,6 +418,30 @@ type completeIRCommandRequest struct {
 	Attempt *int   `json:"attempt"`
 	Success *bool  `json:"success"`
 	Error   string `json:"error,omitempty"`
+}
+
+type startIRCommandRequest struct {
+	Attempt *int `json:"attempt"`
+}
+
+// startIRCommand は中継役が「これから送る」ことを宣言する。リース切れのとき、
+// 送信前なら再配布、送信後なら結果不明として扱うための境目になる。
+func (h *Handler) startIRCommand(c echo.Context) error {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
+	}
+	var input startIRCommandRequest
+	if err := bindStrict(c, &input); err != nil {
+		return err
+	}
+	if input.Attempt == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "attempt is required")
+	}
+	if err := h.store.StartIRCommand(c.Request().Context(), id, *input.Attempt, time.Now().UTC()); err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{"ok": true})
 }
 
 // completeIRCommand は中継役が実行結果（成功/失敗）を返す。

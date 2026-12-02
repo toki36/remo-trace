@@ -13,6 +13,10 @@ UrlOpener = Callable[..., object]
 class CloudError(RuntimeError):
     """The cloud API could not claim or report a command."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class IRRequestError(RuntimeError):
     """The IR controller did not accept or send the signal."""
@@ -36,7 +40,7 @@ def _post(
             raw = response.read()
     except urllib.error.HTTPError as error:  # includes 401/409 from the devices
         detail = error.read().decode("utf-8", errors="replace")
-        raise CloudError(f"HTTP {error.code}: {detail}") from error
+        raise CloudError(f"HTTP {error.code}: {detail}", status=error.code) from error
     except OSError as error:
         raise CloudError(str(error)) from error
     if not raw:
@@ -75,6 +79,16 @@ class RelayCloud:
         if not isinstance(commands, list):
             raise CloudError("claim response has no commands list")
         return commands
+
+    def start(self, command_id: str, attempt: int) -> None:
+        """Announce that the relay is about to send this command."""
+        _post(
+            self._opener,
+            f"{self._base_url}/api/relay/ir/commands/{command_id}/start",
+            {"attempt": attempt},
+            self._headers,
+            self._timeout,
+        )
 
     def report(
         self, command_id: str, attempt: int, success: bool, error: str = ""

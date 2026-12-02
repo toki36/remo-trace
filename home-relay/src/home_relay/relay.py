@@ -72,6 +72,14 @@ class HomeRelay:
                 self._remember(command_id)
                 continue
 
+            # Announce the send first. If this fails the command was not sent, so
+            # leave it for the lease to expire (the backend re-queues it).
+            try:
+                self._cloud.start(command_id, attempt)
+            except CloudError as exc:
+                logger.warning("could not announce send for %s: %s", command_id, exc)
+                continue
+
             try:
                 self._ir.send(params)
                 success, error = True, ""
@@ -103,6 +111,11 @@ class HomeRelay:
         try:
             self._cloud.report(command_id, attempt, success, error)
         except CloudError as exc:
+            if exc.status in (404, 409):
+                # Already completed (or no such command): retrying cannot change
+                # the result, so stop occupying a result slot.
+                logger.info("result for %s is final (HTTP %s); not retrying", command_id, exc.status)
+                return
             logger.warning("result for %s not delivered: %s", command_id, exc)
             self._pending_results.append((command_id, attempt, success, error))
 

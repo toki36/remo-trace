@@ -176,8 +176,9 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// A command whose lease expired may already have been sent. Mark it done as
-	// "unknown" instead of handing it out again, so no relay sends it twice.
+	// A lease that expired before the relay announced the send is safe to hand
+	// out again. A lease that expired after the send may have reached the
+	// controller, so it is closed as unknown instead of being resent.
 	for id, item := range m.irCommands {
 		if item.Status != domain.IRCommandInProgress {
 			continue
@@ -185,8 +186,13 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 		if item.LeaseExpiresAt != nil && item.LeaseExpiresAt.After(now) {
 			continue
 		}
-		item.Status = domain.IRCommandDone
-		item.Error = "relay lease expired before completion; send result unknown"
+		if item.StartedAt == nil {
+			item.Status = domain.IRCommandPending
+			item.LeaseExpiresAt = nil
+		} else {
+			item.Status = domain.IRCommandDone
+			item.Error = "relay lease expired after sending; send result unknown"
+		}
 		item.UpdatedAt = now
 		m.irCommands[id] = item
 	}
@@ -215,6 +221,28 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 		m.irCommands[items[i].ID] = items[i]
 	}
 	return items, nil
+}
+
+func (m *Memory) StartIRCommand(_ context.Context, id string, attempt int, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.irCommands[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if item.Status == domain.IRCommandDone || item.Attempts != attempt {
+		return ErrConflict
+	}
+	if item.Status != domain.IRCommandInProgress {
+		return ErrConflict
+	}
+	if item.StartedAt == nil {
+		started := now
+		item.StartedAt = &started
+		item.UpdatedAt = now
+		m.irCommands[id] = item
+	}
+	return nil
 }
 
 func (m *Memory) CompleteIRCommand(_ context.Context, id string, attempt int, success bool, errorMessage string, now time.Time) error {

@@ -129,9 +129,12 @@ type IRCommand struct {
 	Status         IRCommandStatus `json:"status"`
 	Attempts       int             `json:"attempts"`
 	LeaseExpiresAt *time.Time      `json:"leaseExpiresAt,omitempty"`
-	Error          string          `json:"error,omitempty"`
-	CreatedAt      time.Time       `json:"createdAt"`
-	UpdatedAt      time.Time       `json:"updatedAt"`
+	// StartedAt は中継役が送信を開始した時刻。未設定のままリースが切れた
+	// 命令は未送信なので再取得できる。
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 type CreateBindingInput struct {

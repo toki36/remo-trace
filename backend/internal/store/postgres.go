@@ -267,15 +267,26 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Expired leases are ambiguous: the relay may have sent the command but not
-	// reported it. Close them as unknown instead of dispatching again.
+	// Expired before the relay announced the send: not sent, so queue it again.
+	if _, err := tx.Exec(ctx, `
+		UPDATE ir_commands
+		SET status = 'PENDING', lease_expires_at = NULL, updated_at = $2
+		WHERE controller_id = $1
+		  AND status = 'IN_PROGRESS'
+		  AND started_at IS NULL
+		  AND (lease_expires_at IS NULL OR lease_expires_at <= $2)`, controllerID, now); err != nil {
+		return nil, err
+	}
+	// Expired after the relay announced the send: it may have reached the
+	// controller, so close it as unknown instead of dispatching again.
 	if _, err := tx.Exec(ctx, `
 		UPDATE ir_commands
 		SET status = 'DONE',
-		    error = 'relay lease expired before completion; send result unknown',
+		    error = 'relay lease expired after sending; send result unknown',
 		    updated_at = $2
 		WHERE controller_id = $1
 		  AND status = 'IN_PROGRESS'
+		  AND started_at IS NOT NULL
 		  AND (lease_expires_at IS NULL OR lease_expires_at <= $2)`, controllerID, now); err != nil {
 		return nil, err
 	}
@@ -293,7 +304,7 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 			LIMIT $4
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, controller_id, action_id, action_name, params, status, attempts, lease_expires_at, error, created_at, updated_at`,
+		RETURNING id, controller_id, action_id, action_name, params, status, attempts, lease_expires_at, started_at, error, created_at, updated_at`,
 		controllerID, now.Add(lease), now, limit)
 	if err != nil {
 		return nil, err
@@ -303,8 +314,8 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 	for rows.Next() {
 		var item domain.IRCommand
 		if err := rows.Scan(&item.ID, &item.ControllerID, &item.ActionID, &item.ActionName,
-			&item.Params, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.Error,
-			&item.CreatedAt, &item.UpdatedAt); err != nil {
+			&item.Params, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.StartedAt,
+			&item.Error, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -316,6 +327,28 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		return nil, err
 	}
 	return items, nil
+}
+
+func (p *Postgres) StartIRCommand(ctx context.Context, id string, attempt int, now time.Time) error {
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE ir_commands SET started_at = COALESCE(started_at, $3), updated_at = $3
+		WHERE id = $1 AND status = 'IN_PROGRESS' AND attempts = $2`,
+		id, attempt, now)
+	if err != nil {
+		return mapPostgresError(err)
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	var status domain.IRCommandStatus
+	err = p.pool.QueryRow(ctx, `SELECT status FROM ir_commands WHERE id = $1`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrConflict
 }
 
 func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, attempt int, success bool, errorMessage string, now time.Time) error {

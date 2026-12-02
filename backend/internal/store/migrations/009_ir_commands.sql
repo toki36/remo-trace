@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS ir_commands (
         CHECK (status IN ('PENDING', 'IN_PROGRESS', 'DONE')),
     attempts integer NOT NULL DEFAULT 0,
     lease_expires_at timestamptz,
+    started_at timestamptz,
     error text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()

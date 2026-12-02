@@ -372,7 +372,22 @@ func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
 		t.Fatalf("stale attempt CompleteIRCommand() error = %v, want ErrConflict", err)
 	}
 
-	// The lease is still valid for ir-1, so another claim only sees ir-2.
+	// Announce the send for ir-1: once the lease expires it must not be
+	// handed out again, while the unstarted ir-2 can be reclaimed.
+	if err := repository.StartIRCommand(ctx, "ir-1", 1, now.Add(12*time.Second)); err != nil {
+		t.Fatalf("StartIRCommand() error = %v", err)
+	}
+	if err := repository.StartIRCommand(ctx, "ir-1", 1, now.Add(13*time.Second)); err != nil {
+		t.Fatalf("StartIRCommand() repeated error = %v", err)
+	}
+	if err := repository.StartIRCommand(ctx, "ir-1", 2, now.Add(13*time.Second)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("StartIRCommand() stale attempt error = %v, want ErrConflict", err)
+	}
+	if err := repository.StartIRCommand(ctx, "ir-missing", 1, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("StartIRCommand() unknown id error = %v, want ErrNotFound", err)
+	}
+
+	// Another claim before expiry only sees ir-2.
 	second, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(20*time.Second))
 	if err != nil {
 		t.Fatalf("ClaimIRCommands() error = %v", err)
@@ -381,17 +396,20 @@ func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
 		t.Fatalf("second claim = %+v, want only ir-2", second)
 	}
 
-	// After the lease expires the remaining commands are recorded as unknown and
-	// are not handed out again (at-most-once delivery).
+	// After expiry ir-1 (sent) is closed as unknown, while ir-2 (not sent) is
+	// safely handed out again.
 	expired, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Minute))
 	if err != nil {
 		t.Fatalf("ClaimIRCommands() error = %v", err)
 	}
-	if len(expired) != 0 {
-		t.Fatalf("expired claim = %+v, want none", expired)
+	if len(expired) != 1 || expired[0].ID != "ir-2" || expired[0].Attempts != 2 {
+		t.Fatalf("expired claim = %+v, want ir-2 with attempts=2", expired)
 	}
 	if err := repository.CompleteIRCommand(ctx, "ir-1", 1, true, "", now.Add(3*time.Minute)); !errors.Is(err, ErrConflict) {
-		t.Fatalf("CompleteIRCommand() on expired lease error = %v, want ErrConflict", err)
+		t.Fatalf("CompleteIRCommand() on sent-expired error = %v, want ErrConflict", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-2", 2, true, "", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("CompleteIRCommand() for reclaimed command error = %v", err)
 	}
 	if err := repository.CompleteIRCommand(ctx, "ir-missing", 1, true, "", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("CompleteIRCommand() unknown id error = %v, want ErrNotFound", err)

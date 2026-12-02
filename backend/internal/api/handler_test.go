@@ -446,6 +446,28 @@ func TestRelayIRCommandEndpoints(t *testing.T) {
 		t.Fatalf("claimed commands = %+v, want one IN_PROGRESS", claimed.Commands)
 	}
 
+	startRequest := func(body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-http-1/start", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Relay-Token", "relay-secret")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		return response
+	}
+	attempt := claimed.Commands[0].Attempts
+	if response := startRequest(`{}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("start without attempt status = %d, want 400", response.Code)
+	}
+	if response := startRequest(fmt.Sprintf(`{"attempt":%d}`, attempt+1)); response.Code != http.StatusConflict {
+		t.Fatalf("start with stale attempt status = %d, want 409", response.Code)
+	}
+	if response := startRequest(fmt.Sprintf(`{"attempt":%d}`, attempt)); response.Code != http.StatusOK {
+		t.Fatalf("start status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response := startRequest(fmt.Sprintf(`{"attempt":%d}`, attempt)); response.Code != http.StatusOK {
+		t.Fatalf("repeated start status = %d, want 200", response.Code)
+	}
+
 	reportRequest := func(body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-http-1/result", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -454,7 +476,6 @@ func TestRelayIRCommandEndpoints(t *testing.T) {
 		server.ServeHTTP(response, request)
 		return response
 	}
-	attempt := claimed.Commands[0].Attempts
 	if response := reportRequest(`{"success":true}`); response.Code != http.StatusBadRequest {
 		t.Fatalf("report without attempt status = %d, want 400", response.Code)
 	}
@@ -469,6 +490,15 @@ func TestRelayIRCommandEndpoints(t *testing.T) {
 	}
 	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt)); response.Code != http.StatusConflict {
 		t.Fatalf("duplicate report status = %d, want 409 (keep first result)", response.Code)
+	}
+
+	missingStart := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-missing/start", strings.NewReader(`{"attempt":1}`))
+	missingStart.Header.Set("Content-Type", "application/json")
+	missingStart.Header.Set("X-Relay-Token", "relay-secret")
+	missingStartResponse := httptest.NewRecorder()
+	server.ServeHTTP(missingStartResponse, missingStart)
+	if missingStartResponse.Code != http.StatusNotFound {
+		t.Fatalf("start unknown status = %d, want 404", missingStartResponse.Code)
 	}
 
 	missing := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-missing/result", strings.NewReader(`{"attempt":1,"success":true}`))
