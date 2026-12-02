@@ -79,7 +79,8 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-signals:
 		logHub.Close()
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Cloud Run の猶予（既定 10 秒）より短くして、終了処理を確実に終える。
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer shutdownCancel()
 		if err := e.Shutdown(shutdownCtx); err != nil {
 			return err
