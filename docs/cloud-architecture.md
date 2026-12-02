@@ -40,7 +40,7 @@ flowchart LR
   relay -->|HTTPS ポーリング<br/>赤外線コマンド取得| backend
   relay -->|LAN HTTP| ir
   rec -->|LAN HTTP MJPEG| cam
-  backend -->|Cloud SQL コネクタ| sql
+  backend -->|TCP 5432<br/>Direct VPC egress| sql
   backend -->|秘密の取得| sm
   ci["GitHub Actions"] -->|push| ar
   ar -->|pull| front
@@ -49,7 +49,7 @@ flowchart LR
 
 - 通信は**家 → クラウド**の外向きだけにする。クラウドから家へ接続しに行かない（NAT・ポート開放・VPN を不要にするため）。
 - 認識イベントは家の recognition から backend へ送る（現行の `/internal/detections` と同じ形）。
-- 赤外線は、家の中継役が backend をポーリングしてコマンドを取り、LAN 内の ESP32 に送る（v2 で追加）。
+- 赤外線は、家の中継役が backend をポーリングしてコマンドを取り、LAN 内の ESP32 に送る（v2 で追加）。ポーリング間隔は未決定。費用の試算では 5 秒間隔を仮に置く（第 8 節）。
 - ブラウザは Cloud Run の front だけを見る。front は backend の URL を実行時に知る必要がある（現行はビルド時に固定。第 7 節）。
 
 ## 3. 家とクラウドの分担
@@ -94,11 +94,14 @@ flowchart LR
 | 可用性 | 単一ゾーン | HA はコストが約 2 倍。デモでは不要 |
 | ストレージ | SSD 10 GiB | 現行データ量は小さい |
 | バックアップ | 自動バックアップ（保持 7 日案） | ストレージ使用量に応じて課金 |
-| 接続 | プライベート IP + Cloud SQL コネクタ | パブリック IP を付けない（待機中の IPv4 課金を避ける） |
+| 接続 | プライベート IP のみ（パブリック IP なし） | Cloud Run から Direct VPC egress で VPC に入り、DB のプライベート IP へ TCP 5432 で接続する |
 | リージョン | asia-northeast1（東京）案 | 家（日本）からの往復を短くする前提。家の場所が違う場合は最寄りに変える |
 
 - マイグレーションは backend 起動時に埋め込み SQL を適用する（現行どおり）。`schema_migrations` を排他ロックするため、複数インスタンスでも直列化される。
-- `DATABASE_URL` は Cloud SQL の Unix ソケットを使う形にする（例: `postgres://USER:PASSWORD@/DBNAME?host=/cloudsql/PROJECT:REGION:INSTANCE`）。値は Secret Manager から渡す。
+- 到達経路は 1 つに固定する: **Cloud Run（Direct VPC egress）→ VPC → Cloud SQL のプライベート IP:5432**。設計と設定例をこの経路に揃え、Cloud SQL コネクタの `/cloudsql/...` ソケット方式は使わない（同一文書内で 2 方式を併記しない）。
+- `DATABASE_URL` はプライベート IP への TCP 接続にする（例: `postgres://USER:PASSWORD@10.0.0.3:5432/DBNAME?sslmode=require`）。値は Secret Manager から渡し、IP は固定で文書に書かない（`terraform output` 等で受け渡す想定）。
+- 併せて必要なもの: Cloud Run の Direct VPC egress 設定（サブネット指定、`private-ranges-only`）、Cloud SQL のプライベート IP 接続用の VPC と、DB への 5432 を許可するファイアウォール（Cloud Run のサブネットからのみ）。
+- この構成では DB にパブリック IP を付けないため、待機中の IPv4 課金は発生しない。
 
 ### 4.3 Artifact Registry
 
@@ -110,7 +113,7 @@ flowchart LR
 
 | 秘密 | 使う側 | 内容（値は書かない） |
 |---|---|---|
-| `database-url` | backend | Cloud SQL へ接続する URL（ユーザー・パスワードを含む） |
+| `database-url` | backend | Cloud SQL のプライベート IP へ TCP 接続する URL（ユーザー・パスワードを含む） |
 | `internal-api-key` | backend / recognition | 家の recognition が `/internal/detections` を呼ぶための鍵 |
 | `relay-token` | backend / 中継役 | 家の中継役がコマンドを取得するためのトークン |
 | `admin-session-secret` | front / backend | 画面ログインのセッション署名（v2 の認証で追加） |
@@ -127,7 +130,7 @@ flowchart LR
 | front → backend | 内向き（HTTPS） | 画面セッション / API キー（v2） | Cloud Run 間は同一リージョン |
 | recognition → backend | 家 → クラウド | `internal-api-key` | `/internal/detections` |
 | 中継役 → backend | 家 → クラウド | `relay-token` | ポーリングでコマンド取得 |
-| backend → Cloud SQL | 内向き | DB ユーザー | Cloud SQL コネクタ |
+| backend → Cloud SQL | 内向き | DB ユーザー | Direct VPC egress 経由でプライベート IP:5432 へ TCP |
 | クラウド → 家 | **しない** | — | ポート開放・VPN を持ち込まない |
 
 現行コードは認証がない（ローカル前提）。v2 の認証は別の実装項目で追加する。この文書では「どこに何の鍵が必要か」だけを決める。
@@ -139,7 +142,7 @@ flowchart LR
 1. GitHub Actions の手動実行「deploy」（環境の承認を必須にする）。
 2. front / backend のイメージをビルドし、Artifact Registry へ push（タグはコミット SHA）。
 3. Cloud SQL を起動し、必要ならマイグレーションを確認（backend 起動時に適用）。
-4. backend を新しいイメージでデプロイ（環境変数と秘密を設定、Cloud SQL インスタンスを接続）。
+4. backend を新しいイメージでデプロイ（環境変数と秘密を設定、Direct VPC egress とサブネットを設定）。
 5. front をデプロイ（backend の URL を渡す）。
 6. `/healthz` と `/` の応答を確認する。
 
@@ -147,6 +150,7 @@ flowchart LR
 
 - **Cloud SQL を停止する**（activation policy を NEVER にする）。起動中のインスタンス課金が止まり、ストレージとバックアップだけが残る。
 - Cloud Run は最小インスタンス 0 のため、待機中の課金はない。サービスは残したままでよい（リクエストが来ると DB エラーになるが、DB を止めているので実質停止）。
+- 停止中も家の中継役はポーリングを続ける。届いたリクエストは Cloud Run が受け付けてしまい（起動・課金対象になり得る）、DB が必要な処理はエラーになる。そのため中継役は失敗時に間隔を広げ（例: 5 秒 → 60 秒）、失敗を握りつぶして再試行する。停止中もコマンドは存在しないので、取りこぼしは起きない。ポーリング自体の費用は第 8 節。
 - 完全に消したい場合は Cloud Run サービスを削除してもよい。deploy で再作成できるが、URL や設定は作り直しになるため通常は残す。
 - 停止中も**ストレージ・バックアップ・（パブリック IP を付けた場合）IPv4** は課金対象。IPv4 を避けるためプライベート IP にする。
 - 再開は Cloud SQL の起動（数分）＋必要なら deploy。DB のデータは残る。
@@ -154,7 +158,8 @@ flowchart LR
 ### 6.3 夜間の自動停止（v2 で追加）
 
 - 例: 毎日 23:00 JST に Cloud SQL を停止し、07:00 JST に起動する（時刻は変数で変更できるようにする）。
-- Cloud Run は 0 インスタンスに縮むため、夜間に追加の操作は不要。
+- Cloud Run は 0 インスタンスに縮むが、中継役のポーリングでリクエストが来ると都度起動する。停止中の中継役の扱いは 6.2 のとおり（失敗時に間隔を広げる）。
+- 23:00〜07:00 は 1 日 8 時間の停止なので、月 730 時間のうち DB の稼働は約 487 時間になる（第 8 節）。
 - 停止中は画面・API がエラーになる。デモの時間帯だけ起動する運用を想定する。
 
 ## 7. 現行コードとの照合
@@ -180,7 +185,8 @@ flowchart LR
 - リージョン: asia-northeast1（東京）案。以下の単価は、断りがない限り公式ページの既定（us-central1）のリスト価格。東京の Cloud SQL は地域係数で変わるため**未確認**。
 - 稼働: 月 730 時間。
 - 利用量（デモ）: front 2,000 リクエスト/月、backend 10,000 リクエスト/月。1 リクエストあたり front 0.3 秒・backend 0.1 秒、1 vCPU・512 MiB。検出イベントは約 3,000 件/月を backend の上記に含む。
-- DB: `db-f1-micro`、SSD 10 GiB、バックアップ 10 GiB、24 時間稼働（夜間停止の案は別行）。
+- 中継役のポーリング: 頻度は未決定のため、試算では **5 秒間隔（仮）**を使う。30 日で 2,592,000 ÷ 5 = **約 518,400 リクエスト/月**で、上記 backend の 10,000 件とは別に数える。1 回 0.1 秒と仮定（実際の 204 応答はもっと短い見込み）。
+- DB: `db-f1-micro`、SSD 10 GiB、バックアップ 10 GiB、24 時間稼働（夜間停止の案は別行）。ストレージとバックアップは停止中も月全体で課金される。
 - 画像: front + backend で 0.5 GiB 未満（Artifact Registry の無料枠内）を想定。
 - 秘密: 6 バージョン以内、アクセス 1 万回/月未満。
 - 外部への通信（ブラウザへの応答）は小さい想定。**正確な egress は未確認**。
@@ -208,13 +214,16 @@ flowchart LR
 | Cloud SQL `db-f1-micro`（24/7） | $0.0105 × 730 | 7.67 |
 | Cloud SQL SSD 10 GiB | $0.000232877 × 730 × 10 | 1.70 |
 | Cloud SQL バックアップ 10 GiB | $0.000109589 × 730 × 10 | 0.80 |
-| Cloud Run front / backend | 無料枠内（上記の利用量） | 0.00 |
+| Cloud Run front / backend（通常の利用） | 無料枠内（上記の利用量） | 0.00 |
+| Cloud Run ポーリング（5 秒間隔・約 52 万回） | リクエスト 0.52M（無料 2M 以内）、CPU 約 52,000 vCPU 秒（無料 180,000 以内）、メモリ約 26,000 GiB 秒（無料 360,000 以内） | 0.00 |
 | Artifact Registry | 0.5 GiB 未満 | 0.00 |
 | Secret Manager | 6 バージョン以内・1 万回未満 | 0.00 |
 | **合計（24 時間稼働）** | | **約 10.2** |
-| 夜間停止（12 時間/日、DB 稼働 365 時間） | 3.83 + 2.50 | **約 6.3** |
+| 夜間停止（23:00〜07:00・8 時間/日、DB 稼働 約 487 時間） | インスタンス 5.11 + SSD・バックアップ 2.50 | **約 7.6** |
+| 夜間停止（12 時間/日、DB 稼働 365 時間・別案） | 3.83 + 2.50 | 約 6.3 |
 
-- 夜間停止は DB のインスタンス課金だけを半分にする。ストレージ・バックアップは残る。
+- 夜間停止は DB のインスタンス課金だけを減らす。SSD とバックアップは停止中も課金されるため、8 時間停止でも 24 時間稼働から約 $2.6 しか下がらない。
+- ポーリングは 5 秒間隔なら無料枠内。1 秒間隔まで上げると約 259 万リクエスト/月になり、無料枠を超えて**約 $2.1/月**（リクエスト $0.24 + CPU $1.90、メモリは無料枠内）。間隔を詰める場合はこの分が加算される。
 - パブリック IP を付けたまま停止すると、待機中の IPv4 で約 $7.3/月が加算され得る（**未確認**。プライベート IP にして避ける）。
 - 常時起動が必要になり最小インスタンスを 1 にすると、1 サービスあたり約 $9.7/月が加算される（前掲の単価で計算）。デモでは 0 のままにする。
 - Cloud SQL を `db-g1-small` に上げるとインスタンス課金は約 $25.6/月（$0.035 × 730）、`db-custom-1-3840` は CPU $30.15 + メモリ $19.16 で約 $49.3/月（いずれも us-central1 のリスト価格）。
@@ -226,6 +235,6 @@ flowchart LR
 - パブリック IPv4 の待機課金が停止中のインスタンスにも適用されるか。プライベート IP 前提にして回避する。
 - Cloud Run からインターネットへの egress 費（ブラウザへの応答）。デモ規模では小さい見込みだが未確認。
 - `db-f1-micro` の接続数上限（約 25）と Cloud Run の同時実行・最大インスタンスの組み合わせ。不足する場合は `db-g1-small` 以上に上げる。
-- 家の中継役（ポーリング間隔、コマンドの冪等性、ESP32 との再試行）は v2 の実装項目。この文書では方向だけ決める。
+- 家の中継役（ポーリング間隔、コマンドの冪等性、ESP32 との再試行）は v2 の実装項目。費用は 5 秒間隔を仮置きした。間隔は未決定で、詰めるほど費用が増える（第 8 節）。
 - 画面の API 接続先の実行時設定、認証、deploy / stop の workflow、Terraform は未実装。実装は別の v2 項目で行う。
 - 認識ワーカーは映像をクラウドへ送らない（イベントのみ）。映像の egress は発生しない前提。
