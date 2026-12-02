@@ -5,25 +5,29 @@
 #
 # 終了コード: 0=すべて成功 / 1=失敗（どの確認が失敗したかを stderr に出す）。
 # 実クラウド・実秘密は使わない。既存の開発用 compose を消さないよう、
-# 専用の COMPOSE_PROJECT_NAME で起動し、その project だけを down する。
+# 試験専用の project 名（remo-trace-prodlike[-suffix]）だけを使う。
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-project="${COMPOSE_PROJECT_NAME:-remo-trace-prodlike}"
-if [ "${project}" = "remo-trace" ]; then
-  echo "NG: COMPOSE_PROJECT_NAME=remo-trace は既存の開発用 compose と同じ名前です。" >&2
-  echo "    別の名前（既定の remo-trace-prodlike など）を指定してください。" >&2
+# COMPOSE_PROJECT_NAME は受け付けない（既存の開発用 project を誤って消さないため）。
+# 並列に動かすときは PROD_LIKE_PROJECT_SUFFIX に英数字だけを指定する。
+suffix="${PROD_LIKE_PROJECT_SUFFIX:-}"
+if [ -n "${suffix}" ] && ! [[ "${suffix}" =~ ^[a-z0-9]+$ ]]; then
+  echo "NG: PROD_LIKE_PROJECT_SUFFIX は英小文字と数字だけにしてください: ${suffix}" >&2
   exit 1
 fi
-export COMPOSE_PROJECT_NAME="${project}"
+project="remo-trace-prodlike"
+if [ -n "${suffix}" ]; then
+  project="${project}-${suffix}"
+fi
 export FRONT_PORT="${FRONT_PORT:-35173}"
 export BACKEND_PORT="${BACKEND_PORT:-38080}"
 export MOCK_IR_PORT="${MOCK_IR_PORT:-38081}"
 failure_log="${PROD_LIKE_FAILURE_LOG:-prod-like-failure.log}"
 
 compose() {
-  docker compose -f docker-compose.yml -f docker-compose.prod-like.yml "$@"
+  docker compose -p "${project}" -f docker-compose.yml -f docker-compose.prod-like.yml "$@"
 }
 
 cleanup() {
@@ -43,7 +47,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-echo "起動: project=${COMPOSE_PROJECT_NAME} front=${FRONT_PORT} backend=${BACKEND_PORT}"
+echo "起動: project=${project} front=${FRONT_PORT} backend=${BACKEND_PORT}"
 compose up -d --build
 
 python3 scripts/prod-like/check.py \

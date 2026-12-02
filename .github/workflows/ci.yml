@@ -165,7 +165,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      COMPOSE_PROJECT_NAME: remo-trace-prodlike
       FRONT_PORT: "35173"
       BACKEND_PORT: "38080"
       MOCK_IR_PORT: "38081"
@@ -183,7 +182,7 @@ jobs:
           fi
       - name: 後片付け
         if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.prod-like.yml down -v
+        run: docker compose -p remo-trace-prodlike -f docker-compose.yml -f docker-compose.prod-like.yml down -v
 
   micon:
     name: micon (PlatformIO build)

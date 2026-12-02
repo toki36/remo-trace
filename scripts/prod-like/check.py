@@ -41,6 +41,16 @@ def request(
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", "replace")
+    except Exception as exc:  # 接続断・リセット・タイムアウトなども確認名付きで失敗させる。
+        return 0, f"connection error: {type(exc).__name__}: {exc}"
+
+
+def json_object(body: str) -> dict:
+    try:
+        value = json.loads(body)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -110,7 +120,7 @@ def main() -> int:
     status, me = request(session, "GET", f"{front}/api/auth/me")
     check(
         "ログイン状態が authenticated:true",
-        status == 200 and json.loads(me).get("authenticated") is True,
+        status == 200 and json_object(me).get("authenticated") is True,
         f"status={status} body={me[:120]}",
     )
 
@@ -118,15 +128,11 @@ def main() -> int:
     check("ログイン後の front 経由 API が 200", status == 200, f"status={status}")
     check(
         "ログイン後の API 応答に cameras がある",
-        status == 200 and isinstance(json.loads(body).get("cameras"), list),
+        status == 200 and isinstance(json_object(body).get("cameras"), list),
     )
 
     status, body = request(anonymous, "GET", f"{front}/config.json")
-    api_base = ""
-    try:
-        api_base = json.loads(body).get("apiBaseUrl", "")
-    except json.JSONDecodeError:
-        pass
+    api_base = json_object(body).get("apiBaseUrl", "")
     check(
         "front が backend の実行時設定を知っている（/config.json、BACKEND_PUBLIC_URL）",
         status == 200 and api_base == BACKEND_PUBLIC_URL,
