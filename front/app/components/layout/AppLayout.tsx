@@ -12,6 +12,9 @@ export default function AppLayout() {
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
+      <a href="#main-content" className="skip-link">
+        本文へスキップ
+      </a>
       <Header />
       <Layout style={{ flex: 1, minHeight: 0 }}>
         <Sider
@@ -28,6 +31,8 @@ export default function AppLayout() {
           <Sidebar />
         </Sider>
         <Content
+          id="main-content"
+          tabIndex={-1}
           style={{
             padding: 48,
             background: token.colorBgLayout,

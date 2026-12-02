@@ -18,11 +18,29 @@ import (
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/store"
 )
 
+const (
+	// 遅いヘッダー送信で接続を占有させない。ヘッダーは小さいので 10 秒で十分。
+	readHeaderTimeout = 10 * time.Second
+	// keep-alive のアイドル接続を解放する。リクエスト処理中（SSE を含む）には適用されない。
+	idleTimeout = 60 * time.Second
+)
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(logger); err != nil {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)
+	}
+}
+
+// newHTTPServer はタイムアウト付きの HTTP サーバーを作る。
+// WriteTimeout は設定しない。SSE（/api/logs/stream）の長時間ストリームを打ち切らないため。
+func newHTTPServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              address,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 }
 
@@ -58,6 +76,7 @@ func run(logger *slog.Logger) error {
 	appService := service.New(repository, registry, cfg.Cooldown, logHub)
 	e := api.New(repository, appService, logger, cfg.AllowedOrigins, logHub)
 
+	server := newHTTPServer(":"+cfg.Port, e)
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info(
@@ -67,7 +86,7 @@ func run(logger *slog.Logger) error {
 			"ir_controller_id", cfg.IR.ControllerID,
 			"ir_configured", irExecutor.Configured(),
 		)
-		if err := e.Start(":" + cfg.Port); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -82,7 +101,7 @@ func run(logger *slog.Logger) error {
 		// Cloud Run の猶予（既定 10 秒）より短くして、終了処理を確実に終える。
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer shutdownCancel()
-		if err := e.Shutdown(shutdownCtx); err != nil {
+		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
 		// 学習中に停止した場合も、ESP32 側が学習状態のまま残らないようにする。

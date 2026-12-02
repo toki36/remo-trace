@@ -39,6 +39,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     source = create_frame_source(
         camera_source=settings.camera_source,
+        camera_api_key=settings.camera_api_key,
         webcam_index=settings.webcam_index,
         webcam_profile=settings.webcam_profile,
         webcam_fps=settings.webcam_fps,

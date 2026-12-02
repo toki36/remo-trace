@@ -209,7 +209,6 @@ export function LogsPage() {
                 {statusConfig[selectedLog.status]?.label ?? selectedLog.status}
               </Tag>
             </Descriptions.Item>
-            <Descriptions.Item label="Confidence">—</Descriptions.Item>
             <Descriptions.Item label="Error Message">
               {selectedLog.errorMessage ?? "—"}
             </Descriptions.Item>

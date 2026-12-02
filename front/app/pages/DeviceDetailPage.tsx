@@ -361,7 +361,7 @@ export function DeviceDetailPage() {
   return (
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
       <BackToDashboard />
-      <Title level={3} style={{ margin: 0 }}>
+      <Title level={1} style={{ margin: 0, fontSize: 24 }}>
         {appliance.name}
       </Title>
       <Card>

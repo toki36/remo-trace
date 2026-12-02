@@ -14,6 +14,7 @@ import {
   message,
 } from "antd";
 import { useConfirmIRLearning } from "~/hooks/useIRController";
+import { sessionToStop, type LearnPhase } from "./learnSession";
 import {
   getIRLearningStatus,
   startIRLearning,
@@ -22,8 +23,6 @@ import {
 import type { IRLearnCapture } from "~/types/backendApi";
 
 const { Text } = Typography;
-
-type Phase = "idle" | "starting" | "learning" | "captured" | "error";
 
 interface LearnFormValues {
   name: string;
@@ -45,13 +44,31 @@ export function IRLearnActionModal({
   const [form] = Form.useForm<LearnFormValues>();
   const confirmLearning = useConfirmIRLearning();
 
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<LearnPhase>("idle");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [capture, setCapture] = useState<IRLearnCapture | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const stopPending = useRef<Promise<unknown> | null>(null);
+  // アンマウント時にも最新の状態を参照できるようにする。
+  const sessionRef = useRef<{ id: string | null; phase: LearnPhase }>({
+    id: null,
+    phase: "idle",
+  });
+
+  useEffect(() => {
+    sessionRef.current = { id: sessionId, phase };
+  }, [sessionId, phase]);
+
+  // 応答待ちの間にアンマウントされたかを判定する。
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearPolling = useCallback(() => {
     if (pollTimer.current) {
@@ -84,10 +101,30 @@ export function IRLearnActionModal({
   useEffect(() => {
     if (open) {
       reset();
-    } else {
-      clearPolling();
     }
-  }, [open, reset, clearPolling]);
+  }, [open, reset]);
+
+  // キャンセル以外の経路（親の再レンダーなど）で閉じられたときも、学習をベストエフォートで止める。
+  useEffect(() => {
+    if (open) {
+      return;
+    }
+    clearPolling();
+    const session = sessionToStop(sessionId, phase);
+    if (session) {
+      stopLearning(session);
+    }
+  }, [open, sessionId, phase, clearPolling, stopLearning]);
+
+  // 画面離脱（アンマウント）でも、学習が残らないように止める。
+  useEffect(() => {
+    return () => {
+      const session = sessionToStop(sessionRef.current.id, sessionRef.current.phase);
+      if (session) {
+        stopLearning(session);
+      }
+    };
+  }, [stopLearning]);
 
   const handleStart = async () => {
     let timeoutSeconds = 30;
@@ -101,6 +138,11 @@ export function IRLearnActionModal({
     setErrorMessage(null);
     try {
       const session = await startIRLearning(applianceId, timeoutSeconds);
+      if (!mountedRef.current) {
+        // 画面を離れた後に応答が届いた場合も、開始した学習を止める。
+        stopLearning(session.sessionId);
+        return;
+      }
       setSessionId(session.sessionId);
       setPhase("learning");
     } catch (err) {
@@ -170,8 +212,9 @@ export function IRLearnActionModal({
   };
 
   const handleCancel = () => {
-    if (sessionId && (phase === "learning" || phase === "captured")) {
-      stopLearning(sessionId);
+    const session = sessionToStop(sessionId, phase);
+    if (session) {
+      stopLearning(session);
     }
     reset();
     onClose();

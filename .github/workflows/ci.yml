@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   backend:
-    name: backend (go vet / go test)
+    name: backend (go vet / go test -race)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -42,16 +42,16 @@ jobs:
       - name: go vet
         working-directory: backend
         run: go vet ./...
-      - name: go test
+      - name: go test -race
         working-directory: backend
         env:
           TEST_DATABASE_URL: postgres://remo_trace:remo_trace_test@127.0.0.1:5432/remo_trace_test?sslmode=disable
-        run: go test ./...
-      - name: 偽の赤外線端末 (go vet / go test)
+        run: go test -race ./...
+      - name: 偽の赤外線端末 (go vet / go test -race)
         working-directory: dev/mock-ir
         run: |
           go vet ./...
-          go test ./...
+          go test -race ./...
 
   front:
     name: front (typecheck / test / build)
@@ -89,6 +89,9 @@ jobs:
       - name: 依存関係をインストール
         working-directory: recognition
         run: pip install -e '.[dev]'
+      - name: ruff
+        working-directory: recognition
+        run: ruff check .
       - name: pytest
         working-directory: recognition
         run: pytest
@@ -122,6 +125,26 @@ jobs:
           curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
             -o /tmp/remo-trace-front.html http://127.0.0.1:5173/
           grep -q "Smart Home Dashboard" /tmp/remo-trace-front.html
+      - name: 各画面の起動・応答確認
+        run: |
+          check_page() {
+            local path="$1" heading="$2" file
+            file="/tmp/remo-trace-page$(echo "$path" | tr '/' '-').html"
+            if ! curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
+              -o "$file" "http://127.0.0.1:5173$path"; then
+              echo "NG: $path を取得できませんでした（200 以外または接続不可）" >&2
+              exit 1
+            fi
+            if ! grep -Eq "<h[1-6][^>]*>${heading}</h[1-6]>" "$file"; then
+              echo "NG: $path の HTML に <h1>〜<h6> の「${heading}」がありません" >&2
+              exit 1
+            fi
+            echo "OK: $path ($heading)"
+          }
+          check_page "/motions" "Motions"
+          check_page "/devices" "Devices"
+          check_page "/bindings" "Device &amp; Binding Management"
+          check_page "/logs" "Action Logs"
       - name: 偽の赤外線端末の起動・応答確認
         run: |
           curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \

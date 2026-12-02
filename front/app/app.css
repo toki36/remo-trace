@@ -19,3 +19,23 @@ body {
   outline: 2px solid #1677ff;
   outline-offset: 2px;
 }
+
+/* キーボード利用者向けのスキップリンク。通常は画面外、フォーカス時だけ表示する。 */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 2000;
+  padding: 8px 16px;
+  border-radius: 6px;
+  background: #1677ff;
+  color: #fff;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

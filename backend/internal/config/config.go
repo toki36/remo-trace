@@ -84,8 +84,9 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		Port:           strconv.Itoa(port),
-		AllowedOrigins: csvValue("ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
+		Port: strconv.Itoa(port),
+		// front は 127.0.0.1 でも開けるため、localhost と 127.0.0.1 の両方を既定で許可する。
+		AllowedOrigins: csvValue("ALLOWED_ORIGINS", []string{"http://localhost:5173", "http://127.0.0.1:5173"}),
 		DatabaseURL:    strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		Cooldown:       time.Duration(cooldownSeconds) * time.Second,
 		Tuya: TuyaConfig{

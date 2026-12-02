@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Event, Lock, Thread, current_thread
 from time import monotonic, sleep
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from .latest import LatestFrameStore
 from ..domain.models import CapturedFrame
@@ -118,6 +118,7 @@ class MjpegFrameSource:
         reconnect_max_seconds: float = 30.0,
         request_timeout_seconds: float = 5.0,
         stale_after_seconds: float = 3.0,
+        api_key: str = "",
         opener: UrlOpener = urlopen,
     ) -> None:
         if not url:
@@ -138,6 +139,7 @@ class MjpegFrameSource:
         self._initial_backoff = reconnect_initial_seconds
         self._max_backoff = reconnect_max_seconds
         self._request_timeout = request_timeout_seconds
+        self._api_key = api_key.strip()
         self._stale_after_seconds = stale_after_seconds
         self._opener = opener
         self._store = LatestFrameStore()
@@ -237,7 +239,7 @@ class MjpegFrameSource:
             else:
                 self._set_state("CONNECTING")
             try:
-                with self._opener(self.url, timeout=self._request_timeout) as stream:  # type: ignore[union-attr]
+                with self._open_stream() as stream:  # type: ignore[union-attr]
                     self._set_state("CONNECTED")
                     backoff = self._initial_backoff
                     for jpeg in iter_jpegs(stream):
@@ -268,6 +270,12 @@ class MjpegFrameSource:
                 backoff = min(backoff * 2, self._max_backoff)
             else:
                 backoff = self._initial_backoff
+
+    def _open_stream(self):
+        if self._api_key:
+            request = Request(self.url, headers={"X-API-Key": self._api_key})
+            return self._opener(request, timeout=self._request_timeout)
+        return self._opener(self.url, timeout=self._request_timeout)
 
     def _wait(self, seconds: float) -> None:
         deadline = monotonic() + seconds

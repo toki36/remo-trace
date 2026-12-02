@@ -132,3 +132,36 @@ func TestLoadRejectsInvalidPORT(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadAllowsLocalhostAndLoopbackOriginsByDefault(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	want := []string{"http://localhost:5173", "http://127.0.0.1:5173"}
+	if len(cfg.AllowedOrigins) != len(want) {
+		t.Fatalf("AllowedOrigins = %v, want %v", cfg.AllowedOrigins, want)
+	}
+	for i, origin := range want {
+		if cfg.AllowedOrigins[i] != origin {
+			t.Fatalf("AllowedOrigins[%d] = %q, want %q", i, cfg.AllowedOrigins[i], origin)
+		}
+	}
+}
+
+func TestLoadUsesExplicitAllowedOriginsOnly(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("ALLOWED_ORIGINS", "https://example.com")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(cfg.AllowedOrigins) != 1 || cfg.AllowedOrigins[0] != "https://example.com" {
+		t.Fatalf("AllowedOrigins = %v, want only the explicit origin", cfg.AllowedOrigins)
+	}
+}
