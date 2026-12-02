@@ -19,16 +19,14 @@ import type {
   MotionBinding,
 } from "~/types/backendApi";
 
-const API_BASE_URL = (
-  import.meta.env?.VITE_API_BASE_URL ?? "http://localhost:8080"
-).replace(/\/$/, "");
+import { getApiBaseUrl } from "~/lib/runtimeConfig";
 
 interface ApiErrorBody {
   error?: string;
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
     headers: {
       Accept: "application/json",
@@ -55,9 +53,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function getApiBaseUrl(): string {
-  return API_BASE_URL;
-}
+export { getApiBaseUrl };
 
 export async function getSnapshot(): Promise<BackendSnapshot> {
   const [cameras, motions, appliances, actions, bindings, logs] =
