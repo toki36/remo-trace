@@ -6,14 +6,16 @@
 # - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, ARTIFACT_REPOSITORY,
 #   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
 #   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
-#   ALLOW_UNAUTHENTICATED（既定 false。認証 #123 前のデモ公開時だけ true）
+#   ALLOW_UNAUTHENTICATED（既定 false。認証入りイメージと秘密が揃うまでは false のまま。
+#     公開を有効にするときは、認証（#134）・秘密の設定を確認してから true にする）
 #   ARTIFACT_REPOSITORY は terraform output artifact_repository の値。
 # - 秘密（secrets）は使わない（WIF と Cloud Run の Secret Manager 参照）。
 # - PORT は Cloud Run が注入するため設定しない。VPC（Direct VPC egress）と
 #   起動プローブは Terraform の既存設定を維持し、この workflow は指定した値だけ更新する。
 # - 停止中の DB は配備前に起動して RUNNABLE を待つ。
 # - この workflow は実行時のチェックアウトからイメージを作る。認証（#134）を含む
-#   コミットで実行すること。初回構築も同じで、認証前の古いイメージを使い回さない。
+#   コミット（main）で実行すること。初回構築も同じで、認証前の古いイメージを使い回さない。
+#   認証と秘密が入るまで ALLOW_UNAUTHENTICATED は true にしない。
 name: Deploy app
 
 on:
