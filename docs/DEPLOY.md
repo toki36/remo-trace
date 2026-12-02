@@ -15,7 +15,7 @@
 | Cloud Run | `remo-trace-front`（React Router の SSR）、`remo-trace-backend`（Go API） |
 | Cloud SQL | PostgreSQL 16（インスタンス `remo-trace-db`、DB `remo_trace`） |
 | Artifact Registry | Docker リポジトリ `remo-trace`（イメージは `front` / `backend`） |
-| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`tuya-access-id`、`tuya-secret-key` |
+| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`tuya-access-id`、`tuya-secret-key` |
 | Workload Identity Federation | 配備用 `github` プール / `github-oidc`、停止用 `github-stop` プール / `github-oidc-stop` |
 | サービスアカウント | 配備 `github-deploy`、停止 `github-stop`、実行 `remo-trace-runtime` |
 
@@ -115,12 +115,34 @@ gcloud secrets versions add database-url --data-file=-
 gcloud secrets versions add internal-api-key --data-file=-
 gcloud secrets versions add relay-token --data-file=-
 gcloud secrets versions add admin-session-secret --data-file=-
+gcloud secrets versions add admin-password --data-file=-
 # tuya を使う場合だけ
 gcloud secrets versions add tuya-access-id --data-file=-
 gcloud secrets versions add tuya-secret-key --data-file=-
 ```
 
 確認: `gcloud secrets versions list database-url` に有効な版があること。
+
+#### Secret 名 → 環境変数 → サービスの対応
+
+値は書かない。`deploy-app.yml` の `--update-secrets` と Terraform の `secret_names` はこの表に合わせる。
+
+| Secret Manager の秘密名 | 環境変数名 | 使うサービス | 備考 |
+|---|---|---|---|
+| `database-url` | `DATABASE_URL` | backend | Cloud SQL への接続文字列（プライベート IP、`sslmode=require`） |
+| `internal-api-key` | `INTERNAL_API_KEY`（backend） / `GO_API_KEY`（recognition） | backend・recognition | 検出イベントの共有鍵。recognition は家側で同じ値を `GO_API_KEY` に設定する |
+| `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
+| `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
+| `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143 で器を追加） |
+| `tuya-access-id` | `TUYA_ACCESS_ID` | backend | Tuya を使う場合だけ |
+| `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | Tuya を使う場合だけ |
+
+- 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
+- `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
+- front（Cloud Run）は秘密を使わない。`BACKEND_PUBLIC_URL` は実行時の通常の環境変数。
+- recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
+
+
 
 ### 3.4 初回イメージの push
 
