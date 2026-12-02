@@ -36,8 +36,10 @@ permissions:
   id-token: write
 
 concurrency:
+  # 配備・停止・起動を直列化しつつ、待機中の定時起動を後続の手動操作で
+  # 取り消さないよう、待ち行列を大きくする（cancel-in-progress とは併用不可）。
   group: deploy-remo-trace
-  cancel-in-progress: false
+  queue: max
 
 env:
   PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
@@ -58,6 +60,9 @@ jobs:
     environment: production-nightly
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:
@@ -98,6 +103,9 @@ jobs:
     environment: production
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:
@@ -138,6 +146,9 @@ jobs:
     environment: production-nightly
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:
@@ -196,6 +207,9 @@ jobs:
     environment: production
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:

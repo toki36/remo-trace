@@ -158,7 +158,7 @@ flowchart LR
 
 ### 6.3 夜間の自動停止（v2 で追加）
 
-- 実装（#128 / #144）: GitHub Actions の `deploy-stop.yml` が毎日 23:00 JST（14:00 UTC）に Cloud SQL を停止（`activationPolicy=NEVER`）し、07:00 JST（22:00 UTC）に起動（`ALWAYS` にして `RUNNABLE` を待つ）。どちらも承認なしの environment `production-nightly` で動き、同じ concurrency で重複実行を防ぐ。手動の start / deploy も使える。
+- 実装（#128 / #144）: GitHub Actions の `deploy-stop.yml` が毎日 23:00 JST（14:00 UTC）に Cloud SQL を停止（`activationPolicy=NEVER`）し、07:00 JST（22:00 UTC）に起動（`ALWAYS` にして `RUNNABLE` を待つ）。どちらも承認なしの environment `production-nightly` で動き、同じ concurrency（`queue: max`）で重複実行を防ぐ。手動の start / deploy も使える。
 - Cloud Run は 0 インスタンスに縮むが、中継役のポーリングでリクエストが来ると都度起動する。停止中の中継役の扱いは 6.2 のとおり（失敗時に間隔を広げる）。
 - 23:00〜07:00 は 1 日 8 時間の停止なので、月 730 時間のうち DB の稼働は約 487 時間になる（第 8 節。概算・未確認）。
 - 停止中は画面・API がエラーになる。デモの時間帯だけ起動する運用を想定する。
