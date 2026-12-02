@@ -17,7 +17,7 @@ import uuid
 
 ADMIN_PASSWORD = "prod-like-admin-password"
 INTERNAL_API_KEY = "prod-like-internal-key"
-BACKEND_INTERNAL_URL = "http://backend:8080"
+BACKEND_PUBLIC_URL = "http://backend:8080"
 
 failures: list[str] = []
 
@@ -128,8 +128,8 @@ def main() -> int:
     except json.JSONDecodeError:
         pass
     check(
-        "front が backend の実行時設定を知っている（/config.json）",
-        status == 200 and api_base == BACKEND_INTERNAL_URL,
+        "front が backend の実行時設定を知っている（/config.json、BACKEND_PUBLIC_URL）",
+        status == 200 and api_base == BACKEND_PUBLIC_URL,
         f"status={status} apiBaseUrl={api_base!r}",
     )
 

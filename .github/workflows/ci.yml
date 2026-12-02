@@ -173,9 +173,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: 起動と認証経路の確認
         run: scripts/prod-like/run.sh
-      - name: ログ（失敗時も残す）
-        if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.prod-like.yml logs --no-color
+      - name: 失敗ログ（片付け前に保存したもの）
+        if: failure()
+        run: |
+          if [ -f prod-like-failure.log ]; then
+            cat prod-like-failure.log
+          else
+            echo "prod-like-failure.log はありません（起動前の失敗など）"
+          fi
       - name: 後片付け
         if: always()
         run: docker compose -f docker-compose.yml -f docker-compose.prod-like.yml down -v
