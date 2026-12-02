@@ -1,0 +1,21 @@
+# 実値を入れた terraform.tfvars はコミットしない（.gitignore 済み）。
+project_id            = "your-project-id"
+billing_account       = "000000-000000-000000"
+region                = "asia-northeast1"
+github_repository     = "toki36/remo-trace"
+budget_amount_usd     = 20
+# 請求アカウントの通貨に合わせる（JPY など）。
+budget_currency_code  = "USD"
+
+# 認証（#123）が入るまで既定は非公開。デモで公開する場合だけ true。
+# cloud_run_allow_unauthenticated = true
+
+# 任意。apply 後に front の URL を入れて CORS を許可する。
+# allowed_origins = "https://remo-trace-front-xxxxx.a.run.app"
+
+# deploy workflow が push するイメージタグ（コミット SHA を想定）。
+# image_tag = "0123456789abcdef"
+
+# イメージを Artifact Registry の外に置く場合だけ指定する。
+# front_image   = "..."
+# backend_image = "..."
