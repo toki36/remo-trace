@@ -40,7 +40,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 | F | **CI が infra / workflow / 中継役を検証しない** | `ci.yml` の 6 ジョブは backend・front・recognition・recognition-image・compose・micon。`terraform validate`・`actionlint`・`home-relay` の pytest が無い | 壊れた Terraform / workflow / 中継役がマージされても気づけない |
 | G | **front の `VITE_API_BASE_URL` build arg が残っている** | `front/Dockerfile` の `ARG VITE_API_BASE_URL=...`。ブラウザはもう使わない（#134 で同一オリジン化） | 実害はないが、設定を変えても効かないと誤解しやすい |
 | H | **relay の backend API が未マージの #134 に依存** | #136 の PR は #134 の前の `issue-123` を基点にしており、`/api/relay` の追加と #134 の認証が同じ `handler.go` を触る | マージ順を誤ると競合。**#134 → #136** の順で取り込む |
-| I | **`docs/DEPLOY.md` が未作成** | #129 は `status:backlog`、PR なし | 軍曹の手順書が無い。本文書で暫定の順序を示す |
+| I | **`docs/DEPLOY.md` が未作成** | #129 を実装係2が作成中（この点検の時点で PR なし） | 軍曹の手順書が未着。本文書で暫定の順序を示し、#129 のマージ後にリンクを追記する |
 
 ### 2.3 判断が必要な点（どちらかに決める）
 
@@ -94,7 +94,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 - D: 朝の自動起動（費用の前提）。
 - F: CI に `terraform validate`・`actionlint`・`home-relay` を追加。
 - G: 使わなくなった build arg の整理（任意）。
-- I: `docs/DEPLOY.md`（#129）。
+- I: `docs/DEPLOY.md`（#129、作成中。マージ後にこの文書からリンクする）。
 
 ## 5. 秘密が無いことの確認
 
