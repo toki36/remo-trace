@@ -20,6 +20,17 @@ type Config struct {
 	Cooldown       time.Duration
 	Tuya           TuyaConfig
 	IR             IRConfig
+	Auth           AuthConfig
+}
+
+// AuthConfig は画面ログインと検出イベントの共有鍵の設定。
+// ADMIN_PASSWORD が空なら認証は無効（ローカル開発）。本番では AUTH_REQUIRED=true にする。
+type AuthConfig struct {
+	Password       string
+	SessionSecret  string
+	SessionTTL     time.Duration
+	InternalAPIKey string
+	Required       bool
 }
 
 type TuyaConfig struct {
@@ -69,6 +80,17 @@ func Load() (Config, error) {
 	if irLearningTimeoutSeconds < 5 || irLearningTimeoutSeconds > 120 {
 		return Config{}, errors.New("IR_LEARNING_TIMEOUT_SECONDS must be between 5 and 120")
 	}
+	authRequired, err := boolValue("AUTH_REQUIRED", false)
+	if err != nil {
+		return Config{}, err
+	}
+	sessionTTLHours, err := intValue("SESSION_TTL_HOURS", 12)
+	if err != nil {
+		return Config{}, err
+	}
+	if sessionTTLHours < 1 || sessionTTLHours > 168 {
+		return Config{}, errors.New("SESSION_TTL_HOURS must be between 1 and 168")
+	}
 
 	region := strings.ToLower(value("TUYA_REGION", "us"))
 	if !oneOf(region, "jp", "us", "eu", "cn", "in") {
@@ -108,6 +130,22 @@ func Load() (Config, error) {
 			RequestTimeout:  time.Duration(irRequestTimeoutMS) * time.Millisecond,
 			LearningTimeout: time.Duration(irLearningTimeoutSeconds) * time.Second,
 		},
+		Auth: AuthConfig{
+			Password:       os.Getenv("ADMIN_PASSWORD"),
+			SessionSecret:  os.Getenv("SESSION_SECRET"),
+			SessionTTL:     time.Duration(sessionTTLHours) * time.Hour,
+			InternalAPIKey: os.Getenv("INTERNAL_API_KEY"),
+			Required:       authRequired,
+		},
+	}
+	if cfg.Auth.Required && cfg.Auth.Password == "" {
+		return Config{}, errors.New("ADMIN_PASSWORD is required when AUTH_REQUIRED=true")
+	}
+	if cfg.Auth.Required && cfg.Auth.InternalAPIKey == "" {
+		return Config{}, errors.New("INTERNAL_API_KEY is required when AUTH_REQUIRED=true")
+	}
+	if cfg.Auth.Password != "" && len(cfg.Auth.SessionSecret) < 16 {
+		return Config{}, errors.New("SESSION_SECRET must be at least 16 characters when ADMIN_PASSWORD is set")
 	}
 
 	if !cfg.Tuya.DryRun && (cfg.Tuya.AccessID == "" || cfg.Tuya.SecretKey == "") {
