@@ -62,6 +62,8 @@
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
+   WIF / サービスアカウントの値は Terraform の全体 apply 後にしか存在しない。**全体 apply（§3.5）→ 変数の登録（§3.6）→ 初回 deploy（§3.8）**の順に進める。
+
    **配備用と停止用は別の認証主体**にする。停止（手動 stop/start・夜間）は `STOP_WIF_PROVIDER`（`terraform output stop_workload_identity_provider`）と `STOP_SERVICE_ACCOUNT`（`terraform output stop_service_account_email`、SA `github-stop`）を使い、配備用の `WIF_PROVIDER` / `DEPLOY_SERVICE_ACCOUNT` は使わない。Terraform ではプール自体も分かれている（`github` / `github-stop`）。
 
 ## 3. 初回セットアップ
@@ -142,7 +144,22 @@ terraform plan     # 差分を見る
 terraform apply
 ```
 
-### 3.6 front の URL を CORS に入れる
+### 3.6 GitHub の変数を登録する
+
+全体 apply の後、次の値を取得して GitHub の Actions 変数に登録する（§2 の表）。初回 deploy の前に必ず終える。
+
+```bash
+terraform output artifact_repository
+terraform output workload_identity_provider          # WIF_PROVIDER（配備用）
+terraform output deploy_service_account_email        # DEPLOY_SERVICE_ACCOUNT
+terraform output stop_workload_identity_provider     # STOP_WIF_PROVIDER（停止用）
+terraform output stop_service_account_email          # STOP_SERVICE_ACCOUNT
+terraform output cloud_sql_connection_name
+```
+
+`RUNTIME_SERVICE_ACCOUNT` は実行用 SA のメール（`remo-trace-runtime@...`）を入れる。`CLOUD_SQL_INSTANCE` は接続名ではなくインスタンス名 `remo-trace-db`。
+
+### 3.7 front の URL を CORS に入れる
 
 ```bash
 terraform output front_url
@@ -154,7 +171,7 @@ terraform output front_url
 terraform apply
 ```
 
-### 3.7 初回 deploy
+### 3.8 初回 deploy
 
 GitHub の Actions → **Deploy app** → Run workflow（`environment: production` の承認が必要）。
 
@@ -167,9 +184,22 @@ gcloud run services describe remo-trace-front --region asia-northeast1 \
   --format='value(status.url)'
 ```
 
+非公開（`ALLOW_UNAUTHENTICATED=false`）の Cloud Run は、認証なしの `curl` では 403 になる。呼び出し権限のあるアカウントで、認証付きのプロキシか ID トークンを使う。
+
 ```bash
-curl -fsS "$(gcloud run services describe remo-trace-backend --region asia-northeast1 --format='value(status.url)')/healthz"
-curl -fsS "$(gcloud run services describe remo-trace-front --region asia-northeast1 --format='value(status.url)')/healthz"
+# 認証付きのローカルプロキシ（軍曹の手元で実行）
+gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 18081 &
+gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080 &
+curl -fsS http://127.0.0.1:18081/healthz
+curl -fsS http://127.0.0.1:18080/healthz
+kill %1 %2
+```
+
+または ID トークンを付ける（audience が必要な場合は `gcloud auth print-identity-token --audiences=<URL>`）。
+
+```bash
+TOKEN="$(gcloud auth print-identity-token)"
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "<URL>/healthz"
 ```
 
 画面の確認は、認証が入るまで**一般公開しない**（`ALLOW_UNAUTHENTICATED=false` のまま）。軍曹の手元から IAM で許可したうえで確認する（例: `gcloud run services proxy remo-trace-front --region asia-northeast1`）。公開の手順は #141 / #142 の解決後に確定する。
@@ -177,9 +207,9 @@ curl -fsS "$(gcloud run services describe remo-trace-front --region asia-northea
 ## 4. 日常の deploy
 
 1. GitHub の Actions → **Deploy app** → Run workflow。
-2. `image_tag` は空でよい（このコミットの SHA になる）。過去のイメージへ戻すときは SHA を指定する。
+2. `image_tag` は空でよい（この実行のコミット SHA がタグになる）。タグは「今回ビルドしたイメージの名前」で、過去のイメージを指すものではない（旧版へ戻すのは §7.1 のリビジョン切り替え）。
 3. `production` の承認を押す。
-4. 完了後、Actions の Summary に front / backend の URL が出る。`/healthz` と画面を確認する。
+4. 完了後、Actions の Summary に front / backend の URL が出る。`/healthz` と画面は §3.8 と同じ認証付きの方法（プロキシまたは ID トークン）で確認する。
 
 deploy は次を行う。
 
@@ -226,7 +256,7 @@ Actions → **Stop app** → Run workflow → `action: stop` → `production` �
 
 ## 6. 費用の注意
 
-- **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間停止は DB の時間を半分にする。
+- **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間の自動処理は 23:00 JST の停止だけで、次の起動は手動の start または deploy に依存する。停止時間は運用次第で、「半分になる」とは限らない（朝の自動起動は #144 を参照）。
 - **Cloud Run**: 最小インスタンス 0 なので待機中の課金はない。リクエスト数と実行時間で課金。
 - **パブリック IPv4 は付けない**（待機中の IPv4 課金を避ける）。
 - **Artifact Registry**: 0.5 GiB まで無料。直近 5 世代を保持し、30 日を超えた古い世代は削除する。
@@ -243,7 +273,9 @@ gcloud run services update-traffic remo-trace-front --region asia-northeast1 \
   --to-revisions REVISION_NAME=100
 ```
 
-backend も同様。または **Deploy app** で古い `image_tag` を指定して再配備する。
+backend も同様。
+
+**Deploy app はチェックアウトしたソースから常にビルドするため、古い `image_tag` を指定しても過去のイメージには戻らない**（同じタグ名で新しい内容を push する）。旧版へ戻す場合は、上のリビジョンの traffic 切り替えを使う。
 
 ### 7.2 止める
 
