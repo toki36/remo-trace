@@ -1,14 +1,21 @@
 # GitHub Actions からの鍵なし認証（Workload Identity Federation）。
 # 手動配備（deploy-app.yml）と停止（deploy-stop.yml）で認証主体と権限を分ける。
 # 鍵ファイルは作らない。
-resource "google_iam_workload_identity_pool" "github" {
+# 配備と停止でプール自体を分ける（同じプールだと principalSet が同じになり、
+# 停止用 SA を配備 workflow から impersonate できてしまう）。
+resource "google_iam_workload_identity_pool" "deploy" {
   workload_identity_pool_id = var.workload_identity_pool_id
-  display_name              = "GitHub Actions"
+  display_name              = "GitHub Actions (deploy)"
+}
+
+resource "google_iam_workload_identity_pool" "stop" {
+  workload_identity_pool_id = var.stop_workload_identity_pool_id
+  display_name              = "GitHub Actions (stop)"
 }
 
 # 手動配備用。deploy-app.yml の workflow だけがトークンを交換できる。
 resource "google_iam_workload_identity_pool_provider" "deploy" {
-  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.deploy.workload_identity_pool_id
   workload_identity_pool_provider_id = var.workload_identity_provider_id
   display_name                       = "GitHub OIDC (deploy)"
   attribute_mapping = {
@@ -24,7 +31,7 @@ resource "google_iam_workload_identity_pool_provider" "deploy" {
 
 # 夜間・手動停止用。deploy-stop.yml の workflow だけがトークンを交換できる。
 resource "google_iam_workload_identity_pool_provider" "stop" {
-  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.stop.workload_identity_pool_id
   workload_identity_pool_provider_id = var.stop_workload_identity_provider_id
   display_name                       = "GitHub OIDC (stop)"
   attribute_mapping = {
@@ -66,13 +73,13 @@ resource "google_service_account" "stopper" {
 resource "google_service_account_iam_member" "deployer_wif" {
   service_account_id = google_service_account.deployer.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.deploy.name}/attribute.repository/${var.github_repository}"
 }
 
 resource "google_service_account_iam_member" "stopper_wif" {
   service_account_id = google_service_account.stopper.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.stop.name}/attribute.repository/${var.github_repository}"
 }
 
 # deploy workflow に必要な権限だけ。Cloud Run の配備とイメージ push。

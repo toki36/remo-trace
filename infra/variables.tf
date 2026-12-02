@@ -159,6 +159,12 @@ variable "stop_service_account_id" {
   description = "夜間・手動停止用サービスアカウントの ID。"
 }
 
+variable "stop_workload_identity_pool_id" {
+  type        = string
+  default     = "github-stop"
+  description = "停止 workflow 用 Workload Identity Pool の ID（配備用とは別プール）。"
+}
+
 variable "stop_workload_identity_provider_id" {
   type        = string
   default     = "github-oidc-stop"
