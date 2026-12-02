@@ -22,6 +22,12 @@
 // 80 is convenient for the Python worker: http://<camera-ip>/stream
 #define CAMERA_HTTP_PORT 80
 
+// Optional: protect /stream, /snapshot and /health with an X-API-Key header.
+// Leave this empty to keep the camera open on the LAN, which is the default
+// for the demo. When set, recognition/CAMERA_API_KEY must use the same value.
+// Keep it short (under 128 characters).
+#define CAMERA_API_KEY ""
+
 // SVGA gives Pose + Hands more pixels to work with. If the actual LAN or
 // recognition worker cannot sustain the target rate, switch to VGA or QVGA.
 #define CAMERA_FRAME_SIZE FRAMESIZE_SVGA

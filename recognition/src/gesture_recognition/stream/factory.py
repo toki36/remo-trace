@@ -11,6 +11,7 @@ from .webcam import OpenCvFrameSource
 def create_frame_source(
     *,
     camera_source: str | None,
+    camera_api_key: str = "",
     webcam_index: int | None = None,
     webcam_profile: str = "micon",
     webcam_fps: float | None = None,
@@ -46,4 +47,5 @@ def create_frame_source(
         reconnect_max_seconds=reconnect_max_seconds,
         request_timeout_seconds=request_timeout_seconds,
         stale_after_seconds=stale_after_seconds,
+        api_key=camera_api_key,
     )

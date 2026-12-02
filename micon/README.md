@@ -13,6 +13,21 @@
 
 カメラはバックグラウンドで最新JPEGを1本だけ取得し、80番ポートの専用HTTP/TCPサーバーがクライアントごとのタスクへコピーして配信します。そのため、`CAMERA_MAX_HTTP_CLIENTS` の範囲で複数の `/stream`、`/snapshot`、`/health` を同時利用できます。最後に取得したフレームが `CAMERA_FRAME_STALE_TIMEOUT_MS` を超えて古くなった場合は正常扱いせず、フレーム取得が `CAMERA_CAPTURE_WATCHDOG_TIMEOUT_MS` 継続して停止した場合は端末を自動再起動します。フレームを取得できないリクエストには一定時間後に `503 Service Unavailable` を返します。
 
+## API キー（任意）
+
+`config.h` の `CAMERA_API_KEY` を設定すると、`/stream`・`/snapshot`・`/health` に
+`X-API-Key` ヘッダーが必須になります。値が一致しない・ヘッダーが無い場合は
+`401 Unauthorized` を返し、映像は返しません。`CAMERA_API_KEY` が空（既定）の
+ときは従来どおり認証なしで動作するため、既存のデモや `docker compose` は
+そのまま使えます。
+
+```c
+#define CAMERA_API_KEY "change-me"
+```
+
+認識ワーカー側は `recognition/.env` の `CAMERA_API_KEY` に同じ値を設定します。
+両方に設定した場合だけ認証が有効になります（片方だけ空にすると接続できません）。
+
 ## 開発環境
 
 - PlatformIO
