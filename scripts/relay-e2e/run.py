@@ -26,9 +26,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = os.environ.get("RELAY_TEST_PROJECT") or (
-    f"remo-trace-relaytest-{os.getpid()}-{secrets.token_hex(3)}"
-)
+# 同じ名前の同時実行で先発の資源を消さないよう、実行ごとに必ず一意な名前にする。
+# 固定名は受け付けない（RELAY_TEST_PROJECT は使わない）。
+PROJECT = f"remo-trace-relaytest-{os.getpid()}-{secrets.token_hex(3)}"
 BACKEND_PORT = os.environ.get("BACKEND_PORT", "28080")
 MOCK_IR_PORT = os.environ.get("MOCK_IR_PORT", "28081")
 PROXY_PORT = os.environ.get("PROXY_PORT", "28990")
@@ -195,7 +195,7 @@ def main() -> None:
     ensure_project_empty()
     failed: BaseException | None = None
     try:
-        print("[1/6] compose を起動")
+        print(f"[1/6] compose を起動 (project={PROJECT})")
         compose(
             "up",
             "-d",
