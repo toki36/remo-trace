@@ -189,11 +189,27 @@ gcloud run services describe remo-trace-front --region asia-northeast1 \
 ```bash
 # 認証付きのローカルプロキシ（軍曹の手元で実行）
 gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 18081 &
+BACKEND_PROXY_PID=$!
 gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080 &
+FRONT_PROXY_PID=$!
+
+# プロキシの待ち受け開始を最大30秒待つ（起動直後の curl は接続失敗する）
+for port in 18081 18080; do
+  for attempt in $(seq 1 30); do
+    if curl -s -o /dev/null --connect-timeout 1 "http://127.0.0.1:${port}/"; then
+      break
+    fi
+    sleep 1
+  done
+done
+
 curl -fsS http://127.0.0.1:18081/healthz
 curl -fsS http://127.0.0.1:18080/healthz
-kill %1 %2
+
+kill "${BACKEND_PROXY_PID}" "${FRONT_PROXY_PID}"
 ```
+
+別の端末で実行する場合は、プロキシが待ち受けを始めたことを確認してから `curl` する。
 
 または ID トークンを付ける（audience が必要な場合は `gcloud auth print-identity-token --audiences=<URL>`）。
 
