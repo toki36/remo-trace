@@ -193,23 +193,31 @@ BACKEND_PROXY_PID=$!
 gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080 &
 FRONT_PROXY_PID=$!
 
-# プロキシの待ち受け開始を最大30秒待つ（起動直後の curl は接続失敗する）
+# 各プロキシの待ち受け開始を最大30秒待つ。応答が止まる場合に備えて
+# --max-time を付け、待ち切れなければエラーで終了する。
 for port in 18081 18080; do
+  ready=0
   for attempt in $(seq 1 30); do
-    if curl -s -o /dev/null --connect-timeout 1 "http://127.0.0.1:${port}/"; then
+    if curl -s -o /dev/null --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/"; then
+      ready=1
       break
     fi
     sleep 1
   done
+  if [ "${ready}" -ne 1 ]; then
+    echo "::error::proxy for port ${port} did not answer within 30 seconds"
+    kill "${BACKEND_PROXY_PID}" "${FRONT_PROXY_PID}"
+    exit 1
+  fi
 done
 
-curl -fsS http://127.0.0.1:18081/healthz
-curl -fsS http://127.0.0.1:18080/healthz
+curl -fsS --max-time 10 http://127.0.0.1:18081/healthz
+curl -fsS --max-time 10 http://127.0.0.1:18080/healthz
 
 kill "${BACKEND_PROXY_PID}" "${FRONT_PROXY_PID}"
 ```
 
-別の端末で実行する場合は、プロキシが待ち受けを始めたことを確認してから `curl` する。
+別の端末で実行する場合は、プロキシが待ち受けを始めたことを確認してから `curl --max-time 10` で確認する。
 
 または ID トークンを付ける（audience が必要な場合は `gcloud auth print-identity-token --audiences=<URL>`）。
 
