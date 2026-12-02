@@ -9,7 +9,7 @@
 #   夜間は承認を待つと自動停止にならないため、承認なしの環境を分ける。
 # - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, CLOUD_SQL_INSTANCE,
 #   BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME,
-#   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT
+#   STOP_WIF_PROVIDER, STOP_SERVICE_ACCOUNT（停止用の認証主体。配備権限は持たない）
 # - deploy 用サービスアカウントに roles/cloudsql.admin が必要（infra 側で付与）。
 name: Stop app
 
@@ -42,6 +42,9 @@ env:
   BACKEND_SERVICE: ${{ vars.BACKEND_SERVICE_NAME || 'remo-trace-backend' }}
   FRONT_SERVICE: ${{ vars.FRONT_SERVICE_NAME || 'remo-trace-front' }}
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
+  # 停止用の認証主体（配備権限を持たない）。deploy-app とは別の provider/SA を使う。
+  STOP_WIF_PROVIDER: ${{ vars.STOP_WIF_PROVIDER }}
+  STOP_SERVICE_ACCOUNT: ${{ vars.STOP_SERVICE_ACCOUNT }}
 
 jobs:
   stop-nightly:
@@ -55,8 +58,8 @@ jobs:
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.STOP_WIF_PROVIDER }}
+          service_account: ${{ vars.STOP_SERVICE_ACCOUNT }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
@@ -69,14 +72,18 @@ jobs:
             --activation-policy=NEVER \
             --quiet
           for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
-            if gcloud run services describe "${service}" --region "${REGION}" >/dev/null 2>&1; then
+            if output="$(gcloud run services describe "${service}" \
+              --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
               gcloud run services update "${service}" \
                 --region "${REGION}" \
                 --min-instances=0 \
                 --quiet
-            else
+            elif echo "${output}" | grep -qE "Cannot find service|NOT_FOUND|not found|404"; then
               echo "skip (not found): ${service}"
+            else
+              echo "::error::failed to describe ${service}: ${output}"
+              exit 1
             fi
           done
 
@@ -91,8 +98,8 @@ jobs:
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.STOP_WIF_PROVIDER }}
+          service_account: ${{ vars.STOP_SERVICE_ACCOUNT }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
@@ -105,14 +112,18 @@ jobs:
             --activation-policy=NEVER \
             --quiet
           for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
-            if gcloud run services describe "${service}" --region "${REGION}" >/dev/null 2>&1; then
+            if output="$(gcloud run services describe "${service}" \
+              --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
               gcloud run services update "${service}" \
                 --region "${REGION}" \
                 --min-instances=0 \
                 --quiet
-            else
+            elif echo "${output}" | grep -qE "Cannot find service|NOT_FOUND|not found|404"; then
               echo "skip (not found): ${service}"
+            else
+              echo "::error::failed to describe ${service}: ${output}"
+              exit 1
             fi
           done
 
@@ -127,8 +138,8 @@ jobs:
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.STOP_WIF_PROVIDER }}
+          service_account: ${{ vars.STOP_SERVICE_ACCOUNT }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
