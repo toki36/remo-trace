@@ -71,7 +71,7 @@ sound events, or use audio to confirm motions.
 
 The runtime uses the fixed set of 11 motion codes below. It does not accept
 user-defined motions or add new motion codes at runtime. The reference asset
-`models/motion_samples.json` contains five normalized landmark time series per
+`models/motion_samples.json` contains ten normalized landmark time series per
 motion; it contains no camera frames.
 
 The default temporal-recognition settings are:
@@ -95,10 +95,13 @@ whose nearest selected-motion distance exceeds that threshold is treated as
 environment; changing them does not change the `/internal/detections` API.
 
 The delivery guard uses `DETECTION_MIN_CONFIDENCE=0.5` by default. This value
-was calibrated with 20 samples for each of the six currently used motions
-(120 segmented samples total): every positive sample remained detectable and
-the replay produced no off-diagonal detections. The worker applies this guard
-before sending a detection event to the Go API.
+was calibrated when six motions were in use (20 samples for each, 120 segmented
+samples total): every positive sample remained detectable and the replay
+produced no off-diagonal detections. Which six motions were used for that
+calibration is not recorded in this repository. The current runtime has a
+catalogue of 11 motion codes and normal startup enables seven of them (listed
+below); the same guard applies to every detection. The worker applies this
+guard before sending a detection event to the Go API.
 
 The legacy fixed-rule implementation remains available as a compatibility
 fallback and for the recording evaluator. Its motion-code catalogue is:
@@ -170,8 +173,9 @@ PYTHONPATH=src python scripts/build_motion_templates.py \
 ```
 
 The input files are expected to be JSONL landmark recordings with optional
-`segment_id` values. The builder deterministically selects five segments per
-motion and writes only the shoulder-normalized feature sequences. Use
+`segment_id` values. The builder deterministically selects up to
+`--samples-per-motion` segments per motion (10 in the example above) and writes
+only the shoulder-normalized feature sequences. Use
 `--threshold MOTION_CODE=VALUE` to tune an individual UNKNOWN threshold from
 real-device replay results.
 
