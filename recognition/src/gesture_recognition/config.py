@@ -22,6 +22,7 @@ class Settings:
     camera_source: str | None
     go_api_url: str
     camera_api_key: str = ""
+    go_api_key: str = ""
     webcam_index: int | None = None
     webcam_profile: str = "micon"
     webcam_fps: float = 15.0
@@ -62,6 +63,7 @@ class Settings:
         go_api_url = values.get(
             "GO_API_URL", "http://127.0.0.1:8080/internal/detections"
         )
+        go_api_key = values.get("GO_API_KEY", "").strip()
         webcam_profile = values.get("CAMERA_WEBCAM_PROFILE", "micon").strip().lower()
         webcam_fps = _positive_float(values, "CAMERA_WEBCAM_FPS", 15.0)
         webcam_jpeg_quality = _bounded_int(
@@ -135,6 +137,7 @@ class Settings:
             camera_source=camera_source,
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
+            go_api_key=go_api_key,
             webcam_index=webcam_index,
             webcam_profile=webcam_profile,
             webcam_fps=webcam_fps,
