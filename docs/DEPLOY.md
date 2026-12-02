@@ -104,7 +104,7 @@ DB ユーザーを作る（パスワードはチャット・リポジトリに�
 gcloud sql users create remo_trace --instance=remo-trace-db --password='...'
 ```
 
-Secret Manager に値を入れる。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
+Secret Manager に値を入れる前に、#149（issue-141）の変更と「1. 先行する資源だけを作る」の `-target` apply で秘密の「器」（`admin-password` を含む）が作成済みであること。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
 
 ```text
 postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require

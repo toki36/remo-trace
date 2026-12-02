@@ -6,16 +6,12 @@
 # - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, ARTIFACT_REPOSITORY,
 #   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
 #   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
-#   ALLOW_UNAUTHENTICATED（既定 false。認証入りイメージと秘密が揃うまでは false のまま。
-#     公開を有効にするときは、認証（#134）・秘密の設定を確認してから true にする）
+#   ALLOW_UNAUTHENTICATED（既定 false。認証 #123 前のデモ公開時だけ true）
 #   ARTIFACT_REPOSITORY は terraform output artifact_repository の値。
 # - 秘密（secrets）は使わない（WIF と Cloud Run の Secret Manager 参照）。
 # - PORT は Cloud Run が注入するため設定しない。VPC（Direct VPC egress）と
 #   起動プローブは Terraform の既存設定を維持し、この workflow は指定した値だけ更新する。
 # - 停止中の DB は配備前に起動して RUNNABLE を待つ。
-# - この workflow は実行時のチェックアウトからイメージを作る。認証（#134）を含む
-#   コミット（main）で実行すること。初回構築も同じで、認証前の古いイメージを使い回さない。
-#   認証と秘密が入るまで ALLOW_UNAUTHENTICATED は true にしない。
 name: Deploy app
 
 on:
@@ -125,15 +121,7 @@ jobs:
           # 既存の front URL があれば CORS の許可に使う（初回は空でよい）。
           front_url="$(gcloud run services describe "${FRONT_SERVICE}" \
             --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
-          # 認証用の env と秘密（#141）。秘密名は infra/variables.tf の secret_names と同じ。
-          # 値は Secret Manager から渡す（--update-secrets）。AUTH_REQUIRED=true で
-          # 秘密が欠けていれば backend は起動しない（安全側）。
-          env_vars="TUYA_DRY_RUN=${TUYA_DRY_RUN},AUTH_REQUIRED=true"
-          secret_vars="DATABASE_URL=database-url:latest"
-          secret_vars="${secret_vars},ADMIN_PASSWORD=admin-password:latest"
-          secret_vars="${secret_vars},SESSION_SECRET=admin-session-secret:latest"
-          secret_vars="${secret_vars},INTERNAL_API_KEY=internal-api-key:latest"
-          secret_vars="${secret_vars},RELAY_TOKEN=relay-token:latest"
+          env_vars="TUYA_DRY_RUN=${TUYA_DRY_RUN}"
           if [ -n "${front_url}" ]; then
             env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
           fi
@@ -148,7 +136,7 @@ jobs:
             --platform managed \
             --port 8080 \
             --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
-            --update-secrets "${secret_vars}" \
+            --update-secrets "DATABASE_URL=database-url:latest" \
             --update-env-vars "${env_vars}" \
             "${auth_flag}" \
             --quiet
@@ -202,5 +190,4 @@ jobs:
             echo "- front: ${front_url}"
             echo "- backend: ${BACKEND_URL}"
             echo "- image tag: ${IMAGE_TAG}"
-            echo "- backend auth: AUTH_REQUIRED=true（秘密は Secret Manager）"
           } >> "${GITHUB_STEP_SUMMARY}"
