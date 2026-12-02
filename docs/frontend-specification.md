@@ -131,8 +131,10 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 |---|---|
 | サマリーカード ×4 | Motions / Devices / Bindings / Recent Logs の件数（`Statistic`） |
 | カードクリック | それぞれ `/motions`, `/devices`, `/bindings`, `/logs` へ遷移 |
+| カードのキーボード操作 | Tab でフォーカスし、Enter / Space でも遷移（`SummaryCard` が `role="button"` / `tabIndex=0`） |
 | Recent Logs | `LogsTable`。`useLogs(100)` |
 | 件数算出 | 各一覧 API の配列長（集計専用 API なし） |
+| 取得エラー | 失敗した項目名（モーション・家電・紐付け・操作ログ）を `ApiErrorAlert` に表示し、再試行で失敗分を再取得 |
 
 レスポンシブ: サマリーは `Row` + `Col`（`xs=24 sm=12 md=6` 相当）。
 
@@ -140,12 +142,13 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 
 - `GET /api/motions` の一覧テーブル
 - 列の目安: 名称、コード、説明 等
+- 取得エラー時は `ApiErrorAlert`（再試行付き）を表示し、空の表にしない
 - `BackToDashboard`
 
 ### 6.3 Devices（`/devices`）
 
-- `GET /api/appliances` 一覧
-- 行クリックまたはリンクで `/devices/:id`
+- `GET /api/appliances` 一覧（取得エラー時は `ApiErrorAlert` と再試行）
+- 家電名は React Router の `Link` で `/devices/:id` へ遷移
 - 簡易登録フォーム（名称・カテゴリ・操作方式）→ `POST /api/appliances`（実装に準拠）
 - `BackToDashboard`
 
@@ -175,6 +178,7 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 - `controlProvider === "ESP32_IR"` の場合だけ表示
 - 登録済みActionをボタングリッドで表示し、既存execute APIで送信
 - `＋ ボタンを登録` からone-shot学習Modalを開く
+- 登録済みボタンの削除は `Popconfirm`。そのボタンを使っている紐付けがあれば、件数とモーション名を示して「紐付けも削除される」旨を警告する（`IRActionButtonGrid`）
 - 学習中は当該コントローラーの送信ボタンをdisabledにする
 - 詳細なAPI、型、状態遷移は `docs/frontend-ir-api-specification.md` を正とする
 
@@ -182,28 +186,40 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 
 | 機能 | 仕様 |
 |---|---|
-| 一覧 | Device 名 / Motion / Action / Enabled 等（関連マスタを join 表示） |
+| 一覧 | Device 名 / Motion / Action / Status 等（関連マスタを join 表示） |
 | New Motion（バインディング作成） | `Modal` + Form。Motion 選択、Action 選択（appliance グループ可）→ `POST /api/bindings` |
-| 削除（Del） | UI は表示。押下時は **警告のみ**（BE に DELETE 未実装）。文言例: 「バインディング削除はバックエンド未対応です」 |
+| 有効・無効（Status） | `Switch` と `Popconfirm`。`PATCH /api/bindings/:id` で切り替え、成功後に一覧を再取得。成功/失敗は `message` で表示 |
+| 削除（Del） | `Popconfirm` → `DELETE /api/bindings/:id` → 成功後に一覧を再取得。成功/失敗は `message` で表示 |
 
 `DeviceBindingPanel` / `NewMotionModal` をダッシュボード由来コンポーネントとして再利用可能。
 
 ### 6.6 Logs（`/logs`）
 
-- `LogsTable` + `useLogs`
+- `useLogs(200)` で最新 200 件を取得し、表（ページサイズ 50、クライアント側のページ送り）で表示する
 - 列: Status / Motion / Action / Camera / Date 等
-- Status 表示:
-  - `SUCCESS` → Tag success
-  - `FAILED` → Tag error
-  - `COOLING_DOWN` → Tag warning
-- 日時: dayjs 等で人間可読フォーマット（実装依存）
-- サーバ側高度フィルタ・ページネーションは限定的（`limit` クエリ中心）
+- Status 表示（日本語ラベル）:
+  - `SUCCESS` → 「成功」
+  - `FAILED` → 「失敗」
+  - `COOLING_DOWN` → 「クールダウン」
+  - それ以外 → 値そのまま
+- 日時: `YYYY/MM/DD HH:mm:ss`
+- 行の操作: Tab でフォーカスし、Enter / Space で詳細 Drawer（Log Detail）を開く。行は `tabIndex=0` と `aria-label` を持つ
+- 追加読み込み: 表示中の末尾 id を `before` にして `GET /api/logs?limit=200&before=<id>` を呼び、古いログを末尾へ追加する。フッターの「さらに読み込む」で実行し、これ以上なければ「これより古い操作ログはありません」を表示する
+- 追加読み込みの失敗は `message.error` で表示する
 
 ### 6.7 共通: API ステータス
 
 - コンポーネント: `ApiStatusBadge`
 - `GET /healthz` を約 10 秒間隔でポーリング（`useApiHealth`）
-- 表示: online/offline 相当の Badge + API ベース URL
+- 表示: 「オンライン」/「オフライン」の Badge と API ベース URL
+
+### 6.8 共通: キーボード操作とエラー表示
+
+- クリックで遷移する要素は、キーボードでも同じ操作ができる。
+  - サマリーカード（`SummaryCard`）: `role="button"`、Tab でフォーカス、Enter / Space で遷移。フォーカス時は outline を表示する。読み込み中も `aria-label="<タイトル> を開く"` を付ける。
+  - 操作ログの行: `tabIndex=0`、Enter / Space で詳細 Drawer。`aria-label` にモーション名を含める。
+- 一覧の取得エラーは空表示にせず、`ApiErrorAlert`（`Alert` + 「再試行」）で示す。対象は Dashboard（失敗した項目名を表示）、Motions、Devices。再試行は失敗したクエリを `refetch` する。
+- 更新・削除など操作の失敗は `message.error` で表示する。
 
 ---
 
@@ -220,6 +236,7 @@ front/app/
 │   │   ├── Sidebar.tsx
 │   │   └── Header.tsx
 │   ├── common/
+│   │   ├── ApiErrorAlert.tsx
 │   │   ├── QueryProvider.tsx
 │   │   └── BackToDashboard.tsx
 │   └── dashboard/
@@ -245,6 +262,9 @@ front/app/
 │   ├── useBindings.ts
 │   ├── useLogs.ts
 │   └── useExecuteAction.ts
+├── lib/
+│   ├── apiError.ts          # API エラーの文言整形
+│   └── logs.ts              # ログのマージ・追加読み込み判定
 ├── services/
 │   └── backendApiClient.ts
 └── types/
@@ -272,7 +292,7 @@ front/app/
 | `["appliances"]` | 家電 |
 | `["actions", applianceId \| "*"]` | アクション |
 | `["bindings"]` | バインディング |
-| `["logs", limit]` | ログ |
+| `["logs", limit]` | ログ（最新 `limit` 件） |
 
 ### 8.3 ミューテーション後の invalidate
 
@@ -281,6 +301,8 @@ front/app/
 | バインディング作成 | `bindings`（必要なら関連一覧） |
 | アクション手動実行 | `logs` |
 | 家電作成 | `appliances` |
+| バインディングの有効・無効 | `bindings` |
+| バインディング削除 | `bindings` |
 
 ### 8.4 API クライアント（`backendApiClient.ts`）
 
@@ -290,6 +312,9 @@ front/app/
 | `getApiBaseUrl()` | 表示・デバッグ用 |
 | `getSnapshot()` | cameras/motions/appliances/actions/bindings/logs を並列取得 |
 | `saveBinding(input)` | `POST /api/bindings` |
+| `updateBinding(bindingId, isEnabled)` | `PATCH /api/bindings/:id`（有効・無効） |
+| `deleteBinding(bindingId)` | `DELETE /api/bindings/:id` |
+| `getLogs({ limit, before })` | `GET /api/logs`（`before` で古いログを追加取得） |
 | `executeAction(actionId)` | `POST /api/actions/:id/execute` |
 
 各フックは `request` または上記関数を `queryFn` / `mutationFn` から呼ぶ。
@@ -339,8 +364,9 @@ front/app/
 | POST | `/api/appliances/:id/ir/test` | 赤外線LEDテスト |
 | GET | `/api/bindings` | Bindings, Detail |
 | POST | `/api/bindings` | New Motion / バインディング作成 |
+| PATCH | `/api/bindings/:id` | Bindings / Detail の有効・無効切り替え |
 | DELETE | `/api/bindings/:id` | Bindings / バインディング削除 |
-| GET | `/api/logs?limit=` | Dashboard, Logs |
+| GET | `/api/logs?limit=&before=` | Dashboard, Logs（`before` で追加読み込み） |
 
 認証: 現行フロントは API キー/トークンを付与しない（バックエンドがローカル前提の場合に合わせる）。
 

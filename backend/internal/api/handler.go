@@ -150,6 +150,13 @@ func (h *Handler) createAppliance(c echo.Context) error {
 	if input.Name == "" || input.Category == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "name and category are required")
 	}
+	// アクション名と同じ上限。日本語を1文字として数える。
+	if len([]rune(input.Name)) > 100 {
+		return echo.NewHTTPError(http.StatusBadRequest, "name must be at most 100 characters")
+	}
+	if len([]rune(input.Category)) > 100 {
+		return echo.NewHTTPError(http.StatusBadRequest, "category must be at most 100 characters")
+	}
 	if input.ControlProvider == "" {
 		input.ControlProvider = domain.ProviderTuya
 	}

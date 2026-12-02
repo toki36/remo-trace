@@ -60,7 +60,7 @@ services:
     environment:
       PORT: "8080"
       DATABASE_URL: postgres://remo_trace:remo_trace_dev@db:5432/remo_trace?sslmode=disable
-      ALLOWED_ORIGINS: http://localhost:${FRONT_PORT:-5173}
+      ALLOWED_ORIGINS: http://localhost:${FRONT_PORT:-5173},http://127.0.0.1:${FRONT_PORT:-5173}
       TUYA_DRY_RUN: "true"
       IR_CONTROLLER_ID: main-ir
       IR_CONTROLLER_URL: http://mock-ir:8080

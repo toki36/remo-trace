@@ -35,6 +35,14 @@ func NewPostgres(ctx context.Context, databaseURL string) (*Postgres, error) {
 		pool.Close()
 		return nil, err
 	}
+	// 起動時にも古い重複判定の記録を片付ける。
+	if _, err := p.pool.Exec(ctx,
+		`DELETE FROM processed_events WHERE received_at < $1`,
+		time.Now().Add(-processedEventRetention),
+	); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("prune processed events: %w", err)
+	}
 	return p, nil
 }
 
@@ -347,6 +355,10 @@ func (p *Postgres) ClaimDetection(ctx context.Context, event domain.DetectionEve
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// 24時間より古い記録は再送の判定に不要なので、claim のたびに削除する。
+	if _, err := tx.Exec(ctx, `DELETE FROM processed_events WHERE received_at < $1`, now.Add(-processedEventRetention)); err != nil {
+		return domain.DetectionClaim{}, err
+	}
 	tag, err := tx.Exec(ctx, `INSERT INTO processed_events (event_id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`, event.EventID, now)
 	if err != nil {
 		return domain.DetectionClaim{}, err

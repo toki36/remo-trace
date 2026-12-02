@@ -44,6 +44,22 @@ export function DashboardPage() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
+      {/* ページの主見出し。見た目を変えずに h1 を用意する。 */}
+      <h1
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          padding: 0,
+          margin: -1,
+          overflow: "hidden",
+          clip: "rect(0 0 0 0)",
+          whiteSpace: "nowrap",
+          border: 0,
+        }}
+      >
+        Dashboard
+      </h1>
       {failures.length > 0 && (
         <ApiErrorAlert
           title={
@@ -92,7 +108,9 @@ export function DashboardPage() {
 
       {/* Recent Logs */}
       <div>
-        <Title level={4}>Recent Logs</Title>
+        <Title level={2} style={{ fontSize: 20 }}>
+          Recent Logs
+        </Title>
         <LogsTable logs={logs} loading={logsLoading} />
       </div>
     </Space>
