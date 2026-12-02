@@ -64,3 +64,35 @@ def test_client_retries_transport_failure() -> None:
     else:
         raise AssertionError("delivery should fail")
     assert attempts == 3
+
+
+def test_client_sends_api_key_when_configured() -> None:
+    requests = []
+
+    def opener(request, timeout):
+        requests.append(request)
+        return FakeResponse()
+
+    event = DetectionEvent.create(
+        camera_id="camera-1", motion_code="MOTION_A", confidence=0.9
+    )
+    GoApiClient(
+        "http://go/internal/detections", api_key="shared-key", opener=opener
+    ).send(event)
+
+    assert requests[0].get_header("X-api-key") == "shared-key"
+
+
+def test_client_omits_api_key_when_empty() -> None:
+    requests = []
+
+    def opener(request, timeout):
+        requests.append(request)
+        return FakeResponse()
+
+    event = DetectionEvent.create(
+        camera_id="camera-1", motion_code="MOTION_A", confidence=0.9
+    )
+    GoApiClient("http://go/internal/detections", opener=opener).send(event)
+
+    assert requests[0].get_header("X-api-key") is None

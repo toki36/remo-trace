@@ -75,6 +75,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 settings.go_api_url,
                 retries=settings.detection_send_retries,
                 timeout_seconds=settings.detection_send_timeout_seconds,
+                api_key=settings.go_api_key,
             )
         ),
         frame_poll_interval_seconds=settings.frame_poll_interval_seconds,

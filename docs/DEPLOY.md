@@ -104,7 +104,7 @@ DB ユーザーを作る（パスワードはチャット・リポジトリに�
 gcloud sql users create remo_trace --instance=remo-trace-db --password='...'
 ```
 
-Secret Manager に値を入れる。**先に §3.2 の `-target` apply を実行し、秘密の「器」が作成済みであること**（#149 で `admin-password` も `secret_names` に含まれる）。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
+Secret Manager に値を入れる。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
 
 ```text
 postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require
@@ -130,6 +130,7 @@ gcloud secrets versions add tuya-secret-key --data-file=-
 - 現在 Cloud Run / deploy が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件（#141/#149）。
 - `tuya-access-id`・`tuya-secret-key` は秘密の「器」だけが作られ、現状の Terraform / deploy では backend に渡らない。実機の Tuya を使う場合は `cloud_run.tf` と `deploy-app.yml` に secret 参照を追加する。
 - recognition は家側で `GO_API_KEY`、home-relay は `RELAY_TOKEN` に同じ値を設定する（Secret Manager を直接は読まない）。
+
 
 ### 3.4 初回イメージの push
 

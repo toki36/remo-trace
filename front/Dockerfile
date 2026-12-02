@@ -12,8 +12,7 @@ FROM node:24-alpine AS build-env
 COPY . /app/
 COPY --from=development-dependencies-env /app/node_modules /app/node_modules
 WORKDIR /app
-# API の接続先。ビルド時に埋め込むので、compose などから --build-arg で差し替えられる。
-ARG VITE_API_BASE_URL=http://localhost:8080
+# API の接続先は実行時の環境変数 BACKEND_PUBLIC_URL で渡す（ビルド時に固定しない）。
 RUN npm run build
 
 FROM node:24-alpine
@@ -21,5 +20,8 @@ COPY --chown=node:node ./package.json package-lock.json /app/
 COPY --from=production-dependencies-env --chown=node:node /app/node_modules /app/node_modules
 COPY --from=build-env --chown=node:node /app/build /app/build
 WORKDIR /app
+# Cloud Run は $PORT を渡してくる。ローカルでは compose が上書きする。
+ENV HOST=0.0.0.0 \
+    PORT=8080
 USER node
 CMD ["npm", "run", "start"]
