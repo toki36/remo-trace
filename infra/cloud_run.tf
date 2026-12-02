@@ -1,6 +1,14 @@
 locals {
   front_image   = var.front_image != "" ? var.front_image : "${google_artifact_registry_repository.images.registry_uri}/front:${var.image_tag}"
   backend_image = var.backend_image != "" ? var.backend_image : "${google_artifact_registry_repository.images.registry_uri}/backend:${var.image_tag}"
+
+  # 環境変数名 -> Secret Manager の名前（#141・#146）。deploy workflow と同じ対応。
+  backend_secret_env = {
+    ADMIN_PASSWORD   = "admin-password"
+    SESSION_SECRET   = "admin-session-secret"
+    INTERNAL_API_KEY = "internal-api-key"
+    RELAY_TOKEN      = "relay-token"
+  }
 }
 
 # Cloud Run の実行用サービスアカウント。DB と Secret Manager への読み取りだけを持つ。
@@ -85,6 +93,25 @@ resource "google_cloud_run_v2_service" "backend" {
       env {
         name  = "TUYA_DRY_RUN"
         value = var.tuya_dry_run ? "true" : "false"
+      }
+
+      env {
+        name  = "AUTH_REQUIRED"
+        value = var.auth_required ? "true" : "false"
+      }
+
+      # 認証用の秘密（#141）。対応は local.backend_secret_env と infra/README.md。
+      dynamic "env" {
+        for_each = local.backend_secret_env
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.this[env.value].secret_id
+              version = "latest"
+            }
+          }
+        }
       }
 
       startup_probe {
