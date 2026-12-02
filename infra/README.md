@@ -137,7 +137,7 @@ terraform apply
 
 - deploy 用 SA（`github-deploy`）: `run.admin`、`artifactregistry.writer`、実行用 SA に限定した `iam.serviceAccountUser`、Cloud SQL の起動確認用の最小権限（custom role）。
 - 夜間・手動停止用 SA（`github-stop`）: Cloud SQL の get/update と Cloud Run の get/update だけの custom role。配備権限は持たない。
-- WIF は deploy 用と stop 用で**プールごと分け**、provider の信頼条件も `workflow_ref`（deploy-app.yml / deploy-stop.yml）で分ける。同じプールだと principalSet が同じになり、停止用 SA を配備から impersonate できてしまうため。
+- WIF は deploy 用と stop 用で**プールごと分け**、provider の信頼条件は `workflow_ref`（main の deploy-app.yml / deploy-stop.yml）と ref・environment（deploy は production、stop は production または production-nightly）まで限定する。同じプールだと principalSet が同じになり、停止用 SA を配備から impersonate できてしまうため。
 - 実行用 SA: `cloudsql.client`、`secretmanager.secretAccessor`、`logging.logWriter`。
 - 認証（#123）で backend を非公開にする場合、`cloud_run_allow_unauthenticated = false` のまま呼び出し元の権限を設定する。
 
