@@ -52,3 +52,16 @@ pytest
 
 - `docker-compose.yml` には含めていません。backend と `dev/mock-ir` を別途起動して単体で試験します。
 - `RELAY_TOKEN` などの秘密はコミットしないでください。
+
+## 通し試験（backend + mock-ir + 中継役）
+
+compose で backend・模擬赤外線端末・中継役を起動し、命令キュー → 取得 → 送信 → 結果返却までを1コマンドで確認する。
+
+```bash
+python3 scripts/relay-e2e/run.py
+```
+
+- 成功経路、同じコマンドを再度流したときに二重送信しないこと、IR が 5xx のときの failed、結果返却が 500 のときの再試行を確認する。
+- 終了コードで合否を返し、最後に自分の compose（`remo-trace-relaytest`）を `down -v` する。
+- ポートは coder2 の帯（backend 28080 / mock-ir 28081 / proxy 28990）。`BACKEND_PORT` などで変更できる。
+- 実クラウド・実機は使わない。
