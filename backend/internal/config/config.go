@@ -30,7 +30,9 @@ type AuthConfig struct {
 	SessionSecret  string
 	SessionTTL     time.Duration
 	InternalAPIKey string
-	Required       bool
+	// RelayToken が空なら中継役向け API は無効。
+	RelayToken string
+	Required   bool
 }
 
 type TuyaConfig struct {
@@ -135,6 +137,7 @@ func Load() (Config, error) {
 			SessionSecret:  os.Getenv("SESSION_SECRET"),
 			SessionTTL:     time.Duration(sessionTTLHours) * time.Hour,
 			InternalAPIKey: os.Getenv("INTERNAL_API_KEY"),
+			RelayToken:     strings.TrimSpace(os.Getenv("RELAY_TOKEN")),
 			Required:       authRequired,
 		},
 	}

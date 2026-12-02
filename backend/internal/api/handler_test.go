@@ -406,3 +406,118 @@ func TestUpdateBindingEndpointRejectsUnknownAndInvalidRequests(t *testing.T) {
 		t.Fatalf("wrong isEnabled type status = %d, body = %s", wrongType.Code, wrongType.Body.String())
 	}
 }
+
+func TestRelayIRCommandEndpoints(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	ctx := context.Background()
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-http-1",
+		ControllerID: "main-ir",
+		ActionID:     "action-1",
+		ActionName:   "冷房 ON",
+		Params:       []byte(`{"controllerId":"main-ir","signal":{"protocol":"NEC","code":"0x1","carrierHz":38000},"repeat":1}`),
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+
+	logHub := events.NewLogHub()
+	server := NewWithAuth(repository, service.New(repository, executor.NewRegistry(&recordingExecutor{}), 0, logHub), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"*"}, logHub, AuthOptions{RelayToken: "relay-secret"})
+
+	unauthorized := performRequest(server, http.MethodPost, "/api/relay/ir/commands/claim", `{"controllerId":"main-ir"}`)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("claim without token status = %d, want 401", unauthorized.Code)
+	}
+
+	claimRequest := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/claim", strings.NewReader(`{"controllerId":"main-ir"}`))
+	claimRequest.Header.Set("Content-Type", "application/json")
+	claimRequest.Header.Set("X-Relay-Token", "relay-secret")
+	claimResponse := httptest.NewRecorder()
+	server.ServeHTTP(claimResponse, claimRequest)
+	if claimResponse.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, body = %s", claimResponse.Code, claimResponse.Body.String())
+	}
+	var claimed struct {
+		Commands []domain.IRCommand `json:"commands"`
+	}
+	if err := json.Unmarshal(claimResponse.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if len(claimed.Commands) != 1 || claimed.Commands[0].Status != domain.IRCommandInProgress {
+		t.Fatalf("claimed commands = %+v, want one IN_PROGRESS", claimed.Commands)
+	}
+
+	startRequest := func(body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-http-1/start", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Relay-Token", "relay-secret")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		return response
+	}
+	attempt := claimed.Commands[0].Attempts
+	if response := startRequest(`{}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("start without attempt status = %d, want 400", response.Code)
+	}
+	if response := startRequest(fmt.Sprintf(`{"attempt":%d}`, attempt+1)); response.Code != http.StatusConflict {
+		t.Fatalf("start with stale attempt status = %d, want 409", response.Code)
+	}
+	if response := startRequest(fmt.Sprintf(`{"attempt":%d}`, attempt)); response.Code != http.StatusOK {
+		t.Fatalf("start status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response := startRequest(fmt.Sprintf(`{"attempt":%d}`, attempt)); response.Code != http.StatusOK {
+		t.Fatalf("repeated start status = %d, want 200", response.Code)
+	}
+
+	reportRequest := func(body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-http-1/result", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Relay-Token", "relay-secret")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		return response
+	}
+	if response := reportRequest(`{"success":true}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("report without attempt status = %d, want 400", response.Code)
+	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d}`, attempt)); response.Code != http.StatusBadRequest {
+		t.Fatalf("report without success status = %d, want 400", response.Code)
+	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt+1)); response.Code != http.StatusConflict {
+		t.Fatalf("stale attempt status = %d, want 409", response.Code)
+	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":false,"error":"controller unreachable"}`, attempt)); response.Code != http.StatusOK {
+		t.Fatalf("report status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt)); response.Code != http.StatusConflict {
+		t.Fatalf("duplicate report status = %d, want 409 (keep first result)", response.Code)
+	}
+
+	missingStart := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-missing/start", strings.NewReader(`{"attempt":1}`))
+	missingStart.Header.Set("Content-Type", "application/json")
+	missingStart.Header.Set("X-Relay-Token", "relay-secret")
+	missingStartResponse := httptest.NewRecorder()
+	server.ServeHTTP(missingStartResponse, missingStart)
+	if missingStartResponse.Code != http.StatusNotFound {
+		t.Fatalf("start unknown status = %d, want 404", missingStartResponse.Code)
+	}
+
+	missing := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-missing/result", strings.NewReader(`{"attempt":1,"success":true}`))
+	missing.Header.Set("Content-Type", "application/json")
+	missing.Header.Set("X-Relay-Token", "relay-secret")
+	missingResponse := httptest.NewRecorder()
+	server.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusNotFound {
+		t.Fatalf("report unknown status = %d, want 404", missingResponse.Code)
+	}
+}
+
+func TestRelayEndpointsAreDisabledWithoutToken(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	logHub := events.NewLogHub()
+	server := NewWithAuth(repository, service.New(repository, executor.NewRegistry(&recordingExecutor{}), 0, logHub), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"*"}, logHub, AuthOptions{})
+
+	response := performRequest(server, http.MethodPost, "/api/relay/ir/commands/claim", `{"controllerId":"main-ir"}`)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("claim without configured token status = %d, want 503", response.Code)
+	}
+}
