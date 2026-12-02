@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import {
   alignApiHost,
   apiBaseUrlFromEnv,
+  apiBaseUrlScript,
   getApiBaseUrl,
   resetApiBaseUrl,
+  resolveApiBaseUrl,
   setApiBaseUrl,
 } from "./runtimeConfig";
 
@@ -54,6 +56,40 @@ describe("getApiBaseUrl", () => {
   });
 });
 
+describe("resolveApiBaseUrl", () => {
+  it("prefers the runtime value over the build-time value", () => {
+    assert.equal(
+      resolveApiBaseUrl({
+        runtime: " https://runtime.example/ ",
+        buildTime: "https://build.example",
+      }),
+      "https://runtime.example",
+    );
+  });
+
+  it("falls back to the build-time value", () => {
+    assert.equal(
+      resolveApiBaseUrl({ buildTime: "https://build.example/" }),
+      "https://build.example",
+    );
+  });
+
+  it("uses localhost when both are empty", () => {
+    assert.equal(resolveApiBaseUrl({ runtime: " ", buildTime: "" }), "http://localhost:8080");
+  });
+});
+
+describe("apiBaseUrlScript", () => {
+  it("escapes characters that could close the script element", () => {
+    setApiBaseUrl("http://x.example/</script><script>alert(1)</script>");
+
+    const script = apiBaseUrlScript();
+
+    assert.ok(!script.includes("</script>"));
+    assert.ok(script.includes("\\u003c/script\\u003e"));
+    assert.ok(script.startsWith("window.__REMOTRACE_API_BASE_URL__="));
+  });
+});
 
 describe("alignApiHost", () => {
   it("localhost の画面から 127.0.0.1 の API を同じホストに寄せる", () => {
