@@ -42,7 +42,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 | F | **CI が infra / workflow / 中継役を検証しない** | `ci.yml` の 6 ジョブは backend・front・recognition・recognition-image・compose・micon。`terraform validate`・`actionlint`・`home-relay` の pytest が無い | 壊れた Terraform / workflow / 中継役がマージされても気づけない → #139 |
 | G | **front の `VITE_API_BASE_URL` build arg が残っている** | `front/Dockerfile` の `ARG VITE_API_BASE_URL=...`。ブラウザはもう使わない（#134 で同一オリジン化） | 実害はないが、設定を変えても効かないと誤解しやすい（任意）→ #140 |
 | H | **relay の backend API が未マージの #134 に依存** | #136 の PR は #134 の前の `issue-123` を基点にしており、`/api/relay` の追加と #134 の認証が同じ `handler.go` を触る | マージ順を誤ると競合。**#134 → #136** の順で取り込む（issue 不要） |
-| I | **#138 のデプロイ手順に不整合がある** | `docs/DEPLOY.md` の `CLOUD_SQL_INSTANCE` は接続名（`PROJECT:REGION:INSTANCE`）だが、workflow は `gcloud sql instances describe` / `--instance` にインスタンス名を渡す。API 一覧に `billingbudgets.googleapis.com` が無い。認証後の `ALLOW_UNAUTHENTICATED=false` は家側の直接接続と矛盾（§2.4） | 初回の deploy / stop で失敗し得る。起票係へ連絡済み（番号待ち） |
+| I | **#138 のデプロイ手順に不整合がある** | `docs/DEPLOY.md` の `CLOUD_SQL_INSTANCE` は接続名（`PROJECT:REGION:INSTANCE`）だが、workflow は `gcloud sql instances describe` / `--instance` にインスタンス名を渡す。API 一覧に `billingbudgets.googleapis.com` が無い。認証後の `ALLOW_UNAUTHENTICATED=false` は家側の直接接続と矛盾（§2.4） | 初回の deploy / stop で失敗し得る。CLOUD_SQL_INSTANCE と billingbudgets は #138 の修正として実装係2へ依頼済み、認証後の公開設定は #141・#142 で扱う |
 
 ### 2.3 判断が必要な点（どちらかに決める）
 
@@ -57,9 +57,9 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 
 | 箇所 | 内容 | 判定 |
 |---|---|---|
-| 準備 §2.6 | vars の `CLOUD_SQL_INSTANCE` に `terraform output cloud_sql_connection_name`（`PROJECT:REGION:INSTANCE`）を指定 | **不一致**。`deploy-app.yml` / `deploy-stop.yml` は `gcloud sql instances describe "${CLOUD_SQL_INSTANCE}"` と `--instance="${CLOUD_SQL_INSTANCE}"` に**インスタンス名**（`remo-trace-db`）を渡す。接続名を渡すと describe が失敗する |
-| 準備 §2.2 | API 有効化の一覧に `cloudbilling.googleapis.com` が無い | **抜け**。`google_billing_budget` の作成には Cloud Billing Budget API（`billingbudgets.googleapis.com`）の有効化が必要 |
-| 公開前 §5.4 | `ALLOW_UNAUTHENTICATED` を `false` にする、とだけ記載 | **矛盾**。1 つのフラグで front/backend 両方に効くため、`false` にするとブラウザも家側も届かない（C） |
+| 準備 §2.6 | vars の `CLOUD_SQL_INSTANCE` に `terraform output cloud_sql_connection_name`（`PROJECT:REGION:INSTANCE`）を指定 | **不一致**。`deploy-app.yml` / `deploy-stop.yml` は `gcloud sql instances describe "${CLOUD_SQL_INSTANCE}"` と `--instance="${CLOUD_SQL_INSTANCE}"` に**インスタンス名**（`remo-trace-db`）を渡す。接続名を渡すと describe が失敗する → **#138 の修正として実装係2へ依頼済み** |
+| 準備 §2.2 | API 有効化の一覧に `cloudbilling.googleapis.com` が無い | **抜け**。`google_billing_budget` の作成には Cloud Billing Budget API（`billingbudgets.googleapis.com`）の有効化が必要 → **#138 の修正として実装係2へ依頼済み** |
+| 公開前 §5.4 | `ALLOW_UNAUTHENTICATED` を `false` にする、とだけ記載 | **矛盾**。1 つのフラグで front/backend 両方に効くため、`false` にするとブラウザも家側も届かない（C）→ **#141・#142 で扱う** |
 | 初回 §3.2〜3.5 | 先行資源 → DB ユーザー・秘密の値 → 初回イメージ → 全体 apply の順 | **一致**。本文書の §3 も同じ順に直した |
 | 認証の秘密 | `admin-session-secret` 等の名前はあるが、`admin-password` と env 名の対応は無い | #141 / #143 / #146 で扱う |
 
@@ -126,7 +126,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 - **#146**: Secret 名と環境変数名の対応表が無い（E）。
 - **#139**: CI が Terraform・deploy workflow・home-relay を検証しない（F）。
 - **#140**: 未使用の `VITE_API_BASE_URL` build arg（G、任意）。
-- **#138 の指摘（I）**: `CLOUD_SQL_INSTANCE` の値、`billingbudgets.googleapis.com`、認証後の公開設定。起票係へ連絡済み（番号待ち）。
+- **#138 の指摘（I）**: `CLOUD_SQL_INSTANCE` の値と `billingbudgets.googleapis.com` は #138 の修正として実装係2へ依頼済み。認証後の公開設定は #141・#142 で扱う。新規 issue は作らない。
 - **#136 のマージ順**（H）: #134 → #136。issue ではなくマージ手順で担保する。
 
 ## 5. 秘密が無いことの確認
