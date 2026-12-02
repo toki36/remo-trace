@@ -30,7 +30,7 @@ class HomeRelay:
         self._settings = settings
         self._seen: deque[str] = deque()
         self._seen_set: set[str] = set()
-        self._pending_results: deque[tuple[str, bool, str]] = deque()
+        self._pending_results: deque[tuple[str, int, bool, str]] = deque()
 
     @property
     def pending_result_count(self) -> int:
@@ -39,9 +39,16 @@ class HomeRelay:
     def run_once(self) -> int:
         """Flush old results, claim a batch, execute it, and report each result."""
         self._flush_pending_results()
-        commands = self._cloud.claim(
-            self._settings.controller_id, self._settings.claim_limit
+        free_slots = (
+            self._settings.max_pending_results - len(self._pending_results)
         )
+        if free_slots <= 0:
+            # Keep the results we have before taking more work; dropping them
+            # would let the same command be claimed and sent again.
+            logger.warning("result queue is full; not claiming new commands")
+            return 0
+        limit = min(self._settings.claim_limit, free_slots)
+        commands = self._cloud.claim(self._settings.controller_id, limit)
         executed = 0
         for command in commands:
             command_id = str(command.get("id") or "")
@@ -49,13 +56,19 @@ class HomeRelay:
                 logger.warning("claimed command without id; skipping")
                 continue
             if command_id in self._seen_set:
-                logger.info("command %s was already processed; reporting again", command_id)
-                self._report(command_id, True, "")
+                # A lease should prevent this. Sending again would double-execute,
+                # so leave the original result untouched.
+                logger.warning("command %s was claimed again; skipping", command_id)
+                continue
+
+            attempt = int(command.get("attempts") or 0)
+            if attempt <= 0:
+                logger.error("command %s has no attempt number; skipping", command_id)
                 continue
 
             params = command.get("params")
             if not isinstance(params, dict):
-                self._report(command_id, False, "command params are missing")
+                self._report(command_id, attempt, False, "command params are missing")
                 self._remember(command_id)
                 continue
 
@@ -65,7 +78,7 @@ class HomeRelay:
             except Exception as exc:  # noqa: BLE001 - every send failure is reported
                 success, error = False, str(exc)
             self._remember(command_id)
-            self._report(command_id, success, error)
+            self._report(command_id, attempt, success, error)
             executed += 1
         return executed
 
@@ -84,21 +97,20 @@ class HomeRelay:
                 stop.wait(backoff)
                 backoff = min(backoff * 2, self._settings.max_backoff_seconds)
 
-    def _report(self, command_id: str, success: bool, error: str) -> None:
+    def _report(
+        self, command_id: str, attempt: int, success: bool, error: str
+    ) -> None:
         try:
-            self._cloud.report(command_id, success, error)
+            self._cloud.report(command_id, attempt, success, error)
         except CloudError as exc:
             logger.warning("result for %s not delivered: %s", command_id, exc)
-            if len(self._pending_results) >= self._settings.max_pending_results:
-                dropped = self._pending_results.popleft()
-                logger.error("result queue full; dropping oldest result for %s", dropped[0])
-            self._pending_results.append((command_id, success, error))
+            self._pending_results.append((command_id, attempt, success, error))
 
     def _flush_pending_results(self) -> None:
         while self._pending_results:
-            command_id, success, error = self._pending_results[0]
+            command_id, attempt, success, error = self._pending_results[0]
             try:
-                self._cloud.report(command_id, success, error)
+                self._cloud.report(command_id, attempt, success, error)
             except CloudError:
                 return
             self._pending_results.popleft()

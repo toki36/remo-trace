@@ -262,7 +262,24 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 	if limit <= 0 {
 		limit = 1
 	}
-	rows, err := p.pool.Query(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Expired leases are ambiguous: the relay may have sent the command but not
+	// reported it. Close them as unknown instead of dispatching again.
+	if _, err := tx.Exec(ctx, `
+		UPDATE ir_commands
+		SET status = 'DONE',
+		    error = 'relay lease expired before completion; send result unknown',
+		    updated_at = $2
+		WHERE controller_id = $1
+		  AND status = 'IN_PROGRESS'
+		  AND (lease_expires_at IS NULL OR lease_expires_at <= $2)`, controllerID, now); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
 		UPDATE ir_commands
 		SET status = 'IN_PROGRESS',
 		    attempts = attempts + 1,
@@ -271,8 +288,7 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		WHERE id IN (
 			SELECT id FROM ir_commands
 			WHERE controller_id = $1
-			  AND status <> 'DONE'
-			  AND (status = 'PENDING' OR lease_expires_at IS NULL OR lease_expires_at <= $3)
+			  AND status = 'PENDING'
 			ORDER BY created_at, id
 			LIMIT $4
 			FOR UPDATE SKIP LOCKED
@@ -293,24 +309,39 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, success bool, errorMessage string, now time.Time) error {
+func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, attempt int, success bool, errorMessage string, now time.Time) error {
 	message := ""
 	if !success {
 		message = errorMessage
 	}
 	tag, err := p.pool.Exec(ctx, `
-		UPDATE ir_commands SET status = 'DONE', error = $2, updated_at = $3 WHERE id = $1`,
-		id, message, now)
+		UPDATE ir_commands SET status = 'DONE', error = $3, updated_at = $4
+		WHERE id = $1 AND status = 'IN_PROGRESS' AND attempts = $2`,
+		id, attempt, message, now)
 	if err != nil {
 		return mapPostgresError(err)
 	}
-	if tag.RowsAffected() == 0 {
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	var status domain.IRCommandStatus
+	err = p.pool.QueryRow(ctx, `SELECT status FROM ir_commands WHERE id = $1`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	return ErrConflict
 }
 
 func (p *Postgres) CreateAppliance(ctx context.Context, input domain.CreateApplianceInput) (domain.Appliance, error) {

@@ -106,7 +106,9 @@ def servers():
         server.shutdown()
 
 
-def _settings(cloud_port: int, ir_port: int) -> Settings:
+def _settings(
+    cloud_port: int, ir_port: int, max_pending_results: int = 100
+) -> Settings:
     return Settings(
         cloud_api_url=f"http://127.0.0.1:{cloud_port}",
         relay_token=TOKEN,
@@ -116,6 +118,7 @@ def _settings(cloud_port: int, ir_port: int) -> Settings:
         request_timeout_seconds=2.0,
         max_backoff_seconds=0.05,
         claim_limit=5,
+        max_pending_results=max_pending_results,
     )
 
 
@@ -123,6 +126,7 @@ def _command(command_id: str = "ir-1") -> dict:
     return {
         "id": command_id,
         "controllerId": "main-ir",
+        "attempts": 1,
         "actionName": "冷房 ON",
         "params": {
             "controllerId": "main-ir",
@@ -132,11 +136,20 @@ def _command(command_id: str = "ir-1") -> dict:
     }
 
 
-def _relay(servers, cloud_state: _CloudState, ir_state: _IRState) -> HomeRelay:
+def _relay(
+    servers,
+    cloud_state: _CloudState,
+    ir_state: _IRState,
+    max_pending_results: int = 100,
+) -> HomeRelay:
     cloud = _serve(_cloud_handler(cloud_state))
     ir = _serve(_ir_handler(ir_state))
     servers.extend([cloud, ir])
-    settings = _settings(cloud.server_address[1], ir.server_address[1])
+    settings = _settings(
+        cloud.server_address[1],
+        ir.server_address[1],
+        max_pending_results=max_pending_results,
+    )
     return HomeRelay(
         RelayCloud(settings.cloud_api_url, TOKEN, timeout=2.0),
         IRController(settings.ir_controller_url, settings.ir_api_key, timeout=2.0),
@@ -158,7 +171,7 @@ def test_run_once_sends_signal_and_reports_success(servers) -> None:
     assert sent["body"]["signal"]["code"] == "0x20DF10EF"
     assert sent["body"]["repeat"] == 1
     assert "controllerId" not in sent["body"]
-    assert cloud_state.reports == [{"id": "ir-1", "success": True}]
+    assert cloud_state.reports == [{"id": "ir-1", "attempt": 1, "success": True}]
 
 
 def test_ir_failure_is_reported(servers) -> None:
@@ -182,7 +195,7 @@ def test_duplicate_claim_is_not_executed_twice(servers) -> None:
     relay.run_once()
 
     assert len(ir_state.sends) == 1
-    assert [report["success"] for report in cloud_state.reports] == [True, True]
+    assert [report["success"] for report in cloud_state.reports] == [True]
 
 
 def test_failed_result_report_is_retried_before_next_claim(servers) -> None:
@@ -197,7 +210,7 @@ def test_failed_result_report_is_retried_before_next_claim(servers) -> None:
 
     relay.run_once()
     assert relay.pending_result_count == 0
-    assert cloud_state.reports == [{"id": "ir-1", "success": True}]
+    assert cloud_state.reports == [{"id": "ir-1", "attempt": 1, "success": True}]
     assert len(ir_state.sends) == 1
 
 
@@ -208,3 +221,29 @@ def test_settings_require_cloud_token_and_ir() -> None:
         Settings.from_env({"CLOUD_API_URL": "http://cloud"})
     with pytest.raises(ConfigurationError, match="IR_CONTROLLER_URL"):
         Settings.from_env({"CLOUD_API_URL": "http://cloud", "RELAY_TOKEN": "t"})
+
+
+def test_full_result_queue_stops_new_claims(servers) -> None:
+    cloud_state = _CloudState([_command("ir-1"), _command("ir-2")])
+    cloud_state.fail_reports = 10
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state, max_pending_results=1)
+
+    relay.run_once()
+    assert len(ir_state.sends) == 1
+    assert relay.pending_result_count == 1
+    assert cloud_state.claims == 1
+
+    # No free slot for another result: do not claim the second command.
+    relay.run_once()
+    assert len(ir_state.sends) == 1
+    assert cloud_state.claims == 1
+    assert relay.pending_result_count == 1
+
+    # Once the result can be stored, flush it and process the second command.
+    cloud_state.fail_reports = 0
+    relay.run_once()
+    assert relay.pending_result_count == 0
+    assert cloud_state.claims == 2
+    assert len(ir_state.sends) == 2
+    assert [report["id"] for report in cloud_state.reports] == ["ir-1", "ir-2"]

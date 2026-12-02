@@ -49,5 +49,5 @@ type Store interface {
 	// executes a command at a time; expired leases become claimable again.
 	EnqueueIRCommand(context.Context, domain.IRCommand) (domain.IRCommand, error)
 	ClaimIRCommands(context.Context, string, int, time.Duration, time.Time) ([]domain.IRCommand, error)
-	CompleteIRCommand(context.Context, string, bool, string, time.Time) error
+	CompleteIRCommand(context.Context, string, int, bool, string, time.Time) error
 }

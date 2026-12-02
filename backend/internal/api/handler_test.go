@@ -454,14 +454,24 @@ func TestRelayIRCommandEndpoints(t *testing.T) {
 		server.ServeHTTP(response, request)
 		return response
 	}
-	if response := reportRequest(`{"success":true}`); response.Code != http.StatusOK {
-		t.Fatalf("report success status = %d, body = %s", response.Code, response.Body.String())
+	attempt := claimed.Commands[0].Attempts
+	if response := reportRequest(`{"success":true}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("report without attempt status = %d, want 400", response.Code)
 	}
-	if response := reportRequest(`{}`); response.Code != http.StatusBadRequest {
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d}`, attempt)); response.Code != http.StatusBadRequest {
 		t.Fatalf("report without success status = %d, want 400", response.Code)
 	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt+1)); response.Code != http.StatusConflict {
+		t.Fatalf("stale attempt status = %d, want 409", response.Code)
+	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":false,"error":"controller unreachable"}`, attempt)); response.Code != http.StatusOK {
+		t.Fatalf("report status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt)); response.Code != http.StatusConflict {
+		t.Fatalf("duplicate report status = %d, want 409 (keep first result)", response.Code)
+	}
 
-	missing := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-missing/result", strings.NewReader(`{"success":true}`))
+	missing := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-missing/result", strings.NewReader(`{"attempt":1,"success":true}`))
 	missing.Header.Set("Content-Type", "application/json")
 	missing.Header.Set("X-Relay-Token", "relay-secret")
 	missingResponse := httptest.NewRecorder()

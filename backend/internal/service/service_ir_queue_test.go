@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,10 @@ func (noopActionExecutor) Validate(domain.Action) error                 { return
 func (noopActionExecutor) Execute(context.Context, domain.Action) error { return nil }
 
 func unavailableIRService(t *testing.T) (*Service, *store.Memory, domain.Action) {
+	return irService(t, "http://127.0.0.1:1")
+}
+
+func irService(t *testing.T, irBaseURL string) (*Service, *store.Memory, domain.Action) {
 	t.Helper()
 	ctx := context.Background()
 	repository := store.NewMemory(store.DefaultSeed(time.Now()))
@@ -58,7 +64,7 @@ func unavailableIRService(t *testing.T) (*Service, *store.Memory, domain.Action)
 	}
 	ir := executor.NewIR(config.IRConfig{
 		ControllerID:    "main-ir",
-		BaseURL:         "http://127.0.0.1:1",
+		BaseURL:         irBaseURL,
 		APIKey:          "test-key",
 		RequestTimeout:  200 * time.Millisecond,
 		LearningTimeout: time.Second,
@@ -125,5 +131,33 @@ func TestDetectionQueuesIRCommandWhenControllerUnavailable(t *testing.T) {
 	}
 	if len(claimed) != 1 || claimed[0].ActionID != action.ID {
 		t.Fatalf("claimed = %+v, want the detected action queued", claimed)
+	}
+}
+
+func TestExecuteActionDoesNotQueueWhenSendResultIsUnknown(t *testing.T) {
+	ctx := context.Background()
+	// The controller accepts the request but returns an unreadable body, so the
+	// signal may have been sent. Re-sending would double-execute it.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("not-json"))
+	}))
+	defer server.Close()
+
+	appService, repository, action := irService(t, server.URL)
+	result, err := appService.ExecuteAction(ctx, action.ID)
+	if err != nil {
+		t.Fatalf("ExecuteAction() error = %v", err)
+	}
+	if result.Success {
+		t.Fatalf("ExecuteAction() = %+v, want failure for unknown result", result)
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed = %+v, want no queued command for an unknown send result", claimed)
 	}
 }

@@ -414,6 +414,7 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 }
 
 type completeIRCommandRequest struct {
+	Attempt *int   `json:"attempt"`
 	Success *bool  `json:"success"`
 	Error   string `json:"error,omitempty"`
 }
@@ -428,10 +429,13 @@ func (h *Handler) completeIRCommand(c echo.Context) error {
 	if err := bindStrict(c, &input); err != nil {
 		return err
 	}
+	if input.Attempt == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "attempt is required")
+	}
 	if input.Success == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "success is required")
 	}
-	if err := h.store.CompleteIRCommand(c.Request().Context(), id, *input.Success, strings.TrimSpace(input.Error), time.Now().UTC()); err != nil {
+	if err := h.store.CompleteIRCommand(c.Request().Context(), id, *input.Attempt, *input.Success, strings.TrimSpace(input.Error), time.Now().UTC()); err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})

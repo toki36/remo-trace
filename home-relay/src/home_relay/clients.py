@@ -76,8 +76,10 @@ class RelayCloud:
             raise CloudError("claim response has no commands list")
         return commands
 
-    def report(self, command_id: str, success: bool, error: str = "") -> None:
-        body: dict = {"success": success}
+    def report(
+        self, command_id: str, attempt: int, success: bool, error: str = ""
+    ) -> None:
+        body: dict = {"attempt": attempt, "success": success}
         if error:
             body["error"] = error
         _post(
