@@ -160,6 +160,36 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  prod-like:
+    name: prod-like (認証ありの起動検証)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FRONT_PORT: "35173"
+      BACKEND_PORT: "38080"
+      MOCK_IR_PORT: "38081"
+    steps:
+      - uses: actions/checkout@v4
+      - name: 起動と認証経路の確認
+        run: scripts/prod-like/run.sh
+      - name: 失敗ログ（片付け前に保存したもの）
+        if: failure()
+        run: |
+          if [ -f prod-like-failure.log ]; then
+            cat prod-like-failure.log
+          else
+            echo "prod-like-failure.log はありません（起動前の失敗など）"
+          fi
+      - name: 後片付け（この実行の project だけ）
+        if: always()
+        run: |
+          if [ -f prod-like-project.txt ]; then
+            project="$(cat prod-like-project.txt)"
+            docker compose -p "${project}" -f docker-compose.yml -f docker-compose.prod-like.yml down -v
+          else
+            echo "prod-like-project.txt が無いため、後片付けはしません"
+          fi
+
   micon:
     name: micon (PlatformIO build)
     runs-on: ubuntu-latest
@@ -181,3 +211,66 @@ jobs:
       - name: ファームウェアをビルド（書き込みなし）
         working-directory: micon
         run: pio run
+
+  terraform:
+    name: terraform (fmt / validate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # actions/cache と Terraform で同じ絶対パスを使う（~ は環境変数内で展開されない）。
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-plugin-cache
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+      - name: プラグインキャッシュのディレクトリを作る
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+      - name: プロバイダーのキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.terraform-plugin-cache
+          key: terraform-${{ runner.os }}-${{ hashFiles('infra/.terraform.lock.hcl') }}
+          restore-keys: |
+            terraform-${{ runner.os }}-
+      - name: terraform fmt
+        working-directory: infra
+        run: terraform fmt -check -recursive
+      - name: terraform init（プロバイダー取得のみ）
+        working-directory: infra
+        run: terraform init -backend=false -input=false
+      - name: terraform validate
+        working-directory: infra
+        run: terraform validate
+
+  actionlint:
+    name: actionlint (workflows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        run: |
+          # actionlint 1.7.12 は concurrency.queue をまだ schema に持たないため、
+          # その診断だけを除外する（他の指摘は失敗にする）。
+          docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:1.7.12 \
+            -ignore 'unexpected key "queue"'
+
+  home-relay:
+    name: home-relay (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: home-relay/pyproject.toml
+      - name: 依存関係をインストール
+        working-directory: home-relay
+        run: pip install -e '.[dev]'
+      - name: pytest
+        working-directory: home-relay
+        run: pytest
