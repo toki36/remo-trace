@@ -1,0 +1,159 @@
+# 手動 deploy（部品のビルド・push と Cloud Run の更新）。
+# 実行は軍曹が行う。この workflow 自体は実行しない。
+#
+# 前提:
+# - environment "production" に必要な承認者を設定する（環境の承認を必須にする）。
+# - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, ARTIFACT_REPOSITORY,
+#   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
+#   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
+#   ALLOW_UNAUTHENTICATED（既定 false。認証 #123 前のデモ公開時だけ true）
+#   ARTIFACT_REPOSITORY は terraform output artifact_repository の値。
+# - 秘密（secrets）は使わない（WIF と Cloud Run の Secret Manager 参照）。
+name: Deploy app
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "デプロイするイメージタグ（空ならこの実行のコミット SHA）"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-remo-trace
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  # terraform output artifact_repository（asia-northeast1-docker.pkg.dev/PROJECT/remo-trace）
+  REPOSITORY: ${{ vars.ARTIFACT_REPOSITORY }}
+  BACKEND_SERVICE: ${{ vars.BACKEND_SERVICE_NAME || 'remo-trace-backend' }}
+  FRONT_SERVICE: ${{ vars.FRONT_SERVICE_NAME || 'remo-trace-front' }}
+  CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
+  RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
+  TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
+  ALLOW_UNAUTHENTICATED: ${{ vars.ALLOW_UNAUTHENTICATED || 'false' }}
+  IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+
+jobs:
+  deploy:
+    name: deploy to Cloud Run
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push backend image
+        run: |
+          set -euo pipefail
+          image="${REPOSITORY}/backend:${IMAGE_TAG}"
+          echo "backend image: ${image}"
+          docker build --tag "${image}" ./backend
+          docker push "${image}"
+
+      - name: Build and push front image
+        run: |
+          set -euo pipefail
+          image="${REPOSITORY}/front:${IMAGE_TAG}"
+          echo "front image: ${image}"
+          docker build --tag "${image}" ./front
+          docker push "${image}"
+
+      - name: Deploy backend (Cloud Run)
+        run: |
+          set -euo pipefail
+          image="${REPOSITORY}/backend:${IMAGE_TAG}"
+          # 既存の front URL があれば CORS の許可に使う（初回は空でよい）。
+          front_url="$(gcloud run services describe "${FRONT_SERVICE}" \
+            --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
+          env_vars="PORT=8080,TUYA_DRY_RUN=${TUYA_DRY_RUN}"
+          if [ -n "${front_url}" ]; then
+            env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
+          fi
+          auth_flag="--no-allow-unauthenticated"
+          if [ "${ALLOW_UNAUTHENTICATED}" = "true" ]; then
+            auth_flag="--allow-unauthenticated"
+          fi
+          echo "deploying ${BACKEND_SERVICE} (${image})"
+          gcloud run deploy "${BACKEND_SERVICE}" \
+            --image "${image}" \
+            --region "${REGION}" \
+            --platform managed \
+            --port 8080 \
+            --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
+            --add-cloudsql-instances "${CLOUD_SQL_INSTANCE}" \
+            --set-secrets "DATABASE_URL=database-url:latest" \
+            --set-env-vars "${env_vars}" \
+            "${auth_flag}" \
+            --quiet
+
+      - name: Read backend URL
+        run: |
+          set -euo pipefail
+          backend_url="$(gcloud run services describe "${BACKEND_SERVICE}" \
+            --region "${REGION}" --format='value(status.url)')"
+          echo "BACKEND_URL=${backend_url}" >> "${GITHUB_ENV}"
+          echo "backend URL: ${backend_url}"
+
+      - name: Deploy front (Cloud Run)
+        run: |
+          set -euo pipefail
+          image="${REPOSITORY}/front:${IMAGE_TAG}"
+          env_vars="PORT=8080,HOST=0.0.0.0,BACKEND_PUBLIC_URL=${BACKEND_URL}"
+          auth_flag="--no-allow-unauthenticated"
+          if [ "${ALLOW_UNAUTHENTICATED}" = "true" ]; then
+            auth_flag="--allow-unauthenticated"
+          fi
+          echo "deploying ${FRONT_SERVICE} (${image})"
+          gcloud run deploy "${FRONT_SERVICE}" \
+            --image "${image}" \
+            --region "${REGION}" \
+            --platform managed \
+            --port 8080 \
+            --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
+            --set-env-vars "${env_vars}" \
+            "${auth_flag}" \
+            --quiet
+
+      - name: Update backend CORS with the front URL
+        run: |
+          set -euo pipefail
+          front_url="$(gcloud run services describe "${FRONT_SERVICE}" \
+            --region "${REGION}" --format='value(status.url)')"
+          echo "ALLOWED_ORIGINS=${front_url}"
+          gcloud run services update "${BACKEND_SERVICE}" \
+            --region "${REGION}" \
+            --update-env-vars "ALLOWED_ORIGINS=${front_url}" \
+            --quiet
+
+      - name: Summary
+        run: |
+          set -euo pipefail
+          front_url="$(gcloud run services describe "${FRONT_SERVICE}" \
+            --region "${REGION}" --format='value(status.url)')"
+          {
+            echo "### Deploy 完了"
+            echo "- front: ${front_url}"
+            echo "- backend: ${BACKEND_URL}"
+            echo "- image tag: ${IMAGE_TAG}"
+          } >> "${GITHUB_STEP_SUMMARY}"

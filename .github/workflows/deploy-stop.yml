@@ -1,0 +1,143 @@
+# 停止（手動）と夜間の自動停止。
+# #120 の停止方法: Cloud SQL を停止（activation policy = NEVER）し、
+# Cloud Run は最小インスタンス 0 にする（サービスは残す）。
+# 実行は軍曹（または夜間の schedule）が行う。この workflow 自体は実行しない。
+#
+# 前提:
+# - environment "production"（手動・承認あり）と
+#   "production-nightly"（夜間用・承認なし）を作る。
+#   夜間は承認を待つと自動停止にならないため、承認なしの環境を分ける。
+# - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, CLOUD_SQL_INSTANCE,
+#   BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME,
+#   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT
+# - deploy 用サービスアカウントに roles/cloudsql.admin が必要（infra 側で付与）。
+name: Stop app
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "stop: DB を停止して Cloud Run を最小 0 にする / start: DB を起動する"
+        required: true
+        default: stop
+        type: choice
+        options:
+          - stop
+          - start
+  schedule:
+    # 23:00 JST（14:00 UTC）。GitHub Actions の cron は UTC。
+    - cron: "0 14 * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-remo-trace
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  BACKEND_SERVICE: ${{ vars.BACKEND_SERVICE_NAME || 'remo-trace-backend' }}
+  FRONT_SERVICE: ${{ vars.FRONT_SERVICE_NAME || 'remo-trace-front' }}
+  CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
+
+jobs:
+  stop-nightly:
+    name: stop (nightly, 23:00 JST)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production-nightly
+
+    steps:
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Stop Cloud SQL and Cloud Run
+        run: |
+          set -euo pipefail
+          echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
+          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+            --activation-policy=NEVER \
+            --quiet
+          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
+            if gcloud run services describe "${service}" --region "${REGION}" >/dev/null 2>&1; then
+              echo "scaling to 0: ${service}"
+              gcloud run services update "${service}" \
+                --region "${REGION}" \
+                --min-instances=0 \
+                --quiet
+            else
+              echo "skip (not found): ${service}"
+            fi
+          done
+
+  stop-manual:
+    name: stop (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'stop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+
+    steps:
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Stop Cloud SQL and Cloud Run
+        run: |
+          set -euo pipefail
+          echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
+          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+            --activation-policy=NEVER \
+            --quiet
+          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
+            if gcloud run services describe "${service}" --region "${REGION}" >/dev/null 2>&1; then
+              echo "scaling to 0: ${service}"
+              gcloud run services update "${service}" \
+                --region "${REGION}" \
+                --min-instances=0 \
+                --quiet
+            else
+              echo "skip (not found): ${service}"
+            fi
+          done
+
+  start-manual:
+    name: start (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'start'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+
+    steps:
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Start Cloud SQL
+        run: |
+          set -euo pipefail
+          echo "starting Cloud SQL: ${CLOUD_SQL_INSTANCE}"
+          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+            --activation-policy=ALWAYS \
+            --quiet
+          echo "Cloud Run は最小 0 のまま。必要なら deploy を実行する。"
