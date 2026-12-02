@@ -124,7 +124,7 @@ jobs:
         run: |
           curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --retry-all-errors \
             -o /tmp/remo-trace-front.html http://127.0.0.1:5173/
-          grep -q "Remo-Trace" /tmp/remo-trace-front.html
+          grep -qF "<title>ダッシュボード - Remo-Trace</title>" /tmp/remo-trace-front.html
       - name: 各画面の起動・応答確認
         run: |
           check_page() {
