@@ -22,7 +22,8 @@ resource "google_iam_workload_identity_pool_provider" "deploy" {
     "google.subject"       = "assertion.sub"
     "attribute.repository" = "assertion.repository"
   }
-  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.workflow_ref.startsWith(\"${var.github_repository}/.github/workflows/deploy-app.yml@\")"
+  # main の deploy-app.yml から、production environment のジョブだけ許可する。
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.workflow_ref == \"${var.github_repository}/.github/workflows/deploy-app.yml@refs/heads/main\" && assertion.environment == \"production\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -38,7 +39,8 @@ resource "google_iam_workload_identity_pool_provider" "stop" {
     "google.subject"       = "assertion.sub"
     "attribute.repository" = "assertion.repository"
   }
-  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.workflow_ref.startsWith(\"${var.github_repository}/.github/workflows/deploy-stop.yml@\")"
+  # main の deploy-stop.yml から、手動（production）または夜間（production-nightly）だけ許可する。
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.workflow_ref == \"${var.github_repository}/.github/workflows/deploy-stop.yml@refs/heads/main\" && (assertion.environment == \"production\" || assertion.environment == \"production-nightly\")"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
