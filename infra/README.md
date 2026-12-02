@@ -32,14 +32,15 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | `internal-api-key` | `INTERNAL_API_KEY`（backend） / `GO_API_KEY`（recognition） | backend・recognition | 検出イベントの共有鍵。recognition は家側で同じ値を `GO_API_KEY` に設定する |
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
-| `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143 で器を追加） |
-| `tuya-access-id` | `TUYA_ACCESS_ID` | backend | Tuya を使う場合だけ |
-| `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | Tuya を使う場合だけ |
+| `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
+| `tuya-access-id` | `TUYA_ACCESS_ID` | backend | Tuya を使う場合だけ。現状の Terraform / deploy は**backend に渡していない**（下記） |
+| `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | 同上 |
 
 - 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
 - `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
 - front（Cloud Run）は秘密を使わない。`BACKEND_PUBLIC_URL` は実行時の通常の環境変数。
 - recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
+- 現在 Cloud Run / deploy workflow（#141/#149）が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`tuya-access-id`・`tuya-secret-key` は Secret Manager の「器」だけを作り、実機で使う場合は `cloud_run.tf` の secret 参照と `deploy-app.yml` の `--update-secrets` に追加するまで backend には渡らない。
 
 ## 軍曹が手で用意するもの
 
