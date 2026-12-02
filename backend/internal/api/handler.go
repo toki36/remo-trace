@@ -80,6 +80,12 @@ func NewWithAuth(repository store.Store, appService *service.Service, logger *sl
 	secured.DELETE("/bindings/:id", h.deleteBinding)
 	secured.GET("/logs", h.logs)
 	secured.GET("/logs/stream", h.logStream)
+
+	// 家の中継役（outbound ポーリング）。画面セッションではなく専用トークンで認証する。
+	relay := api.Group("/relay", h.requireRelayToken)
+	relay.POST("/ir/commands/claim", h.claimIRCommands)
+	relay.POST("/ir/commands/:id/start", h.startIRCommand)
+	relay.POST("/ir/commands/:id/result", h.completeIRCommand)
 	return e
 }
 
@@ -373,6 +379,92 @@ func (h *Handler) deleteBinding(c echo.Context) error {
 		return err
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+const (
+	irCommandLease    = 60 * time.Second
+	defaultClaimLimit = 5
+	maxClaimLimit     = 20
+)
+
+type claimIRCommandsRequest struct {
+	ControllerID string `json:"controllerId"`
+	Limit        int    `json:"limit,omitempty"`
+}
+
+// claimIRCommands は未処理の IR コマンドを中継役へ貸し出す。
+func (h *Handler) claimIRCommands(c echo.Context) error {
+	var input claimIRCommandsRequest
+	if err := bindStrict(c, &input); err != nil {
+		return err
+	}
+	input.ControllerID = strings.TrimSpace(input.ControllerID)
+	if input.ControllerID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "controllerId is required")
+	}
+	if input.Limit == 0 {
+		input.Limit = defaultClaimLimit
+	}
+	if input.Limit < 1 || input.Limit > maxClaimLimit {
+		return echo.NewHTTPError(http.StatusBadRequest, "limit must be between 1 and 20")
+	}
+	items, err := h.store.ClaimIRCommands(c.Request().Context(), input.ControllerID, input.Limit, irCommandLease, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{"commands": items})
+}
+
+type completeIRCommandRequest struct {
+	Attempt *int   `json:"attempt"`
+	Success *bool  `json:"success"`
+	Error   string `json:"error,omitempty"`
+}
+
+type startIRCommandRequest struct {
+	Attempt *int `json:"attempt"`
+}
+
+// startIRCommand は中継役が「これから送る」ことを宣言する。リース切れのとき、
+// 送信前なら再配布、送信後なら結果不明として扱うための境目になる。
+func (h *Handler) startIRCommand(c echo.Context) error {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
+	}
+	var input startIRCommandRequest
+	if err := bindStrict(c, &input); err != nil {
+		return err
+	}
+	if input.Attempt == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "attempt is required")
+	}
+	if err := h.store.StartIRCommand(c.Request().Context(), id, *input.Attempt, time.Now().UTC()); err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{"ok": true})
+}
+
+// completeIRCommand は中継役が実行結果（成功/失敗）を返す。
+func (h *Handler) completeIRCommand(c echo.Context) error {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
+	}
+	var input completeIRCommandRequest
+	if err := bindStrict(c, &input); err != nil {
+		return err
+	}
+	if input.Attempt == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "attempt is required")
+	}
+	if input.Success == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "success is required")
+	}
+	if err := h.store.CompleteIRCommand(c.Request().Context(), id, *input.Attempt, *input.Success, strings.TrimSpace(input.Error), time.Now().UTC()); err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{"ok": true})
 }
 
 func (h *Handler) logs(c echo.Context) error {

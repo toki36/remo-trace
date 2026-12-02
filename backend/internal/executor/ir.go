@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/config"
@@ -23,7 +25,12 @@ const maxIRResponseBytes = 1 << 20
 var (
 	ErrIRNotConfigured = errors.New("infrared controller is not configured")
 	ErrIRBusy          = errors.New("infrared controller is busy learning")
-	ErrIRUnavailable   = errors.New("infrared controller is unavailable")
+	// ErrIRUnavailable はリクエストを送れなかった（接続不可など）場合。
+	// 安全に後から再送できる。
+	ErrIRUnavailable = errors.New("infrared controller is unavailable")
+	// ErrIRResultUnknown は送信後に応答を確認できなかった場合。二重送信を
+	// 避けるため、呼び出し側は再送してはいけない。
+	ErrIRResultUnknown = errors.New("infrared send result is unknown")
 
 	irProtocolPattern = regexp.MustCompile(`^[A-Za-z0-9_+-]+$`)
 	irHexPattern      = regexp.MustCompile(`^0x[0-9A-Fa-f]+$`)
@@ -163,11 +170,13 @@ func (i *IR) Execute(ctx context.Context, action domain.Action) error {
 		OK      bool   `json:"ok"`
 		Message string `json:"message"`
 	}
-	if err := i.doJSON(ctx, http.MethodPost, "/api/send/signal", payload, &response); err != nil {
+	if err := i.doSendJSON(ctx, "/api/send/signal", payload, &response); err != nil {
 		return translateIRBusy(err)
 	}
 	if !response.OK {
-		return fmt.Errorf("%w: signal transmission was not confirmed: %s", ErrIRUnavailable, response.Message)
+		// コントローラーが送信を確認できなかった。送信済みかは分からないため、
+		// 再送による二重実行を避けて結果不明として扱う。
+		return fmt.Errorf("%w: controller did not confirm the signal: %s", ErrIRResultUnknown, response.Message)
 	}
 	i.logger.Info("infrared signal sent", "action_id", action.ID, "controller_id", params.ControllerID, "repeat", params.Repeat)
 	return nil
@@ -340,6 +349,67 @@ func (i *IR) learningActiveLocked() bool {
 		i.learningUntil = time.Time{}
 	}
 	return i.learning
+}
+
+// doSendJSON は赤外線送信専用のリクエスト。接続できなかった場合だけ
+// ErrIRUnavailable、送信後の応答失敗は ErrIRResultUnknown にする。
+func (i *IR) doSendJSON(ctx context.Context, path string, input any, output any) error {
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return fmt.Errorf("encode infrared controller request: %w", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, i.baseURL+path, bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("create infrared controller request: %w", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-API-Key", i.apiKey)
+	response, err := i.client.Do(request)
+	if err != nil {
+		if requestWasNotSent(err) {
+			return fmt.Errorf("%w: %w", ErrIRUnavailable, err)
+		}
+		return fmt.Errorf("%w: %w", ErrIRResultUnknown, err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxIRResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("%w: read response: %v", ErrIRResultUnknown, err)
+	}
+	if len(data) > maxIRResponseBytes {
+		return fmt.Errorf("%w: response exceeds 1 MB", ErrIRResultUnknown)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var failure struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(data, &failure)
+		return &IRControllerError{StatusCode: response.StatusCode, Code: failure.Error, Message: failure.Message}
+	}
+	if output == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, output); err != nil {
+		return fmt.Errorf("%w: decode response: %v", ErrIRResultUnknown, err)
+	}
+	return nil
+}
+
+// requestWasNotSent は、接続自体が成立しなかった（＝送信していない）エラーかを判定する。
+func requestWasNotSent(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH)
 }
 
 func (i *IR) doJSON(ctx context.Context, method, path string, input any, output any) error {

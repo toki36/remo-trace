@@ -15,7 +15,7 @@
 | Cloud Run | `remo-trace-front`（React Router の SSR）、`remo-trace-backend`（Go API） |
 | Cloud SQL | PostgreSQL 16（インスタンス `remo-trace-db`、DB `remo_trace`） |
 | Artifact Registry | Docker リポジトリ `remo-trace`（イメージは `front` / `backend`） |
-| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`tuya-access-id`、`tuya-secret-key` |
+| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`tuya-access-id`、`tuya-secret-key` |
 | Workload Identity Federation | 配備用 `github` プール / `github-oidc`、停止用 `github-stop` プール / `github-oidc-stop` |
 | サービスアカウント | 配備 `github-deploy`、停止 `github-stop`、実行 `remo-trace-runtime` |
 
@@ -104,7 +104,7 @@ DB ユーザーを作る（パスワードはチャット・リポジトリに�
 gcloud sql users create remo_trace --instance=remo-trace-db --password='...'
 ```
 
-Secret Manager に値を入れる。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
+Secret Manager に値を入れる前に、#149（issue-141）の変更と「1. 先行する資源だけを作る」の `-target` apply で秘密の「器」（`admin-password` を含む）が作成済みであること。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
 
 ```text
 postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require
@@ -115,12 +115,22 @@ gcloud secrets versions add database-url --data-file=-
 gcloud secrets versions add internal-api-key --data-file=-
 gcloud secrets versions add relay-token --data-file=-
 gcloud secrets versions add admin-session-secret --data-file=-
+gcloud secrets versions add admin-password --data-file=-
 # tuya を使う場合だけ
 gcloud secrets versions add tuya-access-id --data-file=-
 gcloud secrets versions add tuya-secret-key --data-file=-
 ```
 
 確認: `gcloud secrets versions list database-url` に有効な版があること。
+
+#### Secret 名 → 環境変数 → サービスの対応
+
+対応表は `infra/README.md` の「秘密名と環境変数の対応」を正とする（ここには重複して置かない）。`deploy-app.yml` の `--update-secrets` と Terraform の `secret_names` も同じ表に合わせる。
+
+- 現在 Cloud Run / deploy が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件（#141/#149）。
+- `tuya-access-id`・`tuya-secret-key` は秘密の「器」だけが作られ、現状の Terraform / deploy では backend に渡らない。実機の Tuya を使う場合は `cloud_run.tf` と `deploy-app.yml` に secret 参照を追加する。
+- recognition は家側で `GO_API_KEY`、home-relay は `RELAY_TOKEN` に同じ値を設定する（Secret Manager を直接は読まない）。
+
 
 ### 3.4 初回イメージの push
 

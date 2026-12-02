@@ -334,3 +334,84 @@ func TestMemoryClaimDetectionPrunesProcessedEventsOlderThanRetention(t *testing.
 		t.Fatalf("re-claim after retention = %+v, want not duplicate", reclaimed)
 	}
 }
+
+func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
+	repository := NewMemory(SeedData{})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+			ID:           fmt.Sprintf("ir-%d", i),
+			ControllerID: "main-ir",
+			Params:       []byte(`{"controllerId":"main-ir"}`),
+			CreatedAt:    now.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("EnqueueIRCommand() error = %v", err)
+		}
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 2, time.Minute, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 2 || claimed[0].ID != "ir-0" || claimed[1].ID != "ir-1" {
+		t.Fatalf("claimed = %+v, want ir-0 and ir-1 in order", claimed)
+	}
+	if claimed[0].Status != domain.IRCommandInProgress || claimed[0].Attempts != 1 {
+		t.Fatalf("claimed[0] = %+v, want IN_PROGRESS attempts=1", claimed[0])
+	}
+
+	// The first result is kept; a duplicate or stale attempt is rejected.
+	if err := repository.CompleteIRCommand(ctx, "ir-0", 1, true, "", now.Add(10*time.Second)); err != nil {
+		t.Fatalf("CompleteIRCommand() error = %v", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-0", 1, false, "late duplicate", now.Add(11*time.Second)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate CompleteIRCommand() error = %v, want ErrConflict", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-1", 2, true, "", now.Add(11*time.Second)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale attempt CompleteIRCommand() error = %v, want ErrConflict", err)
+	}
+
+	// Announce the send for ir-1: once the lease expires it must not be
+	// handed out again, while the unstarted ir-2 can be reclaimed.
+	if err := repository.StartIRCommand(ctx, "ir-1", 1, now.Add(12*time.Second)); err != nil {
+		t.Fatalf("StartIRCommand() error = %v", err)
+	}
+	if err := repository.StartIRCommand(ctx, "ir-1", 1, now.Add(13*time.Second)); err != nil {
+		t.Fatalf("StartIRCommand() repeated error = %v", err)
+	}
+	if err := repository.StartIRCommand(ctx, "ir-1", 2, now.Add(13*time.Second)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("StartIRCommand() stale attempt error = %v, want ErrConflict", err)
+	}
+	if err := repository.StartIRCommand(ctx, "ir-missing", 1, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("StartIRCommand() unknown id error = %v, want ErrNotFound", err)
+	}
+
+	// Another claim before expiry only sees ir-2.
+	second, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(20*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(second) != 1 || second[0].ID != "ir-2" {
+		t.Fatalf("second claim = %+v, want only ir-2", second)
+	}
+
+	// After expiry ir-1 (sent) is closed as unknown, while ir-2 (not sent) is
+	// safely handed out again.
+	expired, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(expired) != 1 || expired[0].ID != "ir-2" || expired[0].Attempts != 2 {
+		t.Fatalf("expired claim = %+v, want ir-2 with attempts=2", expired)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-1", 1, true, "", now.Add(3*time.Minute)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("CompleteIRCommand() on sent-expired error = %v, want ErrConflict", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-2", 2, true, "", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("CompleteIRCommand() for reclaimed command error = %v", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-missing", 1, true, "", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CompleteIRCommand() unknown id error = %v, want ErrNotFound", err)
+	}
+}

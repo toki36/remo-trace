@@ -18,7 +18,9 @@ const (
 	sessionCookieName = "remo_session"
 	// internalAPIKeyHeader は家の recognition が検出イベントを送る時の鍵。
 	internalAPIKeyHeader = "X-API-Key"
-	defaultSessionTTL    = 12 * time.Hour
+	// relayTokenHeader は家の中継役が IR コマンドを取得・報告する時の鍵。
+	relayTokenHeader  = "X-Relay-Token"
+	defaultSessionTTL = 12 * time.Hour
 )
 
 // AuthOptions は認証の設定。Password が空なら認証は無効（ローカル開発）。
@@ -28,6 +30,8 @@ type AuthOptions struct {
 	SessionSecret  string
 	SessionTTL     time.Duration
 	InternalAPIKey string
+	// RelayToken が空なら中継役向け API は無効（503）。
+	RelayToken string
 }
 
 // Enabled は画面ログインを要求するかどうか。
@@ -62,6 +66,21 @@ func (h *Handler) requireInternalAPIKey(next echo.HandlerFunc) echo.HandlerFunc 
 		provided := c.Request().Header.Get(internalAPIKeyHeader)
 		if !constantTimeEqual(provided, h.auth.InternalAPIKey) {
 			return echo.NewHTTPError(http.StatusUnauthorized, "invalid API key")
+		}
+		return next(c)
+	}
+}
+
+// requireRelayToken は家の中継役だけに IR コマンド API を許可する。
+// トークン未設定の環境では、誤って公開しないよう 503 で無効にする。
+func (h *Handler) requireRelayToken(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if h.auth.RelayToken == "" {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "home relay is not configured")
+		}
+		provided := c.Request().Header.Get(relayTokenHeader)
+		if !constantTimeEqual(provided, h.auth.RelayToken) {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid relay token")
 		}
 		return next(c)
 	}

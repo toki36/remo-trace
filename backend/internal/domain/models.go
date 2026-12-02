@@ -109,6 +109,34 @@ type CreateActionInput struct {
 	Params       json.RawMessage `json:"params"`
 }
 
+// IRCommandStatus は家の中継役が処理する赤外線命令の状態。
+type IRCommandStatus string
+
+const (
+	IRCommandPending    IRCommandStatus = "PENDING"
+	IRCommandInProgress IRCommandStatus = "IN_PROGRESS"
+	IRCommandDone       IRCommandStatus = "DONE"
+)
+
+// IRCommand は IR コントローラーに直接届かなかった赤外線命令。
+// Params は action の IR パラメータ（controllerId / signal / repeat）をそのまま保持する。
+type IRCommand struct {
+	ID             string          `json:"id"`
+	ControllerID   string          `json:"controllerId"`
+	ActionID       string          `json:"actionId,omitempty"`
+	ActionName     string          `json:"actionName,omitempty"`
+	Params         json.RawMessage `json:"params"`
+	Status         IRCommandStatus `json:"status"`
+	Attempts       int             `json:"attempts"`
+	LeaseExpiresAt *time.Time      `json:"leaseExpiresAt,omitempty"`
+	// StartedAt は中継役が送信を開始した時刻。未設定のままリースが切れた
+	// 命令は未送信なので再取得できる。
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
+}
+
 type CreateBindingInput struct {
 	CameraID string `json:"cameraId,omitempty"`
 	MotionID string `json:"motionId"`

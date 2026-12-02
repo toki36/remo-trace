@@ -37,7 +37,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 | A | **認証用の秘密が Cloud Run に渡っていない** | `infra/cloud_run.tf` の backend env は `DATABASE_URL`・`ALLOWED_ORIGINS`・`TUYA_DRY_RUN` のみ。`deploy-app.yml` も `--update-secrets "DATABASE_URL=..."` だけ | `ADMIN_PASSWORD` / `SESSION_SECRET` / `INTERNAL_API_KEY` / `AUTH_REQUIRED` が入らず、**backend は認証なしで公開される**（#134 の保護が効かない）→ #141 |
 | B | **`admin-password` の秘密が無い** | `infra/variables.tf` の `secret_names` に `admin-password` が無い（`admin-session-secret` はある） | 画面ログインのパスワードを Secret Manager から渡せない → #143 |
 | C | **`ALLOW_UNAUTHENTICATED` が front/backend 共通で、front 用の `roles/run.invoker` も無い** | `deploy-app.yml` は同じフラグで両サービスを公開/非公開にする。`infra/cloud_run.tf` に front 実行用 SA から backend への `roles/run.invoker` が無い | 片方だけ公開できない。front を公開して backend を閉じると、家の recognition・中継役が IAM トークンを持たず**届かなくなる**（#136 は `X-API-Key` / `X-Relay-Token` のみ）。front から非公開 backend を呼ぶ経路も未定義 → #142 |
-| D | **夜間停止に「朝の自動起動」が無い** | `deploy-stop.yml` の `schedule` は 23:00 の停止だけ。`start` は手動 | 設計・費用の「8 時間停止（月 487 時間稼働）」が成立せず、**実費は 24/7 に近づく**（次回 deploy は DB を起動する）→ #144 |
+| D | 夜間停止に「朝の自動起動」が無い（**#144 で対応済み**） | `deploy-stop.yml` に 07:00 JST（22:00 UTC）の起動を追加。DB を `ALWAYS` にして `RUNNABLE` を待ち、Cloud Run は min 0 のまま | 設計・費用の「8 時間停止（月 487 時間稼働）」の前提が成立する（概算・未確認） |
 | E | **Secret Manager の名前と env 名の対応が未定義** | 秘密は `internal-api-key` / `relay-token` / `admin-session-secret`、コードは `INTERNAL_API_KEY` / `RELAY_TOKEN` / `SESSION_SECRET` | 手作業で取り違えやすい。deploy の `--set-secrets` を決める必要がある → #146 |
 | F | **CI が infra / workflow / 中継役を検証しない** | `ci.yml` の 6 ジョブは backend・front・recognition・recognition-image・compose・micon。`terraform validate`・`actionlint`・`home-relay` の pytest が無い | 壊れた Terraform / workflow / 中継役がマージされても気づけない → #139 |
 | G | **front の `VITE_API_BASE_URL` build arg が残っている** | `front/Dockerfile` の `ARG VITE_API_BASE_URL=...`。ブラウザはもう使わない（#134 で同一オリジン化） | 実害はないが、設定を変えても効かないと誤解しやすい（任意）→ #140 |
@@ -50,7 +50,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
    - 家の recognition・中継役は Cloud Run の IAM 認証を持たない。**front と backend の両方をネットワーク的に公開（`--allow-unauthenticated`）し、backend はアプリの鍵で守る**のが現状で唯一成立する構成（C）。
    - backend を非公開にするなら、front 用の実行 SA に `roles/run.invoker` を付けたうえで、家側の 2 つにも ID トークンを持たせる必要がある（現状は未実装。#142 の範囲）。
 2. **朝の起動を自動化するか**（D）
-   - 8 時間停止を守るなら 07:00 JST の `start` を schedule に追加する（`production-nightly` を共用）。
+   - 8 時間停止のため、07:00 JST の `start` を schedule に追加済み（#144。`production-nightly` を共用し、concurrency で停止と直列化）。
    - 手動のままなら、費用は 24/7（約 $10.2/月）で見積もる。
 
 ### 2.4 #138（`docs/DEPLOY.md`）との突き合わせ
@@ -110,7 +110,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
     - 未ログインで `front/api/cameras` が 401。
     - 家の recognition を `GO_API_URL=https://<backend>/internal/detections`、`GO_API_KEY=<internal-api-key>` で起動し、検出が届く（backend は公開・鍵で認証）。
     - 中継役を `CLOUD_API_URL=https://<backend>`、`RELAY_TOKEN=<relay-token>` で起動し、赤外線が動く。
-14. 夜間運用: 8 時間停止にするなら朝の起動（#144）を追加してから `deploy-stop` を有効にする。手動運用なら 23:00 の停止だけが動く。
+14. 夜間運用: 23:00 JST の停止と 07:00 JST の起動（#144）が `production-nightly` で動く。8 時間停止の前提（月 約 487 時間稼働）は概算・未確認。手動運用に切り替える場合は schedule を無効化する。
 
 ### 終了・後片付け
 
@@ -122,7 +122,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 - **#141**: Cloud Run に認証用の秘密が渡っていない（A）。**公開前に必須**。
 - **#143**: `admin-password` の Secret 定義が無い（B）。**公開前に必須**。
 - **#142**: front/backend の公開フラグが共通・`roles/run.invoker` が無い（C）。**公開前に必須**。
-- **#144**: 夜間停止に朝の自動起動が無い（D）。8 時間運用の前提。
+- **#144**: 夜間停止に朝の自動起動が無い（D）。→ 07:00 JST の起動を追加済み。
 - **#146**: Secret 名と環境変数名の対応表が無い（E）。
 - **#139**: CI が Terraform・deploy workflow・home-relay を検証しない（F）。
 - **#140**: 未使用の `VITE_API_BASE_URL` build arg（G、任意）。

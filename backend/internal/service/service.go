@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -102,6 +103,9 @@ func (s *Service) ProcessDetection(ctx context.Context, event domain.DetectionEv
 	if err := s.executor.Execute(ctx, *claim.Action); err != nil {
 		log.Status = domain.LogFailed
 		log.ErrorMessage = err.Error()
+		if s.enqueueIRCommandForRelay(ctx, *claim.Action, err) {
+			log.ErrorMessage = "queued for home relay: " + err.Error()
+		}
 	} else {
 		log.Status = domain.LogSuccess
 	}
@@ -135,6 +139,10 @@ func (s *Service) ExecuteAction(ctx context.Context, actionID string) (ExecuteRe
 		log.ErrorMessage = executionErr.Error()
 		result.Success = false
 		result.Message = executionErr.Error()
+		if s.enqueueIRCommandForRelay(ctx, action, executionErr) {
+			log.ErrorMessage = "queued for home relay: " + executionErr.Error()
+			result.Message = "コントローラーに届かないため、中継役のキューに保存しました"
+		}
 	} else {
 		log.Status = domain.LogSuccess
 	}
@@ -147,6 +155,31 @@ func (s *Service) ExecuteAction(ctx context.Context, actionID string) (ExecuteRe
 		return result, executionErr
 	}
 	return result, nil
+}
+
+// enqueueIRCommandForRelay は IR コントローラーに届かなかった命令を保存する。
+// 「届かない」（ErrIRUnavailable）だけを対象にし、busy や設定不備は従来どおり
+// エラーとして扱う。保存できたら true。
+func (s *Service) enqueueIRCommandForRelay(ctx context.Context, action domain.Action, cause error) bool {
+	if action.ProviderType != domain.ProviderESP32IR || !errors.Is(cause, executor.ErrIRUnavailable) {
+		return false
+	}
+	var params executor.IRParams
+	if err := json.Unmarshal(action.Params, &params); err != nil {
+		return false
+	}
+	id, err := domain.NewID("ir")
+	if err != nil {
+		return false
+	}
+	_, err = s.store.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           id,
+		ControllerID: params.ControllerID,
+		ActionID:     action.ID,
+		ActionName:   action.Name,
+		Params:       action.Params,
+	})
+	return err == nil
 }
 
 func (s *Service) publishLog(log *domain.ActionLog) {

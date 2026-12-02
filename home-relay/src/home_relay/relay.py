@@ -1,0 +1,165 @@
+"""Polling loop that executes claimed IR commands exactly once."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import deque
+from threading import Event
+
+from .clients import CloudError, IRController, RelayCloud
+from .config import Settings
+
+logger = logging.getLogger(__name__)
+
+# start の応答だけ失われた場合に、同じリース内で送信前の状態を確認し直す回数。
+START_ATTEMPTS = 3
+START_RETRY_SECONDS = 0.2
+
+
+class HomeRelay:
+    """Claims cloud commands, sends them locally, and reports the result.
+
+    - One command is claimed at a time by the backend lease, so another relay
+      cannot run it concurrently.
+    - Recently seen command IDs are remembered, so a repeated claim is not
+      executed twice.
+    - Failed result reports are kept in a bounded queue and retried before the
+      next claim; the command itself is not lost while the cloud is down.
+    """
+
+    def __init__(self, cloud: RelayCloud, ir: IRController, settings: Settings) -> None:
+        self._cloud = cloud
+        self._ir = ir
+        self._settings = settings
+        self._seen: deque[str] = deque()
+        self._seen_set: set[str] = set()
+        self._pending_results: deque[tuple[str, int, bool, str]] = deque()
+
+    @property
+    def pending_result_count(self) -> int:
+        return len(self._pending_results)
+
+    def run_once(self) -> int:
+        """Flush old results, claim a batch, execute it, and report each result."""
+        self._flush_pending_results()
+        free_slots = (
+            self._settings.max_pending_results - len(self._pending_results)
+        )
+        if free_slots <= 0:
+            # Keep the results we have before taking more work; dropping them
+            # would let the same command be claimed and sent again.
+            logger.warning("result queue is full; not claiming new commands")
+            return 0
+        limit = min(self._settings.claim_limit, free_slots)
+        commands = self._cloud.claim(self._settings.controller_id, limit)
+        executed = 0
+        for command in commands:
+            command_id = str(command.get("id") or "")
+            if not command_id:
+                logger.warning("claimed command without id; skipping")
+                continue
+            if command_id in self._seen_set:
+                # A lease should prevent this. Sending again would double-execute,
+                # so leave the original result untouched.
+                logger.warning("command %s was claimed again; skipping", command_id)
+                continue
+
+            attempt = int(command.get("attempts") or 0)
+            if attempt <= 0:
+                logger.error("command %s has no attempt number; skipping", command_id)
+                continue
+
+            params = command.get("params")
+            if not isinstance(params, dict):
+                self._report(command_id, attempt, False, "command params are missing")
+                self._remember(command_id)
+                continue
+
+            # Announce the send first. The backend makes start idempotent, so a
+            # lost response can be retried within the same lease; only then do
+            # we send. If every attempt fails, do not send and let the lease
+            # expire (the backend re-queues commands that never started).
+            if not self._announce_start(command_id, attempt):
+                continue
+
+            try:
+                self._ir.send(params)
+                success, error = True, ""
+            except Exception as exc:  # noqa: BLE001 - every send failure is reported
+                success, error = False, str(exc)
+            self._remember(command_id)
+            self._report(command_id, attempt, success, error)
+            executed += 1
+        return executed
+
+    def run_forever(self, stop: Event) -> None:
+        """Poll forever, backing off when the cloud is unreachable."""
+        backoff = self._settings.poll_interval_seconds
+        while not stop.is_set():
+            try:
+                executed = self.run_once()
+                if executed:
+                    logger.info("executed %d command(s)", executed)
+                backoff = self._settings.poll_interval_seconds
+                stop.wait(backoff)
+            except CloudError as exc:
+                logger.warning("cloud unavailable: %s; retrying in %.1fs", exc, backoff)
+                stop.wait(backoff)
+                backoff = min(backoff * 2, self._settings.max_backoff_seconds)
+
+    def _report(
+        self, command_id: str, attempt: int, success: bool, error: str
+    ) -> None:
+        try:
+            self._cloud.report(command_id, attempt, success, error)
+        except CloudError as exc:
+            if exc.status in (404, 409):
+                # Already completed (or no such command): retrying cannot change
+                # the result, so stop occupying a result slot.
+                logger.info("result for %s is final (HTTP %s); not retrying", command_id, exc.status)
+                return
+            logger.warning("result for %s not delivered: %s", command_id, exc)
+            self._pending_results.append((command_id, attempt, success, error))
+
+    def _announce_start(self, command_id: str, attempt: int) -> bool:
+        for remaining in range(START_ATTEMPTS):
+            try:
+                self._cloud.start(command_id, attempt)
+                return True
+            except CloudError as exc:
+                if exc.status in (404, 409):
+                    logger.warning(
+                        "start for %s was rejected (HTTP %s); not sending",
+                        command_id,
+                        exc.status,
+                    )
+                    return False
+                logger.warning("could not announce send for %s: %s", command_id, exc)
+                if remaining + 1 < START_ATTEMPTS:
+                    time.sleep(START_RETRY_SECONDS)
+        return False
+
+    def _flush_pending_results(self) -> None:
+        while self._pending_results:
+            command_id, attempt, success, error = self._pending_results[0]
+            try:
+                self._cloud.report(command_id, attempt, success, error)
+            except CloudError as exc:
+                if exc.status in (404, 409):
+                    logger.info(
+                        "pending result for %s is final (HTTP %s); dropping",
+                        command_id,
+                        exc.status,
+                    )
+                    self._pending_results.popleft()
+                    continue
+                return
+            self._pending_results.popleft()
+
+    def _remember(self, command_id: str) -> None:
+        self._seen.append(command_id)
+        self._seen_set.add(command_id)
+        while len(self._seen) > self._settings.seen_history:
+            old = self._seen.popleft()
+            self._seen_set.discard(old)
