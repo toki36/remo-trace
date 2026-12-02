@@ -1,0 +1,154 @@
+variable "project_id" {
+  type        = string
+  description = "GCP のプロジェクト ID。軍曹が用意する。"
+}
+
+variable "billing_account" {
+  type        = string
+  description = "予算通知に使う請求アカウント ID（例: 012345-6789AB-CDEF01）。"
+}
+
+variable "region" {
+  type        = string
+  default     = "asia-northeast1"
+  description = "Cloud Run・Cloud SQL・Artifact Registry を置くリージョン。"
+}
+
+variable "artifact_repository_id" {
+  type        = string
+  default     = "remo-trace"
+  description = "Artifact Registry の Docker リポジトリ ID。"
+}
+
+variable "image_tag" {
+  type        = string
+  default     = "latest"
+  description = "deploy workflow が push するイメージタグ（コミット SHA を想定）。"
+}
+
+variable "front_image" {
+  type        = string
+  default     = ""
+  description = "front のイメージ。空なら Artifact Registry の front:<image_tag> を使う。"
+}
+
+variable "backend_image" {
+  type        = string
+  default     = ""
+  description = "backend のイメージ。空なら Artifact Registry の backend:<image_tag> を使う。"
+}
+
+variable "front_service_name" {
+  type        = string
+  default     = "remo-trace-front"
+  description = "Cloud Run の front サービス名。"
+}
+
+variable "backend_service_name" {
+  type        = string
+  default     = "remo-trace-backend"
+  description = "Cloud Run の backend サービス名。"
+}
+
+variable "cloud_run_allow_unauthenticated" {
+  type        = bool
+  default     = true
+  description = "Cloud Run を未認証で呼べるようにするか。認証（#123）で backend を閉じる想定。"
+}
+
+variable "allowed_origins" {
+  type        = string
+  default     = ""
+  description = "backend の CORS 許可オリジン（カンマ区切り）。apply 後に front の URL を入れる。"
+}
+
+variable "tuya_dry_run" {
+  type        = bool
+  default     = true
+  description = "Tuya を実機で使わない間は true。"
+}
+
+variable "database_tier" {
+  type        = string
+  default     = "db-f1-micro"
+  description = "Cloud SQL のマシンタイプ（デモ用の最小）。"
+}
+
+variable "database_disk_size_gb" {
+  type        = number
+  default     = 10
+  description = "Cloud SQL の SSD 容量（GB）。"
+}
+
+variable "database_name" {
+  type        = string
+  default     = "remo_trace"
+  description = "アプリが使うデータベース名。DB ユーザーは軍曹が手で作る。"
+}
+
+variable "database_instance_name" {
+  type        = string
+  default     = "remo-trace-db"
+  description = "Cloud SQL インスタンス名（プロジェクト内で一意）。"
+}
+
+variable "deletion_protection" {
+  type        = bool
+  default     = true
+  description = "Cloud SQL / Cloud Run の削除保護。停止は DB の停止で行い、削除はしない想定。"
+}
+
+variable "secret_names" {
+  type        = list(string)
+  description = "Secret Manager に用意する秘密の名前だけ（値は入れない）。"
+  default = [
+    "database-url",
+    "internal-api-key",
+    "relay-token",
+    "admin-session-secret",
+    "tuya-access-id",
+    "tuya-secret-key",
+  ]
+}
+
+variable "budget_amount_usd" {
+  type        = number
+  default     = 20
+  description = "月額予算（USD）。"
+}
+
+variable "budget_threshold_percents" {
+  type        = list(number)
+  default     = [0.5, 0.9, 1.0]
+  description = "予算の通知しきい値（割合）。0.5 なら 50%。"
+}
+
+variable "github_repository" {
+  type        = string
+  default     = "toki36/remo-trace"
+  description = "WIF で許可する GitHub リポジトリ（owner/name）。"
+}
+
+variable "github_deploy_service_account_id" {
+  type        = string
+  default     = "github-deploy"
+  description = "GitHub Actions が impersonate するサービスアカウントの ID。"
+}
+
+variable "runtime_service_account_id" {
+  type        = string
+  default     = "remo-trace-runtime"
+  description = "Cloud Run が使う実行用サービスアカウントの ID。"
+}
+
+variable "workload_identity_pool_id" {
+  type        = string
+  default     = "github"
+  description = "Workload Identity Pool の ID。"
+}
+
+variable "workload_identity_provider_id" {
+  type        = string
+  default     = "github-oidc"
+  description = "Workload Identity Provider の ID。"
+}
