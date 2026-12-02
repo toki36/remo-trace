@@ -215,39 +215,35 @@ func TestLoginLimiterBlocksResetsAndExpires(t *testing.T) {
 	limiter := newLoginLimiter(5, 5*time.Minute, func() time.Time { return now })
 
 	for attempt := 1; attempt <= 4; attempt++ {
-		if wait := limiter.recordFailure("192.0.2.1", now); wait != 0 {
+		if wait := limiter.recordFailure(now); wait != 0 {
 			t.Fatalf("failure %d wait = %v, want 0", attempt, wait)
 		}
 	}
-	if wait := limiter.recordFailure("192.0.2.1", now); wait <= 0 {
+	if wait := limiter.recordFailure(now); wait <= 0 {
 		t.Fatalf("5th failure wait = %v, want blocking", wait)
 	}
-	if wait := limiter.retryAfter("192.0.2.1", now); wait <= 0 {
+	if wait := limiter.retryAfter(now); wait <= 0 {
 		t.Fatalf("retryAfter = %v, want blocking", wait)
 	}
-	// 別の IP は独立している。
-	if wait := limiter.retryAfter("192.0.2.2", now); wait != 0 {
-		t.Fatalf("other IP retryAfter = %v, want 0", wait)
-	}
 	// 成功時はリセットされる。
-	limiter.reset("192.0.2.1")
-	if wait := limiter.retryAfter("192.0.2.1", now); wait != 0 {
+	limiter.reset()
+	if wait := limiter.retryAfter(now); wait != 0 {
 		t.Fatalf("retryAfter after reset = %v, want 0", wait)
 	}
-	if wait := limiter.recordFailure("192.0.2.1", now); wait != 0 {
+	if wait := limiter.recordFailure(now); wait != 0 {
 		t.Fatalf("failure after reset wait = %v, want 0", wait)
 	}
 
-	// 期限が過ぎると解除され、記録も掃除される。
+	// 期限が過ぎると解除され、記録は残らない（記録は常に 1 件）。
 	now = now.Add(5*time.Minute + time.Second)
-	if wait := limiter.retryAfter("192.0.2.1", now); wait != 0 {
+	if wait := limiter.retryAfter(now); wait != 0 {
 		t.Fatalf("retryAfter after window = %v, want 0", wait)
 	}
 	limiter.mu.Lock()
-	remaining := len(limiter.attempts)
+	count := limiter.count
 	limiter.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("limiter kept %d expired entries, want 0", remaining)
+	if count != 0 {
+		t.Fatalf("limiter kept %d failures after the window, want 0", count)
 	}
 }
 
@@ -259,14 +255,19 @@ func TestLoginRateLimitBlocksAfterRepeatedFailures(t *testing.T) {
 	})
 	client := server.Client()
 
+	// IP を名乗るヘッダーを変えても、全体の制限は回避できない。
 	for attempt := 1; attempt < loginFailureLimit; attempt++ {
-		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, nil)
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+			"X-Forwarded-For": "203.0.113." + strconv.Itoa(attempt),
+		})
 		if response.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("failure %d status = %d, want 401", attempt, response.StatusCode)
 		}
 	}
 
-	blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, nil)
+	blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.99",
+	})
 	if blocked.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("limited status = %d, want 429", blocked.StatusCode)
 	}

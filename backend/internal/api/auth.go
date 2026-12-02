@@ -39,79 +39,68 @@ type AuthOptions struct {
 	RelayToken string
 }
 
-// loginAttempt は 1 つの IP の失敗回数と、数え始めた時刻。
-type loginAttempt struct {
+// loginLimiter はログイン失敗を全体で数える（メモリ内だけ・記録は 1 件）。
+// IP ごとに分けると X-Forwarded-For の偽装で回避できるため、全体制限にする。
+// 分散環境ではインスタンスごとに別々に数える（外部ストアは使わない）。
+type loginLimiter struct {
+	mu          sync.Mutex
+	max         int
+	window      time.Duration
+	now         func() time.Time
 	count       int
 	windowStart time.Time
 }
 
-// loginLimiter はログイン失敗を IP ごとに数える（メモリ内だけ）。
-// 分散環境ではインスタンスごとに別々に数える（外部ストアは使わない）。
-type loginLimiter struct {
-	mu       sync.Mutex
-	attempts map[string]*loginAttempt
-	max      int
-	window   time.Duration
-	now      func() time.Time
-}
-
 func newLoginLimiter(max int, window time.Duration, now func() time.Time) *loginLimiter {
-	return &loginLimiter{
-		attempts: make(map[string]*loginAttempt),
-		max:      max,
-		window:   window,
-		now:      now,
-	}
+	return &loginLimiter{max: max, window: window, now: now}
 }
 
-// pruneLocked は期限切れの記録を消す（メモリを増やし続けない）。
-func (l *loginLimiter) pruneLocked(now time.Time) {
-	for key, attempt := range l.attempts {
-		if now.Sub(attempt.windowStart) >= l.window {
-			delete(l.attempts, key)
-		}
+// expireLocked はウィンドウが過ぎていれば記録を消す（記録は常に 1 件）。
+func (l *loginLimiter) expireLocked(now time.Time) {
+	if l.count > 0 && now.Sub(l.windowStart) >= l.window {
+		l.count = 0
+		l.windowStart = time.Time{}
 	}
 }
 
 // retryAfter は制限中なら残り時間、そうでなければ 0 を返す。
-func (l *loginLimiter) retryAfter(key string, now time.Time) time.Duration {
+func (l *loginLimiter) retryAfter(now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pruneLocked(now)
-	attempt := l.attempts[key]
-	if attempt == nil || attempt.count < l.max {
+	l.expireLocked(now)
+	if l.count < l.max {
 		return 0
 	}
-	remaining := attempt.windowStart.Add(l.window).Sub(now)
+	remaining := l.windowStart.Add(l.window).Sub(now)
 	if remaining <= 0 {
-		delete(l.attempts, key)
+		l.count = 0
+		l.windowStart = time.Time{}
 		return 0
 	}
 	return remaining
 }
 
 // recordFailure は失敗を 1 回記録し、制限中なら残り時間を返す。
-func (l *loginLimiter) recordFailure(key string, now time.Time) time.Duration {
+func (l *loginLimiter) recordFailure(now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pruneLocked(now)
-	attempt := l.attempts[key]
-	if attempt == nil {
-		attempt = &loginAttempt{windowStart: now}
-		l.attempts[key] = attempt
+	l.expireLocked(now)
+	if l.count == 0 {
+		l.windowStart = now
 	}
-	attempt.count++
-	if attempt.count < l.max {
+	l.count++
+	if l.count < l.max {
 		return 0
 	}
-	return attempt.windowStart.Add(l.window).Sub(now)
+	return l.windowStart.Add(l.window).Sub(now)
 }
 
 // reset はログイン成功時に失敗回数を消す。
-func (l *loginLimiter) reset(key string) {
+func (l *loginLimiter) reset() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.attempts, key)
+	l.count = 0
+	l.windowStart = time.Time{}
 }
 
 // Enabled は画面ログインを要求するかどうか。
@@ -189,21 +178,17 @@ func (h *Handler) login(c echo.Context) error {
 		return err
 	}
 	now := time.Now()
-	key := c.RealIP()
-	if key == "" {
-		key = "unknown"
-	}
 	// 制限中は正しいパスワードでも 429 を優先する（総当たりの試行を減らす）。
-	if wait := h.loginLimiter.retryAfter(key, now); wait > 0 {
+	if wait := h.loginLimiter.retryAfter(now); wait > 0 {
 		return tooManyLoginAttempts(c, wait)
 	}
 	if !constantTimeEqual(input.Password, h.auth.Password) {
-		if wait := h.loginLimiter.recordFailure(key, now); wait > 0 {
+		if wait := h.loginLimiter.recordFailure(now); wait > 0 {
 			return tooManyLoginAttempts(c, wait)
 		}
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid password")
 	}
-	h.loginLimiter.reset(key)
+	h.loginLimiter.reset()
 	expires := now.Add(h.auth.ttl())
 	mac := hmac.New(sha256.New, []byte(h.auth.SessionSecret))
 	mac.Write([]byte(strconv.FormatInt(expires.Unix(), 10)))
