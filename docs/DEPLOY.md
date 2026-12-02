@@ -127,8 +127,7 @@ gcloud secrets versions add tuya-secret-key --data-file=-
 
 対応表は `infra/README.md` の「秘密名と環境変数の対応」を正とする（ここには重複して置かない）。`deploy-app.yml` の `--update-secrets` と Terraform の `secret_names` も同じ表に合わせる。
 
-- 現在 Cloud Run / deploy が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件（#141/#149）。
-- `tuya-access-id`・`tuya-secret-key` は秘密の「器」だけが作られ、現状の Terraform / deploy では backend に渡らない。実機の Tuya を使う場合は `cloud_run.tf` と `deploy-app.yml` に secret 参照を追加する。
+- Cloud Run / deploy が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token`・`tuya-access-id`・`tuya-secret-key` の7件（#141/#149/#160）。`TUYA_REGION` と `TUYA_DRY_RUN` は通常の env で渡す。
 - recognition は家側で `GO_API_KEY`、home-relay は `RELAY_TOKEN` に同じ値を設定する（Secret Manager を直接は読まない）。
 
 

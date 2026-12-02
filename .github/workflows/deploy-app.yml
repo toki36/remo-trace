@@ -6,6 +6,7 @@
 # - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, ARTIFACT_REPOSITORY,
 #   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
 #   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
+#   TUYA_REGION,
 #   FRONT_ALLOW_UNAUTHENTICATED / BACKEND_ALLOW_UNAUTHENTICATED（既定は両方 false）
 #   - 前提: 認証（#134）と秘密参照（#141）が入ったイメージ・設定で実行する。
 #     秘密が揃うまでは両方 false のままにする。
@@ -55,6 +56,7 @@ env:
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
+  TUYA_REGION: ${{ vars.TUYA_REGION || 'us' }}
   FRONT_ALLOW_UNAUTHENTICATED: ${{ vars.FRONT_ALLOW_UNAUTHENTICATED || 'false' }}
   BACKEND_ALLOW_UNAUTHENTICATED: ${{ vars.BACKEND_ALLOW_UNAUTHENTICATED || 'false' }}
   IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
@@ -140,12 +142,14 @@ jobs:
           # 認証用の env と秘密（#141）。秘密名は infra/variables.tf の secret_names と同じ。
           # 値は Secret Manager から渡す（--update-secrets）。AUTH_REQUIRED=true で
           # 秘密が欠けていれば backend は起動しない（安全側）。
-          env_vars="TUYA_DRY_RUN=${TUYA_DRY_RUN},AUTH_REQUIRED=true"
+          env_vars="TUYA_DRY_RUN=${TUYA_DRY_RUN},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
           secret_vars="DATABASE_URL=database-url:latest"
           secret_vars="${secret_vars},ADMIN_PASSWORD=admin-password:latest"
           secret_vars="${secret_vars},SESSION_SECRET=admin-session-secret:latest"
           secret_vars="${secret_vars},INTERNAL_API_KEY=internal-api-key:latest"
           secret_vars="${secret_vars},RELAY_TOKEN=relay-token:latest"
+          secret_vars="${secret_vars},TUYA_ACCESS_ID=tuya-access-id:latest"
+          secret_vars="${secret_vars},TUYA_SECRET_KEY=tuya-secret-key:latest"
           if [ -n "${front_url}" ]; then
             env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
           fi

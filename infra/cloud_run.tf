@@ -8,6 +8,9 @@ locals {
     SESSION_SECRET   = "admin-session-secret"
     INTERNAL_API_KEY = "internal-api-key"
     RELAY_TOKEN      = "relay-token"
+    # 実機の Tuya を使う場合の認証情報。器は secret_names が作る。
+    TUYA_ACCESS_ID  = "tuya-access-id"
+    TUYA_SECRET_KEY = "tuya-secret-key"
   }
 }
 
@@ -88,6 +91,11 @@ resource "google_cloud_run_v2_service" "backend" {
       env {
         name  = "ALLOWED_ORIGINS"
         value = var.allowed_origins
+      }
+
+      env {
+        name  = "TUYA_REGION"
+        value = var.tuya_region
       }
 
       env {

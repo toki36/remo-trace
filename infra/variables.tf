@@ -68,6 +68,17 @@ variable "allowed_origins" {
   description = "backend の CORS 許可オリジン（カンマ区切り）。apply 後に front の URL を入れる。"
 }
 
+variable "tuya_region" {
+  type        = string
+  description = "Tuya のデータセンター（jp/us/eu/cn/in）。実機で使う場合に合わせる。"
+  default     = "us"
+
+  validation {
+    condition     = contains(["jp", "us", "eu", "cn", "in"], var.tuya_region)
+    error_message = "tuya_region must be one of jp, us, eu, cn, in."
+  }
+}
+
 variable "tuya_dry_run" {
   type        = bool
   default     = true
