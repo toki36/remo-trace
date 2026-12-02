@@ -248,3 +248,51 @@ func TestPostgresListLogsBeforePagesWithoutDuplicates(t *testing.T) {
 		t.Fatalf("ListLogsBefore(unknown) error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestPostgresPrunesProcessedEventsOlderThanRetention(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	if _, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	event := domain.DetectionEvent{EventID: "event-pg-retained", CameraID: "demo-camera-1", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now}
+	if _, err := repository.ClaimDetection(ctx, event, 0, now); err != nil {
+		t.Fatalf("first ClaimDetection() error = %v", err)
+	}
+
+	withinDay, err := repository.ClaimDetection(ctx, event, 0, now.Add(23*time.Hour))
+	if err != nil || !withinDay.Duplicate {
+		t.Fatalf("claim within 24h = %+v, error = %v, want duplicate", withinDay, err)
+	}
+
+	next := event
+	next.EventID = "event-pg-next"
+	if _, err := repository.ClaimDetection(ctx, next, 0, now.Add(25*time.Hour)); err != nil {
+		t.Fatalf("ClaimDetection(25h later) error = %v", err)
+	}
+	var count int
+	if err := repository.pool.QueryRow(ctx, `SELECT count(*) FROM processed_events`).Scan(&count); err != nil {
+		t.Fatalf("count processed_events: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("processed_events count = %d, want 1 (old record pruned)", count)
+	}
+	var exists bool
+	if err := repository.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM processed_events WHERE event_id = $1)`, event.EventID).Scan(&exists); err != nil {
+		t.Fatalf("check retained event: %v", err)
+	}
+	if exists {
+		t.Fatalf("processed_events still contains %q", event.EventID)
+	}
+
+	reclaimed, err := repository.ClaimDetection(ctx, event, 0, now.Add(25*time.Hour))
+	if err != nil {
+		t.Fatalf("re-claim after retention error = %v", err)
+	}
+	if reclaimed.Duplicate {
+		t.Fatalf("re-claim after retention = %+v, want not duplicate", reclaimed)
+	}
+}

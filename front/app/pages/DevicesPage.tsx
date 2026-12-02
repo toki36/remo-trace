@@ -120,7 +120,7 @@ export function DevicesPage() {
           justifyContent: "space-between",
         }}
       >
-        <Title level={3} style={{ margin: 0 }}>
+        <Title level={1} style={{ margin: 0, fontSize: 24 }}>
           Devices
         </Title>
         <Button

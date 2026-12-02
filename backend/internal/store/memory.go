@@ -18,7 +18,7 @@ type Memory struct {
 	actions      map[string]domain.Action
 	bindings     map[string]domain.MotionBinding
 	logs         []domain.ActionLog
-	processed    map[string]struct{}
+	processed    map[string]time.Time
 	lastExecuted map[string]time.Time
 }
 
@@ -29,7 +29,7 @@ func NewMemory(seed SeedData) *Memory {
 		appliances:   make(map[string]domain.Appliance),
 		actions:      make(map[string]domain.Action),
 		bindings:     make(map[string]domain.MotionBinding),
-		processed:    make(map[string]struct{}),
+		processed:    make(map[string]time.Time),
 		lastExecuted: make(map[string]time.Time),
 	}
 	for _, value := range seed.Cameras {
@@ -276,10 +276,16 @@ func (m *Memory) ApplianceByID(_ context.Context, id string) (domain.Appliance, 
 func (m *Memory) ClaimDetection(_ context.Context, event domain.DetectionEvent, cooldown time.Duration, now time.Time) (domain.DetectionClaim, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	cutoff := now.Add(-processedEventRetention)
+	for eventID, receivedAt := range m.processed {
+		if receivedAt.Before(cutoff) {
+			delete(m.processed, eventID)
+		}
+	}
 	if _, exists := m.processed[event.EventID]; exists {
 		return domain.DetectionClaim{Duplicate: true}, nil
 	}
-	m.processed[event.EventID] = struct{}{}
+	m.processed[event.EventID] = now
 
 	camera, cameraOK := m.cameras[event.CameraID]
 	var motion domain.Motion
