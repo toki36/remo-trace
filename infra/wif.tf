@@ -1,24 +1,56 @@
 # GitHub Actions からの鍵なし認証（Workload Identity Federation）。
+# 手動配備（deploy-app.yml）と停止（deploy-stop.yml）で認証主体と権限を分ける。
 # 鍵ファイルは作らない。
 resource "google_iam_workload_identity_pool" "github" {
   workload_identity_pool_id = var.workload_identity_pool_id
   display_name              = "GitHub Actions"
 }
 
-resource "google_iam_workload_identity_pool_provider" "github" {
+# 手動配備用。deploy-app.yml の workflow だけがトークンを交換できる。
+resource "google_iam_workload_identity_pool_provider" "deploy" {
   workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
   workload_identity_pool_provider_id = var.workload_identity_provider_id
-  display_name                       = "GitHub OIDC"
+  display_name                       = "GitHub OIDC (deploy)"
   attribute_mapping = {
     "google.subject"       = "assertion.sub"
     "attribute.repository" = "assertion.repository"
   }
-  # 指定したリポジトリの workflow だけがトークンを交換できる。
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.workflow_ref.startsWith(\"${var.github_repository}/.github/workflows/deploy-app.yml@\")"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
+}
+
+# 夜間・手動停止用。deploy-stop.yml の workflow だけがトークンを交換できる。
+resource "google_iam_workload_identity_pool_provider" "stop" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = var.stop_workload_identity_provider_id
+  display_name                       = "GitHub OIDC (stop)"
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+  }
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.workflow_ref.startsWith(\"${var.github_repository}/.github/workflows/deploy-stop.yml@\")"
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+# Cloud SQL の起動・停止と Cloud Run の最小インスタンス変更だけの custom role。
+# 配備（run.admin / artifactregistry.writer）は含めない。
+resource "google_project_iam_custom_role" "stop" {
+  role_id     = var.nightly_stop_role_id
+  title       = "remo-trace stop/start"
+  description = "Cloud SQL の起動・停止と Cloud Run の最小インスタンス変更だけ"
+  permissions = [
+    "cloudsql.instances.get",
+    "cloudsql.instances.update",
+    "run.services.get",
+    "run.services.update",
+    "run.operations.get",
+  ]
 }
 
 resource "google_service_account" "deployer" {
@@ -26,8 +58,19 @@ resource "google_service_account" "deployer" {
   display_name = "GitHub Actions deploy"
 }
 
+resource "google_service_account" "stopper" {
+  account_id   = var.stop_service_account_id
+  display_name = "GitHub Actions stop/start"
+}
+
 resource "google_service_account_iam_member" "deployer_wif" {
   service_account_id = google_service_account.deployer.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+}
+
+resource "google_service_account_iam_member" "stopper_wif" {
+  service_account_id = google_service_account.stopper.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
 }
@@ -39,17 +82,24 @@ resource "google_project_iam_member" "deployer_run_admin" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
-# 夜間・手動の stop で Cloud SQL を停止するため（deploy-stop.yml）。
-resource "google_project_iam_member" "deployer_cloudsql_admin" {
-  project = var.project_id
-  role    = "roles/cloudsql.admin"
-  member  = "serviceAccount:${google_service_account.deployer.email}"
-}
-
 resource "google_project_iam_member" "deployer_artifact_writer" {
   project = var.project_id
   role    = "roles/artifactregistry.writer"
   member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# 配備前に停止中の DB を起動するための最小権限（custom role）。
+resource "google_project_iam_member" "deployer_stop_role" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.stop.name
+  member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# 停止用 SA は custom role だけを持つ（配備権限は渡さない）。
+resource "google_project_iam_member" "stopper_stop_role" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.stop.name
+  member  = "serviceAccount:${google_service_account.stopper.email}"
 }
 
 # Cloud Run サービスに実行用 SA を指定するため（対象は実行用 SA だけに限定）。

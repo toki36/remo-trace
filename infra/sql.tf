@@ -17,6 +17,8 @@ resource "google_sql_database_instance" "main" {
     ip_configuration {
       ipv4_enabled    = false
       private_network = google_compute_network.db.id
+      # 暗号化されていない接続を拒否する（設計 §4.2 の sslmode=require に対応）。
+      ssl_mode = "ENCRYPTED_ONLY"
     }
 
     # 03:00 JST（18:00 UTC）に自動バックアップ。

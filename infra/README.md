@@ -83,10 +83,10 @@ DB ユーザーを作る（パスワードはチャット・リポジトリに�
 gcloud sql users create remo_trace --instance=remo-trace-db --password='...'
 ```
 
-秘密の値を入れる。`database-url` は**プライベート IP の TCP 接続**にする（パスワードは URL エンコードする）。
+秘密の値を入れる。`database-url` は**プライベート IP の TCP 接続**にし、TLS を必須にする（Cloud SQL 側も `ssl_mode = "ENCRYPTED_ONLY"`。パスワードは URL エンコードする）。
 
 ```text
-postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=disable
+postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require
 ```
 
 ```bash
@@ -135,7 +135,9 @@ terraform apply
 
 ## 権限
 
-- deploy 用 SA: `run.admin`、`artifactregistry.writer`、`cloudsql.admin`（stop 用）、実行用 SA に限定した `iam.serviceAccountUser`。
+- deploy 用 SA（`github-deploy`）: `run.admin`、`artifactregistry.writer`、実行用 SA に限定した `iam.serviceAccountUser`、Cloud SQL の起動確認用の最小権限（custom role）。
+- 夜間・手動停止用 SA（`github-stop`）: Cloud SQL の get/update と Cloud Run の get/update だけの custom role。配備権限は持たない。
+- WIF は deploy 用と stop 用で provider を分け、`workflow_ref`（deploy-app.yml / deploy-stop.yml）で信頼条件を分ける。
 - 実行用 SA: `cloudsql.client`、`secretmanager.secretAccessor`、`logging.logWriter`。
 - 認証（#123）で backend を非公開にする場合、`cloud_run_allow_unauthenticated = false` のまま呼び出し元の権限を設定する。
 

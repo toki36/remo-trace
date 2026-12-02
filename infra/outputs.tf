@@ -34,6 +34,16 @@ output "deploy_service_account_email" {
 }
 
 output "workload_identity_provider" {
-  value       = google_iam_workload_identity_pool_provider.github.name
+  value       = google_iam_workload_identity_pool_provider.deploy.name
   description = "deploy workflow の workload_identity_provider。"
+}
+
+output "stop_service_account_email" {
+  value       = google_service_account.stopper.email
+  description = "stop workflow が impersonate するサービスアカウント。"
+}
+
+output "stop_workload_identity_provider" {
+  value       = google_iam_workload_identity_pool_provider.stop.name
+  description = "stop workflow の workload_identity_provider。"
 }
