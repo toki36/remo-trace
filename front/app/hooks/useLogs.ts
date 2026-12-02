@@ -35,7 +35,10 @@ function updateLogQueries(queryClient: QueryClient, log: ActionLog) {
 function acquireLogStream(queryClient: QueryClient) {
   let stream = logStreams.get(queryClient);
   if (!stream) {
-    const source = new EventSource(`${getApiBaseUrl()}/api/logs/stream`);
+    const source = new EventSource(`${getApiBaseUrl()}/api/logs/stream`, {
+      // ログインのセッション Cookie を付けて購読する。
+      withCredentials: true,
+    });
     let pendingLogUpdate = Promise.resolve();
     const onConnected = () => {
       // Reconcile logs once after each connection or reconnect.

@@ -26,10 +26,16 @@ type Handler struct {
 	service *service.Service
 	logger  *slog.Logger
 	logHub  *events.LogHub
+	auth    AuthOptions
 }
 
 func New(repository store.Store, appService *service.Service, logger *slog.Logger, allowedOrigins []string, logHub *events.LogHub) *echo.Echo {
-	h := &Handler{store: repository, service: appService, logger: logger, logHub: logHub}
+	return NewWithAuth(repository, appService, logger, allowedOrigins, logHub, AuthOptions{})
+}
+
+// NewWithAuth は認証付きでルーターを作る。認証の無い設定は New と同じ。
+func NewWithAuth(repository store.Store, appService *service.Service, logger *slog.Logger, allowedOrigins []string, logHub *events.LogHub, auth AuthOptions) *echo.Echo {
+	h := &Handler{store: repository, service: appService, logger: logger, logHub: logHub, auth: auth}
 	e := echo.New()
 	e.HideBanner = true
 	e.HTTPErrorHandler = h.errorHandler
@@ -37,36 +43,43 @@ func New(repository store.Store, appService *service.Service, logger *slog.Logge
 	e.Use(middleware.Recover())
 	e.Use(middleware.BodyLimit("1M"))
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins: allowedOrigins,
-		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
+		AllowOrigins:     allowedOrigins,
+		AllowCredentials: true,
+		AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, internalAPIKeyHeader},
 	}))
 
 	e.GET("/healthz", h.health)
-	e.POST("/internal/detections", h.detection)
+	e.POST("/internal/detections", h.detection, h.requireInternalAPIKey)
 
 	api := e.Group("/api")
-	api.GET("/cameras", h.cameras)
-	api.GET("/motions", h.motions)
-	api.GET("/appliances", h.appliances)
-	api.POST("/appliances", h.createAppliance)
-	api.GET("/appliances/:id/state", h.applianceState)
-	api.GET("/actions", h.actions)
-	api.POST("/actions", h.createAction)
-	api.DELETE("/actions/:id", h.deleteAction)
-	api.POST("/actions/:id/execute", h.executeAction)
-	api.GET("/appliances/:id/ir/health", h.irHealth)
-	api.POST("/appliances/:id/ir/learn/start", h.startIRLearning)
-	api.GET("/appliances/:id/ir/learn/status", h.irLearningStatus)
-	api.POST("/appliances/:id/ir/learn/confirm", h.confirmIRLearning)
-	api.POST("/appliances/:id/ir/learn/stop", h.stopIRLearning)
-	api.POST("/appliances/:id/ir/test", h.testIR)
-	api.GET("/bindings", h.bindings)
-	api.POST("/bindings", h.createBinding)
-	api.PATCH("/bindings/:id", h.updateBinding)
-	api.DELETE("/bindings/:id", h.deleteBinding)
-	api.GET("/logs", h.logs)
-	api.GET("/logs/stream", h.logStream)
+	api.GET("/healthz", h.health)
+	api.POST("/auth/login", h.login)
+	api.POST("/auth/logout", h.logout)
+	api.GET("/auth/me", h.me)
+
+	secured := api.Group("", h.requireSession)
+	secured.GET("/cameras", h.cameras)
+	secured.GET("/motions", h.motions)
+	secured.GET("/appliances", h.appliances)
+	secured.POST("/appliances", h.createAppliance)
+	secured.GET("/appliances/:id/state", h.applianceState)
+	secured.GET("/actions", h.actions)
+	secured.POST("/actions", h.createAction)
+	secured.DELETE("/actions/:id", h.deleteAction)
+	secured.POST("/actions/:id/execute", h.executeAction)
+	secured.GET("/appliances/:id/ir/health", h.irHealth)
+	secured.POST("/appliances/:id/ir/learn/start", h.startIRLearning)
+	secured.GET("/appliances/:id/ir/learn/status", h.irLearningStatus)
+	secured.POST("/appliances/:id/ir/learn/confirm", h.confirmIRLearning)
+	secured.POST("/appliances/:id/ir/learn/stop", h.stopIRLearning)
+	secured.POST("/appliances/:id/ir/test", h.testIR)
+	secured.GET("/bindings", h.bindings)
+	secured.POST("/bindings", h.createBinding)
+	secured.PATCH("/bindings/:id", h.updateBinding)
+	secured.DELETE("/bindings/:id", h.deleteBinding)
+	secured.GET("/logs", h.logs)
+	secured.GET("/logs/stream", h.logStream)
 	return e
 }
 

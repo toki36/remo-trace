@@ -142,7 +142,7 @@ export function LogsPage() {
   return (
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       <BackToDashboard />
-      <Title level={3} style={{ margin: 0 }}>
+      <Title level={1} style={{ margin: 0, fontSize: 24 }}>
         Action Logs
       </Title>
       <Table

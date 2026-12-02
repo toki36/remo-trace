@@ -25,7 +25,7 @@ describe("deleteBinding", () => {
 
     await deleteBinding("binding/one");
 
-    assert.equal(requestUrl, "http://localhost:8080/api/bindings/binding%2Fone");
+    assert.equal(requestUrl, "/api/bindings/binding%2Fone");
     assert.equal(requestMethod, "DELETE");
   });
 });
@@ -42,7 +42,7 @@ describe("deleteAction", () => {
 
     await deleteAction("action/one");
 
-    assert.equal(requestUrl, "http://localhost:8080/api/actions/action%2Fone");
+    assert.equal(requestUrl, "/api/actions/action%2Fone");
     assert.equal(requestMethod, "DELETE");
   });
 });
@@ -62,7 +62,7 @@ describe("getLogs", () => {
 
     assert.equal(
       requestUrl,
-      "http://localhost:8080/api/logs?limit=200&before=log-abc",
+      "/api/logs?limit=200&before=log-abc",
     );
     assert.deepEqual(logs, []);
   });
@@ -79,7 +79,7 @@ describe("getLogs", () => {
 
     await getLogs({ limit: 100 });
 
-    assert.equal(requestUrl, "http://localhost:8080/api/logs?limit=100");
+    assert.equal(requestUrl, "/api/logs?limit=100");
   });
 });
 
@@ -108,10 +108,33 @@ describe("updateBinding", () => {
 
     assert.equal(
       requestUrl,
-      "http://localhost:8080/api/bindings/binding%2Fone",
+      "/api/bindings/binding%2Fone",
     );
     assert.equal(requestMethod, "PATCH");
     assert.equal(requestBody, JSON.stringify({ isEnabled: false }));
     assert.equal(binding.isEnabled, false);
+  });
+});
+
+describe("401 handling", () => {
+  it("redirects to the login page and throws UnauthorizedError", async () => {
+    const { setLoginNavigator } = await import("~/lib/auth");
+    let redirected = "";
+    setLoginNavigator((url) => {
+      redirected = url;
+    });
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: "login required" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    await assert.rejects(
+      () => import("./backendApiClient").then((m) => m.getSession()),
+      (error: unknown) =>
+        error instanceof Error && error.name === "UnauthorizedError",
+    );
+    assert.equal(redirected, "/login?next=%2F");
+    setLoginNavigator(undefined);
   });
 });
