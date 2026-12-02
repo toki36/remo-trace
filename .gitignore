@@ -11,3 +11,7 @@ infra/*.tfvars.json
 infra/override.tf
 infra/override.tf.json
 !infra/terraform.tfvars.example
+
+# 前検証（scripts/prod-like）の実行時ファイル
+prod-like-project.txt
+prod-like-failure.log
