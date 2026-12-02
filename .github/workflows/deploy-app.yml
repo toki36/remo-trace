@@ -6,8 +6,17 @@
 # - 変数（vars）: GCP_PROJECT_ID, GCP_REGION, ARTIFACT_REPOSITORY,
 #   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
 #   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
-#   ALLOW_UNAUTHENTICATED（既定 false。認証入りイメージと秘密が揃うまでは false のまま。
-#     公開を有効にするときは、認証（#134）・秘密の設定を確認してから true にする）
+#   FRONT_ALLOW_UNAUTHENTICATED / BACKEND_ALLOW_UNAUTHENTICATED（既定は両方 false）
+#   - 前提: 認証（#134）と秘密参照（#141）が入ったイメージ・設定で実行する。
+#     秘密が揃うまでは両方 false のままにする。
+#   - front: ブラウザから開くため、公開するときだけ true。
+#   - backend: 家の recognition・中継役が直接呼ぶため、公開するときだけ true。
+#     true にする場合も、アプリ側の認証（セッション・X-API-Key・X-Relay-Token）が必須。
+#   - backend を false にする場合: front の中継は ID トークンが必要で、実行用 SA への
+#     roles/run.invoker 付与が要る（infra では未定義）。さらに家の recognition・中継役は
+#     IAM トークンを持たず X-API-Key / X-Relay-Token だけで呼ぶため、現行クライアントでは
+#     backend に直接届かない。家側から使う間は backend を true にする。
+#   - 片方だけ true にしても deploy はそのまま動く（公開設定はサービスごとに適用）。
 #   ARTIFACT_REPOSITORY は terraform output artifact_repository の値。
 # - 秘密（secrets）は使わない（WIF と Cloud Run の Secret Manager 参照）。
 # - PORT は Cloud Run が注入するため設定しない。VPC（Direct VPC egress）と
@@ -15,7 +24,7 @@
 # - 停止中の DB は配備前に起動して RUNNABLE を待つ。
 # - この workflow は実行時のチェックアウトからイメージを作る。認証（#134）を含む
 #   コミット（main）で実行すること。初回構築も同じで、認証前の古いイメージを使い回さない。
-#   認証と秘密が入るまで ALLOW_UNAUTHENTICATED は true にしない。
+#   認証と秘密が入るまで FRONT_/BACKEND_ALLOW_UNAUTHENTICATED は true にしない。
 name: Deploy app
 
 on:
@@ -46,7 +55,8 @@ env:
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
-  ALLOW_UNAUTHENTICATED: ${{ vars.ALLOW_UNAUTHENTICATED || 'false' }}
+  FRONT_ALLOW_UNAUTHENTICATED: ${{ vars.FRONT_ALLOW_UNAUTHENTICATED || 'false' }}
+  BACKEND_ALLOW_UNAUTHENTICATED: ${{ vars.BACKEND_ALLOW_UNAUTHENTICATED || 'false' }}
   IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
 
 jobs:
@@ -140,10 +150,10 @@ jobs:
             env_vars="${env_vars},ALLOWED_ORIGINS=${front_url}"
           fi
           auth_flag="--no-allow-unauthenticated"
-          if [ "${ALLOW_UNAUTHENTICATED}" = "true" ]; then
+          if [ "${BACKEND_ALLOW_UNAUTHENTICATED}" = "true" ]; then
             auth_flag="--allow-unauthenticated"
           fi
-          echo "deploying ${BACKEND_SERVICE} (${image})"
+          echo "deploying ${BACKEND_SERVICE} (${image}) public=${BACKEND_ALLOW_UNAUTHENTICATED}"
           gcloud run deploy "${BACKEND_SERVICE}" \
             --image "${image}" \
             --region "${REGION}" \
@@ -169,10 +179,10 @@ jobs:
           image="${REPOSITORY}/front:${IMAGE_TAG}"
           env_vars="HOST=0.0.0.0,BACKEND_PUBLIC_URL=${BACKEND_URL}"
           auth_flag="--no-allow-unauthenticated"
-          if [ "${ALLOW_UNAUTHENTICATED}" = "true" ]; then
+          if [ "${FRONT_ALLOW_UNAUTHENTICATED}" = "true" ]; then
             auth_flag="--allow-unauthenticated"
           fi
-          echo "deploying ${FRONT_SERVICE} (${image})"
+          echo "deploying ${FRONT_SERVICE} (${image}) public=${FRONT_ALLOW_UNAUTHENTICATED}"
           gcloud run deploy "${FRONT_SERVICE}" \
             --image "${image}" \
             --region "${REGION}" \
