@@ -160,6 +160,26 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  prod-like:
+    name: prod-like (認証ありの起動検証)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: remo-trace-prodlike
+      FRONT_PORT: "35173"
+      BACKEND_PORT: "38080"
+      MOCK_IR_PORT: "38081"
+    steps:
+      - uses: actions/checkout@v4
+      - name: 起動と認証経路の確認
+        run: scripts/prod-like/run.sh
+      - name: ログ（失敗時も残す）
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.prod-like.yml logs --no-color
+      - name: 後片付け
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.prod-like.yml down -v
+
   micon:
     name: micon (PlatformIO build)
     runs-on: ubuntu-latest
