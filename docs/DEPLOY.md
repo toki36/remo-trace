@@ -186,38 +186,26 @@ gcloud run services describe remo-trace-front --region asia-northeast1 \
 
 非公開（`ALLOW_UNAUTHENTICATED=false`）の Cloud Run は、認証なしの `curl` では 403 になる。呼び出し権限のあるアカウントで、認証付きのプロキシか ID トークンを使う。
 
+端末を分けて、プロキシの起動と確認を順に行う。
+
 ```bash
-# 認証付きのローカルプロキシ（軍曹の手元で実行）
-gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 18081 &
-BACKEND_PROXY_PID=$!
-gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080 &
-FRONT_PROXY_PID=$!
-
-# 各プロキシの待ち受け開始を最大30秒待つ。応答が止まる場合に備えて
-# --max-time を付け、待ち切れなければエラーで終了する。
-for port in 18081 18080; do
-  ready=0
-  for attempt in $(seq 1 30); do
-    if curl -s -o /dev/null --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/"; then
-      ready=1
-      break
-    fi
-    sleep 1
-  done
-  if [ "${ready}" -ne 1 ]; then
-    echo "::error::proxy for port ${port} did not answer within 30 seconds"
-    kill "${BACKEND_PROXY_PID}" "${FRONT_PROXY_PID}"
-    exit 1
-  fi
-done
-
-curl -fsS --max-time 10 http://127.0.0.1:18081/healthz
-curl -fsS --max-time 10 http://127.0.0.1:18080/healthz
-
-kill "${BACKEND_PROXY_PID}" "${FRONT_PROXY_PID}"
+# 端末1: プロキシを起動する（「Listening on ...」が出るまでそのままにする）
+gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 18081
 ```
 
-別の端末で実行する場合は、プロキシが待ち受けを始めたことを確認してから `curl --max-time 10` で確認する。
+```bash
+# 端末1（別ウィンドウ）: front のプロキシも起動する
+gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080
+```
+
+```bash
+# 端末2: 端末1に「Listening on ...」が出たことを確認してから、
+# 1つずつ実行する。-f と --max-time により、503 や無応答は失敗（非0）になる。
+curl --max-time 10 -fsS http://127.0.0.1:18081/healthz
+curl --max-time 10 -fsS http://127.0.0.1:18080/healthz
+```
+
+2つとも成功（`{"status":"ok"}`）するまで確認する。終わったら端末1のプロキシを Ctrl+C で止める。
 
 または ID トークンを付ける（audience が必要な場合は `gcloud auth print-identity-token --audiences=<URL>`）。
 
