@@ -295,9 +295,9 @@ python3 scripts/smoke/smoke_test.py \
 
 - ログイン・管理 API・操作ログはブラウザと同じ **front 経由**で確認します（front の proxy が壊れていれば NG）。
 - 外部 URL は HTTPS のみ受け付けます（localhost / 127.0.0.1 だけ HTTP 可）。`--id-token` は front にだけ付け、backend へは転送しません。
-- ローカルの compose でも同じコマンドで実行できます（`--front-url http://127.0.0.1:5173 --backend-url http://127.0.0.1:8080`）。認証が無効なローカルは、意図した検証として `--allow-auth-disabled` を付けた場合だけ「未確認」になります。付けない場合は NG です。
+- ローカルの compose でも同じコマンドで実行できます（`--front-url http://127.0.0.1:5173 --backend-url http://127.0.0.1:8080`）。認証が無効なローカルは、意図した検証として `--allow-auth-disabled` を付けた場合だけ「未確認」になります。付けない場合は NG です。認証が有効なのに `SMOKE_ADMIN_PASSWORD` が無い場合も NG です。
 - 検出イベントは未登録のカメラ・モーション（`smoke-test-camera` / `SMOKE_TEST_UNBOUND`）で送り、実在する紐付けを動かしません（rejected + FAILED ログのみ）。
-- `--stop-start` を付けた場合だけ、Cloud SQL の停止→起動と healthz の復帰も確認します。**DB が一時停止し課金・利用に影響する**ため、軍曹が明示した場合だけ実行してください（担当は実行しません）。停止は `activation-policy=NEVER`（Cloud SQL は停止しても `RUNNABLE` を返すため `settings.activationPolicy` で判定）、起動は `ALWAYS` です。失敗時は元の設定へ戻し、戻せない場合は手動対応を表示します。
+- `--stop-start` を付けた場合だけ、Cloud SQL の停止→起動と healthz の復帰も確認します。**DB が一時停止し課金・利用に影響する**ため、軍曹が明示した場合だけ実行してください（担当は実行しません）。停止は `activation-policy=NEVER`（Cloud SQL は停止しても `RUNNABLE` を返すため `settings.activationPolicy` で判定）、起動は `ALWAYS` です。停止中に backend の healthz が 200 以外になることも確認します。失敗時は元の設定へ戻し、戻せない場合は手動対応を表示します。
 - 秘密の実値・ID トークンは保存しません。
 
 ## 6. 費用の注意

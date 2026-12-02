@@ -188,7 +188,9 @@ def run(args: argparse.Namespace) -> int:
     elif not auth_enabled:
         checks.append(Check("ログイン", UNKNOWN, "認証が無効"))
     elif not admin_password:
-        checks.append(Check("ログイン", UNKNOWN, "SMOKE_ADMIN_PASSWORD 未設定"))
+        # 認証が有効なのに資格情報が無いと、ログインとログ確認を省いて
+        # 成功に見えてしまうため NG にする。
+        checks.append(Check("ログイン", NG, "SMOKE_ADMIN_PASSWORD 未設定（認証あり）"))
     else:
         status, login, _ = request(
             front_session,
@@ -249,7 +251,7 @@ def run(args: argparse.Namespace) -> int:
     if not accepted:
         checks.append(Check("操作ログへの記録", UNKNOWN, "検出イベントが rejected になりません"))
     elif auth_enabled and not admin_password:
-        checks.append(Check("操作ログへの記録", UNKNOWN, "ログインできないため確認できません"))
+        checks.append(Check("操作ログへの記録", NG, "パスワード未設定でログインできないため確認できません"))
     elif auth_enabled is None:
         checks.append(Check("操作ログへの記録", UNKNOWN, "認証状態を取得できません"))
     else:
@@ -378,6 +380,16 @@ def check_stop_start(args: argparse.Namespace) -> Check:
                 NG,
                 _restore_note(args, instance, original, "停止設定（NEVER）になりません"),
             )
+        # 実際に DB が止まり backend が unhealthy になることを確認する。
+        if not wait_for_unhealthy(args, args.backend_url.rstrip("/"), args.wait):
+            return Check(
+                "停止→起動後の復帰",
+                NG,
+                _restore_note(
+                    args, instance, original,
+                    "停止設定なのに backend の healthz が 200 のままです",
+                ),
+            )
         patch_sql_policy(args, instance, "ALWAYS")
         if not wait_sql_policy(
             args, instance, "ALWAYS", args.stop_start_timeout
@@ -406,6 +418,18 @@ def check_stop_start(args: argparse.Namespace) -> Check:
                     patch_sql_policy(args, instance, "ALWAYS")
             except (OSError, subprocess.SubprocessError):
                 pass
+
+
+def wait_for_unhealthy(args: argparse.Namespace, backend_url: str, seconds: int) -> bool:
+    """停止中に backend の healthz が 200 以外になることを待つ。"""
+    deadline = time.time() + seconds
+    opener = new_opener()
+    while time.time() < deadline:
+        status, _, _ = request(opener, "GET", f"{backend_url}/healthz", timeout=5)
+        if status != 200:
+            return True
+        time.sleep(2)
+    return False
 
 
 def _restore_note(

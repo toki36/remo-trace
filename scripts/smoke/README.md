@@ -15,7 +15,7 @@
 | 操作ログへの記録（front 経由） | 送った event_id が front 経由の `/api/logs` に FAILED で残り、actionId が無い |
 | 停止→起動後の復帰 | `--stop-start` を付けたときだけ。Cloud SQL を停止・起動して healthz が戻る |
 
-ログイン・管理 API・操作ログは**ブラウザと同じ front 経由**で確認します。front の proxy が壊れていると NG になります。
+ログイン・管理 API・操作ログは**ブラウザと同じ front 経由**で確認します。front の proxy が壊れていると NG になります。認証が有効なのに `SMOKE_ADMIN_PASSWORD` が無い場合も NG です（確認を省いて成功に見せないため）。
 
 ## ローカルの compose に対して実行
 
@@ -65,7 +65,7 @@ python3 scripts/smoke/smoke_test.py \
   --sql-instance remo-trace-db
 ```
 
-- 停止は Cloud SQL の `activation-policy=NEVER`、起動は `ALWAYS` で行います。
+- 停止は Cloud SQL の `activation-policy=NEVER`、起動は `ALWAYS` で行います。停止中に backend の healthz が 200 以外になることも確認します（DB が止まっていないのに「復帰 OK」としないため）。
 - Cloud SQL は停止しても `RUNNABLE` を返すため、`settings.activationPolicy` で判定します。
 - 失敗時は元の設定へ戻し、戻せない場合は手動で `gcloud sql instances patch ... --activation-policy=...` を実行するよう表示します。
 - すでに停止中（`NEVER`）の場合は、意図しない起動を避けるため「未確認」で終了します。
