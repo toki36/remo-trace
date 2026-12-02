@@ -27,8 +27,10 @@ permissions:
   id-token: write
 
 concurrency:
+  # 配備・停止・起動を直列化しつつ、待機中の予約実行を後続の操作で
+  # 取り消さないよう、待ち行列を大きくする（cancel-in-progress とは併用不可）。
   group: deploy-remo-trace
-  cancel-in-progress: false
+  queue: max
 
 env:
   PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
