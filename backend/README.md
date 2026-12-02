@@ -148,8 +148,30 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | `DELETE` | `/api/bindings/:id` | 紐付け削除 |
 | `GET` | `/api/logs?limit=100&before=<logId>` | 操作ログ。最大500件。`before` で指定ログより古い分を取得 |
 | `GET` | `/api/logs/stream` | 操作ログのSSE通知 |
+| `POST` | `/api/auth/login` | 画面ログイン（パスワード） |
+| `POST` | `/api/auth/logout` | ログアウト |
+| `GET` | `/api/auth/me` | ログイン状態 |
 
 リストAPIのレスポンスはフロントの既存型に合わせて `{ "cameras": [...] }` のような包み形式です。作成APIは作成したオブジェクトを直接返します。`Appliance.controlProvider` と `Action.providerType` は `"TUYA" | "ESP32_IR"`。既存のprovider未指定デバイス作成は後方互換のためTuyaとして扱います。
+
+## 認証
+
+`ADMIN_PASSWORD` が空なら認証は無効で、ローカル開発ではこれまでどおり誰でも API を叩けます。値を設定すると次の動作になります。
+
+| 対象 | 動作 |
+|---|---|
+| `/healthz` | 認証なし（監視・起動プローブ用） |
+| `/internal/detections` | `INTERNAL_API_KEY` を設定した場合だけ `X-API-Key` ヘッダーを要求 |
+| `/api/*`（`/api/auth/*` を除く） | ログイン済みのセッション Cookie を要求。無ければ 401 |
+| `POST /api/auth/login` | `{"password": "..."}` を受け付け、HMAC 署名付き Cookie を発行 |
+| `POST /api/auth/logout` | Cookie を削除 |
+| `GET /api/auth/me` | `{"authenticated": bool, "authEnabled": bool}` |
+
+- `SESSION_SECRET` は Cookie の署名鍵で、`ADMIN_PASSWORD` を設定するときは 16 文字以上必要です。
+- セッションの有効時間は `SESSION_TTL_HOURS`（既定 12 時間、1〜168）。
+- 本番では `AUTH_REQUIRED=true` にすると、`ADMIN_PASSWORD` と `INTERNAL_API_KEY` が無い場合に起動を拒否します（既定の false はローカル開発用）。
+- Cookie は `HttpOnly`、`SameSite=Lax`。HTTPS（`X-Forwarded-Proto: https` を含む）では `Secure` を付けます。
+- 認証を有効にすると、家の recognition も同じ `INTERNAL_API_KEY` を `GO_API_KEY` として送る必要があります（`recognition/.env.example`）。
 
 ## テスト
 

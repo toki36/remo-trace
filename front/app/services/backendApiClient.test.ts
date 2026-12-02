@@ -115,3 +115,26 @@ describe("updateBinding", () => {
     assert.equal(binding.isEnabled, false);
   });
 });
+
+describe("401 handling", () => {
+  it("redirects to the login page and throws UnauthorizedError", async () => {
+    const { setLoginNavigator } = await import("~/lib/auth");
+    let redirected = "";
+    setLoginNavigator((url) => {
+      redirected = url;
+    });
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: "login required" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    await assert.rejects(
+      () => import("./backendApiClient").then((m) => m.getSession()),
+      (error: unknown) =>
+        error instanceof Error && error.name === "UnauthorizedError",
+    );
+    assert.equal(redirected, "/login?next=%2F");
+    setLoginNavigator(undefined);
+  });
+});

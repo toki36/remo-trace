@@ -165,3 +165,62 @@ func TestLoadUsesExplicitAllowedOriginsOnly(t *testing.T) {
 		t.Fatalf("AllowedOrigins = %v, want only the explicit origin", cfg.AllowedOrigins)
 	}
 }
+
+func TestLoadAuthDefaultsAreDisabled(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Auth.Password != "" || cfg.Auth.InternalAPIKey != "" || cfg.Auth.Required {
+		t.Fatalf("Auth defaults = %+v, want disabled", cfg.Auth)
+	}
+	if cfg.Auth.SessionTTL != 12*time.Hour {
+		t.Fatalf("SessionTTL = %v, want 12h", cfg.Auth.SessionTTL)
+	}
+}
+
+func TestLoadRequiresPasswordAndAPIKeyWhenAuthRequired(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("AUTH_REQUIRED", "true")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "ADMIN_PASSWORD") {
+		t.Fatalf("Load() error = %v, want ADMIN_PASSWORD error", err)
+	}
+
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	t.Setenv("SESSION_SECRET", "0123456789abcdef")
+	_, err = Load()
+	if err == nil || !strings.Contains(err.Error(), "INTERNAL_API_KEY") {
+		t.Fatalf("Load() error = %v, want INTERNAL_API_KEY error", err)
+	}
+}
+
+func TestLoadRequiresLongSessionSecretWhenPasswordIsSet(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	t.Setenv("SESSION_SECRET", "short")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "SESSION_SECRET") {
+		t.Fatalf("Load() error = %v, want SESSION_SECRET error", err)
+	}
+}
+
+func TestLoadRejectsInvalidSessionTTL(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	t.Setenv("SESSION_SECRET", "0123456789abcdef")
+	t.Setenv("SESSION_TTL_HOURS", "0")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "SESSION_TTL_HOURS") {
+		t.Fatalf("Load() error = %v, want SESSION_TTL_HOURS error", err)
+	}
+}

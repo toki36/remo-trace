@@ -22,6 +22,32 @@ function normalize(value: string): string {
   return value.replace(/\/$/, "");
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1";
+}
+
+/**
+ * ローカルで front を localhost / 127.0.0.1 のどちらから開いても、
+ * API と Cookie のホストを画面側に合わせる（別ホスト扱いでログインが切れないように）。
+ */
+export function alignApiHost(
+  base: string,
+  pageHostname: string | undefined,
+): string {
+  if (!pageHostname || !isLoopbackHost(pageHostname)) return base;
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    return base;
+  }
+  if (!isLoopbackHost(url.hostname) || url.hostname === pageHostname) {
+    return base;
+  }
+  url.hostname = pageHostname;
+  return normalize(url.toString());
+}
+
 /** サーバー側で環境変数から API の公開 URL を決める。 */
 export function apiBaseUrlFromEnv(): string {
   const env =
@@ -37,11 +63,14 @@ export function getApiBaseUrl(): string {
   if (typeof window !== "undefined") {
     const injected = window.__REMOTRACE_API_BASE_URL__;
     if (injected) {
-      cached = normalize(injected);
+      cached = alignApiHost(normalize(injected), window.location.hostname);
       return cached;
     }
   }
-  cached = apiBaseUrlFromEnv();
+  cached = alignApiHost(
+    apiBaseUrlFromEnv(),
+    typeof window !== "undefined" ? window.location.hostname : undefined,
+  );
   return cached;
 }
 

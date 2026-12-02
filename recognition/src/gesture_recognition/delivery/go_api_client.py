@@ -33,6 +33,7 @@ class GoApiClient:
         *,
         retries: int = 3,
         timeout_seconds: float = 3.0,
+        api_key: str = "",
         opener: UrlOpener = urlopen,
         sleeper: Callable[[float], None] = sleep,
     ) -> None:
@@ -43,6 +44,7 @@ class GoApiClient:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         self.url = url
+        self._api_key = api_key
         self._retries = retries
         self._timeout = timeout_seconds
         self._opener = opener
@@ -57,6 +59,7 @@ class GoApiClient:
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json",
+                **({"X-API-Key": self._api_key} if self._api_key else {}),
             },
         )
 

@@ -2,6 +2,7 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  alignApiHost,
   apiBaseUrlFromEnv,
   getApiBaseUrl,
   resetApiBaseUrl,
@@ -50,5 +51,30 @@ describe("getApiBaseUrl", () => {
     setApiBaseUrl("https://set.example/");
 
     assert.equal(getApiBaseUrl(), "https://set.example");
+  });
+});
+
+
+describe("alignApiHost", () => {
+  it("localhost の画面から 127.0.0.1 の API を同じホストに寄せる", () => {
+    assert.equal(
+      alignApiHost("http://127.0.0.1:8080", "localhost"),
+      "http://localhost:8080",
+    );
+    assert.equal(
+      alignApiHost("http://localhost:8080", "127.0.0.1"),
+      "http://127.0.0.1:8080",
+    );
+  });
+
+  it("外部ホストの API や外部ホストの画面では変えない", () => {
+    assert.equal(
+      alignApiHost("https://api.example.com", "localhost"),
+      "https://api.example.com",
+    );
+    assert.equal(
+      alignApiHost("http://127.0.0.1:8080", "example.com"),
+      "http://127.0.0.1:8080",
+    );
   });
 });
