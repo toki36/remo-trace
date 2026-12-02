@@ -170,7 +170,7 @@ export function BindingsPage() {
   return (
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
       <BackToDashboard />
-      <Title level={3} style={{ margin: 0 }}>
+      <Title level={1} style={{ margin: 0, fontSize: 24 }}>
         Device & Binding Management
       </Title>
       <Card title="Devices" size="small">
