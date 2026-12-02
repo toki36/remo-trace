@@ -98,17 +98,32 @@ variable "deletion_protection" {
   description = "Cloud SQL / Cloud Run の削除保護。停止は DB の停止で行い、削除はしない想定。"
 }
 
+# Secret Manager の名前と環境変数の対応（#141・#146）。値は入れない。
+#   admin-password        -> ADMIN_PASSWORD        (backend)
+#   admin-session-secret  -> SESSION_SECRET        (backend)
+#   internal-api-key      -> INTERNAL_API_KEY      (backend, recognition と共有)
+#   relay-token           -> RELAY_TOKEN           (backend, home-relay と共有)
+#   database-url          -> DATABASE_URL          (backend)
+#   tuya-access-id        -> TUYA_ACCESS_ID        (backend, 実機のみ)
+#   tuya-secret-key       -> TUYA_SECRET_KEY       (backend, 実機のみ)
 variable "secret_names" {
   type        = list(string)
   description = "Secret Manager に用意する秘密の名前だけ（値は入れない）。"
   default = [
     "database-url",
+    "admin-password",
     "internal-api-key",
     "relay-token",
     "admin-session-secret",
     "tuya-access-id",
     "tuya-secret-key",
   ]
+}
+
+variable "auth_required" {
+  type        = bool
+  default     = true
+  description = "backend に AUTH_REQUIRED=true を渡し、秘密が無ければ起動を拒否させる。"
 }
 
 variable "budget_amount_usd" {
