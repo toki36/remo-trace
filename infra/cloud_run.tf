@@ -197,7 +197,7 @@ resource "google_cloud_run_v2_service" "front" {
 
 # ブラウザから直接呼べるようにする（認証はアプリ側の #123 で追加する）。
 resource "google_cloud_run_v2_service_iam_member" "front_public" {
-  count = var.cloud_run_allow_unauthenticated ? 1 : 0
+  count = var.front_allow_unauthenticated ? 1 : 0
 
   project  = var.project_id
   location = google_cloud_run_v2_service.front.location
@@ -207,7 +207,7 @@ resource "google_cloud_run_v2_service_iam_member" "front_public" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "backend_public" {
-  count = var.cloud_run_allow_unauthenticated ? 1 : 0
+  count = var.backend_allow_unauthenticated ? 1 : 0
 
   project  = var.project_id
   location = google_cloud_run_v2_service.backend.location
