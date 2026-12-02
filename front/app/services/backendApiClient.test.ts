@@ -25,7 +25,7 @@ describe("deleteBinding", () => {
 
     await deleteBinding("binding/one");
 
-    assert.equal(requestUrl, "http://localhost:8080/api/bindings/binding%2Fone");
+    assert.equal(requestUrl, "/api/bindings/binding%2Fone");
     assert.equal(requestMethod, "DELETE");
   });
 });
@@ -42,7 +42,7 @@ describe("deleteAction", () => {
 
     await deleteAction("action/one");
 
-    assert.equal(requestUrl, "http://localhost:8080/api/actions/action%2Fone");
+    assert.equal(requestUrl, "/api/actions/action%2Fone");
     assert.equal(requestMethod, "DELETE");
   });
 });
@@ -62,7 +62,7 @@ describe("getLogs", () => {
 
     assert.equal(
       requestUrl,
-      "http://localhost:8080/api/logs?limit=200&before=log-abc",
+      "/api/logs?limit=200&before=log-abc",
     );
     assert.deepEqual(logs, []);
   });
@@ -79,7 +79,7 @@ describe("getLogs", () => {
 
     await getLogs({ limit: 100 });
 
-    assert.equal(requestUrl, "http://localhost:8080/api/logs?limit=100");
+    assert.equal(requestUrl, "/api/logs?limit=100");
   });
 });
 
@@ -108,7 +108,7 @@ describe("updateBinding", () => {
 
     assert.equal(
       requestUrl,
-      "http://localhost:8080/api/bindings/binding%2Fone",
+      "/api/bindings/binding%2Fone",
     );
     assert.equal(requestMethod, "PATCH");
     assert.equal(requestBody, JSON.stringify({ isEnabled: false }));

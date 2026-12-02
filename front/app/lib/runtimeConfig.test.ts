@@ -2,32 +2,44 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  alignApiHost,
   apiBaseUrlFromEnv,
   getApiBaseUrl,
   resetApiBaseUrl,
+  resolveApiBaseUrl,
   setApiBaseUrl,
 } from "./runtimeConfig";
 
+const originalInternalUrl = process.env.BACKEND_INTERNAL_URL;
 const originalBackendUrl = process.env.BACKEND_PUBLIC_URL;
 
 afterEach(() => {
-  if (originalBackendUrl === undefined) {
-    delete process.env.BACKEND_PUBLIC_URL;
-  } else {
-    process.env.BACKEND_PUBLIC_URL = originalBackendUrl;
+  for (const [key, value] of [
+    ["BACKEND_INTERNAL_URL", originalInternalUrl],
+    ["BACKEND_PUBLIC_URL", originalBackendUrl],
+  ] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
   resetApiBaseUrl();
 });
 
 describe("apiBaseUrlFromEnv", () => {
-  it("uses BACKEND_PUBLIC_URL and strips a trailing slash", () => {
+  it("prefers BACKEND_INTERNAL_URL and strips a trailing slash", () => {
+    process.env.BACKEND_INTERNAL_URL = "http://backend:8080/";
+    process.env.BACKEND_PUBLIC_URL = "https://api.example.com";
+
+    assert.equal(apiBaseUrlFromEnv(), "http://backend:8080");
+  });
+
+  it("falls back to BACKEND_PUBLIC_URL", () => {
+    delete process.env.BACKEND_INTERNAL_URL;
     process.env.BACKEND_PUBLIC_URL = "https://api.example.com/";
 
     assert.equal(apiBaseUrlFromEnv(), "https://api.example.com");
   });
 
-  it("falls back to localhost when BACKEND_PUBLIC_URL is empty", () => {
+  it("falls back to localhost when both are empty", () => {
+    delete process.env.BACKEND_INTERNAL_URL;
     process.env.BACKEND_PUBLIC_URL = "   ";
 
     assert.equal(apiBaseUrlFromEnv(), "http://localhost:8080");
@@ -35,46 +47,44 @@ describe("apiBaseUrlFromEnv", () => {
 });
 
 describe("getApiBaseUrl", () => {
-  it("caches the value until reset", () => {
-    resetApiBaseUrl();
-    process.env.BACKEND_PUBLIC_URL = "https://one.example";
-    assert.equal(getApiBaseUrl(), "https://one.example");
+  it("uses the same origin in the browser", () => {
+    // テストは jsdom 上で動くため window がある。
+    process.env.BACKEND_INTERNAL_URL = "http://backend:8080";
 
-    process.env.BACKEND_PUBLIC_URL = "https://two.example";
-    assert.equal(getApiBaseUrl(), "https://one.example");
-
-    resetApiBaseUrl();
-    assert.equal(getApiBaseUrl(), "https://two.example");
+    assert.equal(getApiBaseUrl(), "");
   });
 
-  it("accepts an injected value", () => {
+  it("accepts an explicit value until reset", () => {
     setApiBaseUrl("https://set.example/");
-
     assert.equal(getApiBaseUrl(), "https://set.example");
+
+    resetApiBaseUrl();
+    assert.equal(getApiBaseUrl(), "");
   });
 });
 
-
-describe("alignApiHost", () => {
-  it("localhost の画面から 127.0.0.1 の API を同じホストに寄せる", () => {
+describe("resolveApiBaseUrl", () => {
+  it("prefers the runtime value over the build-time value", () => {
     assert.equal(
-      alignApiHost("http://127.0.0.1:8080", "localhost"),
-      "http://localhost:8080",
-    );
-    assert.equal(
-      alignApiHost("http://localhost:8080", "127.0.0.1"),
-      "http://127.0.0.1:8080",
+      resolveApiBaseUrl({
+        runtime: " https://runtime.example/ ",
+        buildTime: "https://build.example",
+      }),
+      "https://runtime.example",
     );
   });
 
-  it("外部ホストの API や外部ホストの画面では変えない", () => {
+  it("falls back to the build-time value", () => {
     assert.equal(
-      alignApiHost("https://api.example.com", "localhost"),
-      "https://api.example.com",
+      resolveApiBaseUrl({ buildTime: "https://build.example/" }),
+      "https://build.example",
     );
+  });
+
+  it("uses localhost when both are empty", () => {
     assert.equal(
-      alignApiHost("http://127.0.0.1:8080", "example.com"),
-      "http://127.0.0.1:8080",
+      resolveApiBaseUrl({ runtime: " ", buildTime: "" }),
+      "http://localhost:8080",
     );
   });
 });

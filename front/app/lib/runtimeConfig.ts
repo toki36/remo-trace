@@ -1,20 +1,17 @@
 /**
  * 実行時に決まる設定。
  *
- * クラウド（Cloud Run）では backend の URL がデプロイごとに変わるため、
- * ビルド時に VITE_* を埋め込まず、サーバー起動時の環境変数から決める。
- * - SSR: process.env.BACKEND_PUBLIC_URL（無ければ VITE_API_BASE_URL）
- * - ブラウザ: サーバーが HTML に埋め込む window.__REMOTRACE_API_BASE_URL__
- * - /config.json でも同じ値を返す（確認・デバッグ용）
+ * クラウド（Cloud Run）では front と backend が別のサービス URL になるため、
+ * ブラウザから backend を直接叩くと Cookie が別サイト扱いになる。
+ * そのためブラウザは常に front と同じオリジンの `/api`（front サーバーのプロキシ）を使い、
+ * backend の URL は front サーバーだけが知る。
+ * 優先順位: BACKEND_INTERNAL_URL → BACKEND_PUBLIC_URL → VITE_API_BASE_URL
+ * → VITE_API_BASE_URL（ビルド時）→ 既定値。
+ * - SSR: process.env を直接読む（プロキシと /config.json 用）
+ * - ブラウザ: 常に同じオリジン（空文字）
  */
 
 const DEFAULT_API_BASE_URL = "http://localhost:8080";
-
-declare global {
-  interface Window {
-    __REMOTRACE_API_BASE_URL__?: string;
-  }
-}
 
 let cached: string | undefined;
 
@@ -22,61 +19,44 @@ function normalize(value: string): string {
   return value.replace(/\/$/, "");
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1";
+interface ApiBaseUrlSources {
+  runtime?: string;
+  buildTime?: string;
+}
+
+/** 実行時・ビルド時の候補から API の公開 URL を決める（空や空白は飛ばす）。 */
+export function resolveApiBaseUrl(sources: ApiBaseUrlSources): string {
+  for (const candidate of [sources.runtime, sources.buildTime]) {
+    const trimmed = candidate?.trim();
+    if (trimmed) return normalize(trimmed);
+  }
+  return DEFAULT_API_BASE_URL;
+}
+
+/** Vite がビルド時に埋め込む値（無ければ undefined）。 */
+function buildTimeApiBaseUrl(): string | undefined {
+  return import.meta.env?.VITE_API_BASE_URL;
+}
+
+/** サーバー側で環境変数から backend の URL を決める。 */
+export function apiBaseUrlFromEnv(): string {
+  const runtime =
+    typeof process !== "undefined" && process.env
+      ? (process.env.BACKEND_INTERNAL_URL ??
+        process.env.BACKEND_PUBLIC_URL ??
+        process.env.VITE_API_BASE_URL)
+      : undefined;
+  return resolveApiBaseUrl({ runtime, buildTime: buildTimeApiBaseUrl() });
 }
 
 /**
- * ローカルで front を localhost / 127.0.0.1 のどちらから開いても、
- * API と Cookie のホストを画面側に合わせる（別ホスト扱いでログインが切れないように）。
+ * ブラウザと SSR の両方で使う API のベース。
+ * ブラウザは同じオリジンの `/api` を使うため空文字を返す。
  */
-export function alignApiHost(
-  base: string,
-  pageHostname: string | undefined,
-): string {
-  if (!pageHostname || !isLoopbackHost(pageHostname)) return base;
-  let url: URL;
-  try {
-    url = new URL(base);
-  } catch {
-    return base;
-  }
-  if (!isLoopbackHost(url.hostname) || url.hostname === pageHostname) {
-    return base;
-  }
-  url.hostname = pageHostname;
-  return normalize(url.toString());
-}
-
-/** サーバー側で環境変数から API の公開 URL を決める。 */
-export function apiBaseUrlFromEnv(): string {
-  const env =
-    typeof process !== "undefined" && process.env
-      ? (process.env.BACKEND_PUBLIC_URL ?? process.env.VITE_API_BASE_URL)
-      : undefined;
-  return normalize((env ?? "").trim() || DEFAULT_API_BASE_URL);
-}
-
-/** SSR / CSR の両方で使う API の公開 URL。 */
 export function getApiBaseUrl(): string {
-  if (cached) return cached;
-  if (typeof window !== "undefined") {
-    const injected = window.__REMOTRACE_API_BASE_URL__;
-    if (injected) {
-      cached = alignApiHost(normalize(injected), window.location.hostname);
-      return cached;
-    }
-  }
-  cached = alignApiHost(
-    apiBaseUrlFromEnv(),
-    typeof window !== "undefined" ? window.location.hostname : undefined,
-  );
+  if (cached !== undefined) return cached;
+  cached = typeof window !== "undefined" ? "" : apiBaseUrlFromEnv();
   return cached;
-}
-
-/** サーバーが HTML に埋め込む値（JSON の文字列）。 */
-export function apiBaseUrlScript(): string {
-  return `window.__REMOTRACE_API_BASE_URL__=${JSON.stringify(getApiBaseUrl())};`;
 }
 
 /** テスト用。 */

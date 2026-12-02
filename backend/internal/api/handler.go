@@ -53,6 +53,7 @@ func NewWithAuth(repository store.Store, appService *service.Service, logger *sl
 	e.POST("/internal/detections", h.detection, h.requireInternalAPIKey)
 
 	api := e.Group("/api")
+	api.GET("/healthz", h.health)
 	api.POST("/auth/login", h.login)
 	api.POST("/auth/logout", h.logout)
 	api.GET("/auth/me", h.me)

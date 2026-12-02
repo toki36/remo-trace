@@ -1,2 +1,13 @@
 PROJECT_STATUS.md
 logs/
+
+# Terraform (infra/)
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/crash.log
+infra/*.tfvars
+infra/*.tfvars.json
+infra/override.tf
+infra/override.tf.json
+!infra/terraform.tfvars.example
