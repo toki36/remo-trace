@@ -11,3 +11,7 @@ infra/*.tfvars.json
 infra/override.tf
 infra/override.tf.json
 !infra/terraform.tfvars.example
+
+# Python
+__pycache__/
+*.pyc

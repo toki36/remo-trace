@@ -29,6 +29,8 @@ services:
       PORT: "8080"
     volumes:
       - ./scripts/relay-e2e/failing_ir.py:/srv/failing_ir.py:ro
+    ports:
+      - "127.0.0.1:${FAILING_IR_PORT:-28991}:8080"
     networks:
       - remo-trace
 

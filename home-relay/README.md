@@ -63,5 +63,5 @@ python3 scripts/relay-e2e/run.py
 
 - 成功経路、同じコマンドを再度流したときに二重送信しないこと、IR が 5xx のときの failed、結果返却が 500 のときの再試行を確認する。
 - 終了コードで合否を返し、最後に自分の compose（`remo-trace-relaytest`）を `down -v` する。
-- ポートは coder2 の帯（backend 28080 / mock-ir 28081 / proxy 28990）。`BACKEND_PORT` などで変更できる。
+- ポートは coder2 の帯（backend 28080 / mock-ir 28081 / proxy 28990 / failing-ir 28991）。`BACKEND_PORT` などで変更できる。プロジェクト名は実行ごとに作る（`RELAY_TEST_PROJECT` で固定できるが、既存の資源があれば中止する）。
 - 実クラウド・実機は使わない。

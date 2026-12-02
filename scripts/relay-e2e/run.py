@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -25,10 +26,13 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = os.environ.get("RELAY_TEST_PROJECT", "remo-trace-relaytest")
+PROJECT = os.environ.get("RELAY_TEST_PROJECT") or (
+    f"remo-trace-relaytest-{os.getpid()}-{secrets.token_hex(3)}"
+)
 BACKEND_PORT = os.environ.get("BACKEND_PORT", "28080")
 MOCK_IR_PORT = os.environ.get("MOCK_IR_PORT", "28081")
 PROXY_PORT = os.environ.get("PROXY_PORT", "28990")
+FAILING_IR_PORT = os.environ.get("FAILING_IR_PORT", "28991")
 MOCK_IR_KEY = "dev-mock-ir-key"
 RELAY_TOKEN = "local-relay-token"
 
@@ -49,6 +53,7 @@ ENV = {
     "MOCK_IR_PORT": MOCK_IR_PORT,
     "FRONT_PORT": os.environ.get("FRONT_PORT", "25173"),
     "PROXY_PORT": PROXY_PORT,
+    "FAILING_IR_PORT": FAILING_IR_PORT,
 }
 
 
@@ -111,6 +116,47 @@ def command_row(command_id: str) -> tuple[str, str, int]:
     return status, error, int(attempts)
 
 
+def ensure_project_empty() -> None:
+    """既存のコンテナ・ボリューム・ネットワークがあるプロジェクトでは実行しない。"""
+    filters = (
+        ("containers", ["docker", "ps", "-a", "-q"]),
+        ("volumes", ["docker", "volume", "ls", "-q"]),
+        ("networks", ["docker", "network", "ls", "-q"]),
+    )
+    for label, command in filters:
+        result = subprocess.run(
+            [*command, "--filter", f"label=com.docker.compose.project={PROJECT}"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise SystemExit(f"could not inspect docker {label}; aborting")
+        if result.stdout.strip():
+            raise SystemExit(
+                f"compose project {PROJECT} already has {label}; aborting"
+            )
+
+
+def wait_http(
+    url: str,
+    *,
+    headers: dict | None = None,
+    expected_status: int = 200,
+    timeout_seconds: int = 60,
+) -> None:
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        try:
+            status, _ = request("GET", url, headers=headers)
+            if status == expected_status:
+                return
+        except Exception:  # noqa: BLE001 - 起動待ち
+            pass
+        time.sleep(1)
+    raise SystemExit(f"{url} did not return {expected_status} in {timeout_seconds}s")
+
+
 def wait_backend(timeout_seconds: int = 90) -> None:
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
@@ -146,7 +192,8 @@ def run_relay(service: str) -> None:
 
 
 def main() -> None:
-    compose("down", "-v", check=False)
+    ensure_project_empty()
+    failed: BaseException | None = None
     try:
         print("[1/6] compose を起動")
         compose(
@@ -161,6 +208,12 @@ def main() -> None:
             "flaky-proxy",
         )
         wait_backend()
+        wait_http(
+            f"http://127.0.0.1:{MOCK_IR_PORT}/api/health",
+            headers={"X-API-Key": MOCK_IR_KEY},
+        )
+        wait_http(f"http://127.0.0.1:{FAILING_IR_PORT}/")
+        wait_http(f"http://127.0.0.1:{PROXY_PORT}/__state")
 
         print("[2/6] 赤外線の家電とアクションを作る")
         status, appliance = api(
@@ -253,8 +306,17 @@ def main() -> None:
             raise SystemExit(f"result failure was not injected: {proxy_state}")
 
         print("PASS: relay e2e (success / no double send / failed / retry)")
+    except BaseException as exc:  # noqa: BLE001 - finally で片付けてから再送出する
+        failed = exc
+        raise
     finally:
-        compose("down", "-v", check=False)
+        cleanup = compose("down", "-v", check=False)
+        if cleanup.returncode != 0:
+            print(cleanup.stdout)
+            print(cleanup.stderr, file=sys.stderr)
+            print(f"cleanup failed for {PROJECT}", file=sys.stderr)
+            if failed is None:
+                raise SystemExit(f"cleanup failed for {PROJECT}")
 
 
 if __name__ == "__main__":
