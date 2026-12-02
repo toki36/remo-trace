@@ -387,7 +387,7 @@ def check_stop_start(args: argparse.Namespace) -> Check:
                 NG,
                 _restore_note(
                     args, instance, original,
-                    "停止中に backend の /healthz が 503（DB 不通）になりません",
+                    "停止中に backend の /healthz が 503（storage is unavailable）になりません",
                 ),
             )
         patch_sql_policy(args, instance, "ALWAYS")
@@ -423,13 +423,17 @@ def check_stop_start(args: argparse.Namespace) -> Check:
 def wait_for_unhealthy(args: argparse.Namespace, backend_url: str, seconds: int) -> bool:
     """停止中に backend が DB 不通の 503 を返すことを待つ。
 
-    通信断（status 0）や 401 は停止の証拠にならないため、backend 固有の
-    503 だけを「DB が止まった」とみなす。"""
+    通信断（status 0）や 401 は停止の証拠にならない。503 でも本文が
+    「storage is unavailable」のときだけ、backend 固有の DB 不通とみなす
+    （汎用の 503 を誤って停止と扱わない）。"""
     deadline = time.time() + seconds
     opener = new_opener()
     while time.time() < deadline:
-        status, _, _ = request(opener, "GET", f"{backend_url}/healthz", timeout=5)
-        if status == 503:
+        status, payload, text = request(
+            opener, "GET", f"{backend_url}/healthz", timeout=5
+        )
+        error_text = str(payload.get("error") or payload.get("message") or text)
+        if status == 503 and "storage is unavailable" in error_text:
             return True
         time.sleep(2)
     return False

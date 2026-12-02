@@ -65,7 +65,7 @@ python3 scripts/smoke/smoke_test.py \
   --sql-instance remo-trace-db
 ```
 
-- 停止は Cloud SQL の `activation-policy=NEVER`、起動は `ALWAYS` で行います。停止中に backend の healthz が 503（DB 不通）になることも確認します（通信断や 401 は停止の証拠にせず、DB が止まっていないのに「復帰 OK」としないため）。
+- 停止は Cloud SQL の `activation-policy=NEVER`、起動は `ALWAYS` で行います。停止中に backend の healthz が 503 で本文が `storage is unavailable` になることも確認します（通信断・401・汎用の 503 は停止の証拠にせず、DB が止まっていないのに「復帰 OK」としないため）。
 - Cloud SQL は停止しても `RUNNABLE` を返すため、`settings.activationPolicy` で判定します。
 - 失敗時は元の設定へ戻し、戻せない場合は手動で `gcloud sql instances patch ... --activation-policy=...` を実行するよう表示します。
 - すでに停止中（`NEVER`）の場合は、意図しない起動を避けるため「未確認」で終了します。
