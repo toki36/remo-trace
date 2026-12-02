@@ -22,6 +22,26 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
 - 既定では Cloud Run を未認証公開しない（`cloud_run_allow_unauthenticated = false`）。認証（#123）が入るまでのデモ公開は明示的に `true` にする。
 
+## 秘密名と環境変数の対応
+
+Secret Manager の秘密名と、各サービスが読む環境変数の対応。値は書かない。#141 の Cloud Run / deploy workflow と #143 の `secret_names` はこの表に合わせる。秘密の「器」は `secrets.tf` と `variables.tf` の `secret_names` が作り、値は軍曹が入れる。
+
+| Secret Manager の秘密名 | 環境変数名 | 使うサービス | 備考 |
+|---|---|---|---|
+| `database-url` | `DATABASE_URL` | backend | Cloud SQL への接続文字列（プライベート IP、`sslmode=require`） |
+| `internal-api-key` | `INTERNAL_API_KEY`（backend） / `GO_API_KEY`（recognition） | backend・recognition | 検出イベントの共有鍵。recognition は家側で同じ値を `GO_API_KEY` に設定する |
+| `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
+| `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
+| `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
+| `tuya-access-id` | `TUYA_ACCESS_ID` | backend | Tuya を使う場合だけ。現状の Terraform / deploy は**backend に渡していない**（下記） |
+| `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | 同上 |
+
+- 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
+- `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
+- front（Cloud Run）は秘密を使わない。`BACKEND_PUBLIC_URL` は実行時の通常の環境変数。
+- recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
+- 現在 Cloud Run / deploy workflow（#141/#149）が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`tuya-access-id`・`tuya-secret-key` は Secret Manager の「器」だけを作り、実機で使う場合は `cloud_run.tf` の secret 参照と `deploy-app.yml` の `--update-secrets` に追加するまで backend には渡らない。
+
 ## 軍曹が手で用意するもの
 
 Terraform は次を作らない（担当の禁止事項）。
