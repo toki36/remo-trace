@@ -1,0 +1,190 @@
+locals {
+  front_image   = var.front_image != "" ? var.front_image : "${google_artifact_registry_repository.images.registry_uri}/front:${var.image_tag}"
+  backend_image = var.backend_image != "" ? var.backend_image : "${google_artifact_registry_repository.images.registry_uri}/backend:${var.image_tag}"
+}
+
+# Cloud Run の実行用サービスアカウント。DB と Secret Manager への読み取りだけを持つ。
+resource "google_service_account" "runtime" {
+  account_id   = var.runtime_service_account_id
+  display_name = "remo-trace Cloud Run runtime"
+}
+
+resource "google_project_iam_member" "runtime_logs" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+resource "google_project_iam_member" "runtime_sql_client" {
+  project = var.project_id
+  role    = "roles/cloudsql.client"
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+resource "google_project_iam_member" "runtime_secrets" {
+  project = var.project_id
+  role    = "roles/secretmanager.secretAccessor"
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+# backend（Go API）。PORT と DATABASE_URL は環境変数、DB は Cloud SQL 接続。
+resource "google_cloud_run_v2_service" "backend" {
+  name                = var.backend_service_name
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = var.deletion_protection
+
+  template {
+    service_account = google_service_account.runtime.email
+    # SSE（/api/logs/stream）を切らないよう、リクエストの上限を広げる。
+    timeout = "3600s"
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 3
+    }
+
+    # Cloud SQL のプライベート IP（10.x）へは Direct VPC egress で届く。
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.db.id
+        subnetwork = google_compute_subnetwork.db.id
+      }
+      egress = "PRIVATE_RANGES_ONLY"
+    }
+
+    containers {
+      image = local.backend_image
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+
+      env {
+        name = "DATABASE_URL"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.this["database-url"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name  = "ALLOWED_ORIGINS"
+        value = var.allowed_origins
+      }
+
+      env {
+        name  = "TUYA_DRY_RUN"
+        value = var.tuya_dry_run ? "true" : "false"
+      }
+
+      startup_probe {
+        initial_delay_seconds = 3
+        period_seconds        = 5
+        failure_threshold     = 12
+        timeout_seconds       = 3
+
+        http_get {
+          path = "/healthz"
+          port = 8080
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_sql_database_instance.main,
+    google_secret_manager_secret.this,
+    google_project_iam_member.runtime_sql_client,
+    google_project_iam_member.runtime_secrets,
+  ]
+}
+
+# front（React Router の SSR）。backend の URL は実行時の環境変数で渡す（#126）。
+resource "google_cloud_run_v2_service" "front" {
+  name                = var.front_service_name
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = var.deletion_protection
+
+  template {
+    service_account = google_service_account.runtime.email
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 2
+    }
+
+    containers {
+      image = local.front_image
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+
+      env {
+        name  = "HOST"
+        value = "0.0.0.0"
+      }
+
+      env {
+        name  = "BACKEND_PUBLIC_URL"
+        value = google_cloud_run_v2_service.backend.uri
+      }
+
+      startup_probe {
+        initial_delay_seconds = 3
+        period_seconds        = 5
+        failure_threshold     = 12
+        timeout_seconds       = 3
+
+        http_get {
+          path = "/healthz"
+          port = 8080
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_cloud_run_v2_service.backend,
+    google_project_iam_member.runtime_secrets,
+  ]
+}
+
+# ブラウザから直接呼べるようにする（認証はアプリ側の #123 で追加する）。
+resource "google_cloud_run_v2_service_iam_member" "front_public" {
+  count = var.cloud_run_allow_unauthenticated ? 1 : 0
+
+  project  = var.project_id
+  location = google_cloud_run_v2_service.front.location
+  name     = google_cloud_run_v2_service.front.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "backend_public" {
+  count = var.cloud_run_allow_unauthenticated ? 1 : 0
+
+  project  = var.project_id
+  location = google_cloud_run_v2_service.backend.location
+  name     = google_cloud_run_v2_service.backend.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}

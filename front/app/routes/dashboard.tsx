@@ -3,7 +3,7 @@ import { DashboardPage } from "../pages/DashboardPage";
 
 export function meta({}: Route.MetaArgs) {
   return [
-    { title: "Smart Home Dashboard" },
+    { title: "ダッシュボード - Remo-Trace" },
     { name: "description", content: "Gesture Smart Home Management Dashboard" },
   ];
 }

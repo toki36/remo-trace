@@ -1,0 +1,148 @@
+# infra（Terraform）
+
+v2（クラウド準備）の GCP 資源を再現するための Terraform。担当が行うのはファイル作成と `terraform fmt` / `validate` までで、`plan` / `apply` は軍曹が行う。
+
+設計は `docs/cloud-architecture.md`（#120）、実行時設定は #126 に合わせている。認証（#123）の秘密名が変わったら `variables.tf` の `secret_names` を差し替える。
+
+## 作成される資源
+
+| ファイル | 資源 |
+|---|---|
+| `artifact_registry.tf` | Artifact Registry の Docker リポジトリ（直近 5 世代を保持し、30 日を超えた古い世代は削除） |
+| `network.tf` | Cloud SQL 用の VPC・サブネット・プライベートサービス接続（プライベート IP 用） |
+| `sql.tf` | Cloud SQL for PostgreSQL 16（`db-f1-micro`・SSD 10GB・単一ゾーン・自動バックアップ・プライベート IP のみ）とデータベース |
+| `secrets.tf` | Secret Manager の秘密の「器」（`database-url` など。値は入れない） |
+| `cloud_run.tf` | Cloud Run の front / backend、実行用サービスアカウント、起動プローブ（`/healthz`）、backend の Direct VPC egress、公開設定 |
+| `budget.tf` | 月額予算と通知（金額・通貨・しきい値は変数） |
+| `wif.tf` | GitHub Actions 用の Workload Identity Federation、deploy 用 SA と最小権限 |
+
+- front の `BACKEND_PUBLIC_URL` は backend の Cloud Run URL を参照する。
+- backend の `DATABASE_URL` は Secret Manager の `database-url`（`latest`）を参照する。値はプライベート IP への TCP 接続（後述）。
+- Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
+- backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
+- 既定では Cloud Run を未認証公開しない（`cloud_run_allow_unauthenticated = false`）。認証（#123）が入るまでのデモ公開は明示的に `true` にする。
+
+## 軍曹が手で用意するもの
+
+Terraform は次を作らない（担当の禁止事項）。
+
+1. **GCP プロジェクト**と**請求アカウント**（予算はこの請求アカウントに紐づく）。
+2. **API の有効化**（例）:
+   - `run.googleapis.com`
+   - `sqladmin.googleapis.com`
+   - `artifactregistry.googleapis.com`
+   - `secretmanager.googleapis.com`
+   - `cloudbilling.googleapis.com`（予算）
+   - `servicenetworking.googleapis.com`（Cloud SQL のプライベート IP）
+   - `compute.googleapis.com`
+   - `iam.googleapis.com` / `iamcredentials.googleapis.com`
+   - `cloudresourcemanager.googleapis.com`
+3. **Terraform state 用の GCS バケット**（任意。使う場合は `versions.tf` の `backend "gcs"` を有効にする）。state はコミットしない。
+4. **DB ユーザーとパスワード**（インスタンス作成後。下の手順 3）。
+5. **秘密の値**（器は Terraform が作る。下の手順 4）。
+6. **初回のイメージ push**（Cloud Run の作成前に必要。下の手順 5）。
+7. **GitHub リポジトリの設定**（deploy workflow 側）
+   - 変数: `GCP_PROJECT_ID`、`GCP_REGION`、`ARTIFACT_REPOSITORY`（`terraform output artifact_repository`）
+   - 変数: `WIF_PROVIDER`（`terraform output workload_identity_provider`）、`DEPLOY_SERVICE_ACCOUNT`（`terraform output deploy_service_account_email`）
+   - 変数: `RUNTIME_SERVICE_ACCOUNT`、`CLOUD_SQL_INSTANCE`、`BACKEND_SERVICE_NAME`、`FRONT_SERVICE_NAME`、`TUYA_DRY_RUN`、`ALLOW_UNAUTHENTICATED`
+   - 秘密は使わない（WIF）。
+
+## 初回の手順（軍曹）
+
+```bash
+cd infra
+cp terraform.tfvars.example terraform.tfvars   # project_id / billing_account / 通貨を書く
+terraform init
+terraform fmt -check
+terraform validate
+```
+
+### 1. 先行する資源だけを作る
+
+Cloud Run はイメージと Secret の値が無いと起動できないため、先に DB・レジストリ・Secret の器を作る（ネットワークは DB の依存として作られる）。
+
+```bash
+terraform apply \
+  -target=google_artifact_registry_repository.images \
+  -target=google_sql_database_instance.main \
+  -target=google_sql_database.app \
+  -target=google_secret_manager_secret.this
+```
+
+### 2. DB ユーザーと秘密の値
+
+プライベート IP を確認する。
+
+```bash
+terraform output -raw cloud_sql_private_ip
+```
+
+DB ユーザーを作る（パスワードはチャット・リポジトリに書かない）。
+
+```bash
+gcloud sql users create remo_trace --instance=remo-trace-db --password='...'
+```
+
+秘密の値を入れる。`database-url` は**プライベート IP の TCP 接続**にし、TLS を必須にする（Cloud SQL 側も `ssl_mode = "ENCRYPTED_ONLY"`。パスワードは URL エンコードする）。
+
+```text
+postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require
+```
+
+```bash
+gcloud secrets versions add database-url --data-file=-
+gcloud secrets versions add internal-api-key --data-file=-
+# relay-token / admin-session-secret / tuya-access-id / tuya-secret-key も同様（#123 の実装に合わせる）
+```
+
+### 3. 初回イメージの push
+
+Cloud Run の作成前に、Artifact Registry へ front / backend のイメージを置く。
+
+```bash
+REPO="$(terraform output -raw artifact_repository)"
+gcloud auth configure-docker "${REPO%%/*}"
+docker build -t "${REPO}/backend:latest" ../backend && docker push "${REPO}/backend:latest"
+docker build -t "${REPO}/front:latest" ../front && docker push "${REPO}/front:latest"
+```
+
+### 4. 全体を apply
+
+Secret の値・イメージ・実行用 SA の権限がそろってから作る。
+
+```bash
+terraform plan    # 差分を確認（担当は実行しない）
+terraform apply   # 軍曹が実行
+```
+
+### 5. front の URL を CORS に反映
+
+`terraform output front_url` を確認し、`allowed_origins` に入れて再 apply する（deploy workflow でも更新される）。
+
+```bash
+# terraform.tfvars
+# allowed_origins = "https://remo-trace-front-xxxxx.a.run.app"
+terraform apply
+```
+
+以降の更新は deploy workflow（#128）で行う。
+
+## 予算
+
+- `budget_amount_usd` と `budget_currency_code` を変数で指定する。**通貨は請求アカウントの通貨に合わせる**（USD 以外なら API に拒否される）。
+- `budget_threshold_percents`（既定 50% / 90% / 100%）で通知する。
+- 通知は請求管理者に届く（Pub/Sub は使わない）。メール配信を追加したい場合は別 issue。
+
+## 権限
+
+- deploy 用 SA（`github-deploy`）: `run.admin`、`artifactregistry.writer`、実行用 SA に限定した `iam.serviceAccountUser`、Cloud SQL の起動確認用の最小権限（custom role）。
+- 夜間・手動停止用 SA（`github-stop`）: Cloud SQL の get/update と Cloud Run の get/update だけの custom role。配備権限は持たない。
+- WIF は deploy 用と stop 用で**プールごと分け**、provider の信頼条件は `workflow_ref`（main の deploy-app.yml / deploy-stop.yml）と ref・environment（deploy は production、stop は production または production-nightly）まで限定する。同じプールだと principalSet が同じになり、停止用 SA を配備から impersonate できてしまうため。
+- 実行用 SA: `cloudsql.client`、`secretmanager.secretAccessor`、`logging.logWriter`。
+- 認証（#123）で backend を非公開にする場合、`cloud_run_allow_unauthenticated = false` のまま呼び出し元の権限を設定する。
+
+## 注意・未確認
+
+- このリポジトリでは `validate` までしか実行していない。実際の `plan` / `apply`、Cloud Run（Direct VPC egress）からプライベート IP の Cloud SQL への実接続、Secret Manager の参照、予算通知の到達は未確認。
+- Direct VPC egress の `PRIVATE_RANGES_ONLY` で 10.x の Cloud SQL へ届く想定。実接続は未確認。
+- `deletion_protection` は既定 `true`。停止は Cloud SQL の停止で行い、削除はしない想定。

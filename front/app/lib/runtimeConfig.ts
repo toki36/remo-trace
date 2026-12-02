@@ -5,8 +5,9 @@
  * ブラウザから backend を直接叩くと Cookie が別サイト扱いになる。
  * そのためブラウザは常に front と同じオリジンの `/api`（front サーバーのプロキシ）を使い、
  * backend の URL は front サーバーだけが知る。
- * - backend の URL: BACKEND_INTERNAL_URL（実行時）→ BACKEND_PUBLIC_URL → 既定値
- * - SSR: process.env を直接読む（/config.json の確認用）
+ * 優先順位: BACKEND_INTERNAL_URL → BACKEND_PUBLIC_URL → VITE_API_BASE_URL
+ * → VITE_API_BASE_URL（ビルド時）→ 既定値。
+ * - SSR: process.env を直接読む（プロキシと /config.json 用）
  * - ブラウザ: 常に同じオリジン（空文字）
  */
 
@@ -32,6 +33,11 @@ export function resolveApiBaseUrl(sources: ApiBaseUrlSources): string {
   return DEFAULT_API_BASE_URL;
 }
 
+/** Vite がビルド時に埋め込む値（無ければ undefined）。 */
+function buildTimeApiBaseUrl(): string | undefined {
+  return import.meta.env?.VITE_API_BASE_URL;
+}
+
 /** サーバー側で環境変数から backend の URL を決める。 */
 export function apiBaseUrlFromEnv(): string {
   const runtime =
@@ -40,7 +46,7 @@ export function apiBaseUrlFromEnv(): string {
         process.env.BACKEND_PUBLIC_URL ??
         process.env.VITE_API_BASE_URL)
       : undefined;
-  return resolveApiBaseUrl({ runtime });
+  return resolveApiBaseUrl({ runtime, buildTime: buildTimeApiBaseUrl() });
 }
 
 /**
