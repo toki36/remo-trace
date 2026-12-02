@@ -2,7 +2,7 @@
 
 v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰まるか**、**軍曹が何をどの順で行うか**を 1 枚にまとめる。設計は [cloud-architecture.md](./cloud-architecture.md)。
 
-> デプロイ手順: [`docs/DEPLOY.md`](./DEPLOY.md)（#129 で作成予定。まだ存在しないため、現時点では本文書の「軍曹がやること」と、`infra/README.md`・`.github/workflows/deploy-*.yml` のコメントを参照）
+`docs/DEPLOY.md`（#129 で作成中）は、この文書を書いた時点ではまだありません。マージ後にこの行へリンクを追記します。それまでは本文書の「軍曹がやること」と、`infra/README.md`・`.github/workflows/deploy-*.yml` のコメントを参照してください。
 
 ## 1. 点検した版
 
