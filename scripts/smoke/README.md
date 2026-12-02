@@ -8,42 +8,50 @@
 |---|---|
 | front /healthz | front が 200 を返す |
 | backend /healthz | backend が 200 を返す（DB 接続込み） |
-| ログイン | 管理画面のパスワードでログインできる（認証が有効な場合） |
-| 未ログインの管理 API 401 | セッションなしで `/api/cameras` が 401 |
-| 検出イベントの送信 | `/internal/detections` が 200 で executed / failed / rejected のいずれかを返す |
-| 操作ログへの記録 | 送った event_id が `/api/logs` に残る |
+| 認証設定 | front 経由の `/api/auth/me` で authEnabled を確認。無効・取得失敗は NG（ローカルだけ `--allow-auth-disabled` で未確認を許可） |
+| ログイン | front の `/api/auth/login` でログインできる |
+| 未ログインの管理 API 401 | front 経由でセッションなしの `/api/cameras` が 401 |
+| 検出イベントの送信（操作なし） | 未登録のカメラ・モーション（`smoke-test-camera` / `SMOKE_TEST_UNBOUND`）で送り、`rejected` を確認。実在する紐付けを動かさない |
+| 操作ログへの記録（front 経由） | 送った event_id が front 経由の `/api/logs` に FAILED で残り、actionId が無い |
 | 停止→起動後の復帰 | `--stop-start` を付けたときだけ。Cloud SQL を停止・起動して healthz が戻る |
 
-認証が無効なローカル環境では、ログインと 401 は「未確認」になります（NG ではありません）。
+ログイン・管理 API・操作ログは**ブラウザと同じ front 経由**で確認します。front の proxy が壊れていると NG になります。
 
 ## ローカルの compose に対して実行
 
 ```bash
 COMPOSE_PROJECT_NAME=remo-trace-smoke docker compose up -d --build db backend front
-python3 scripts/smoke/smoke_test.py \
+python3 scripts/smoke/smoke_test.py --allow-auth-disabled \
   --front-url http://127.0.0.1:5173 \
   --backend-url http://127.0.0.1:8080
 docker compose -p remo-trace-smoke down -v
 ```
 
+ローカルの既定 compose は認証が無効です。意図したローカル検証として `--allow-auth-disabled` を付けた場合だけ、認証まわりを「未確認」にします。付けない場合は NG です。
+
 ## Cloud Run に対して実行
 
-Cloud Run を一般公開していない場合、`gcloud run services proxy` か ID トークンで認証します。値（パスワード・鍵・トークン）は環境変数で渡し、コマンド履歴やリポジトリに残さないでください。
+Cloud Run を一般公開していない場合は `gcloud run services proxy` を使います。**2本は別の端末で起動し、「Listening on ...」が出たことを確認してから**次の端末で実行してください。
 
 ```bash
-# 端末1: front と backend の proxy（別ポート）
+# 端末1
 gcloud run services proxy remo-trace-front --region asia-northeast1 --port 8081
-gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 8082
 
 # 端末2
+gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 8082
+
+# 端末3: 値は SMOKE_* 環境変数から読ませる（コマンドラインに実値を書かない）
+export SMOKE_ADMIN_PASSWORD   # 値を代入する。履歴に残さない
+export SMOKE_INTERNAL_API_KEY
 python3 scripts/smoke/smoke_test.py \
   --front-url http://127.0.0.1:8081 \
-  --backend-url http://127.0.0.1:8082 \
-  --admin-password "$ADMIN_PASSWORD" \
-  --internal-api-key "$INTERNAL_API_KEY"
+  --backend-url http://127.0.0.1:8082
 ```
 
-ID トークンを使う場合は `--id-token "$(gcloud auth print-identity-token)"` を付けます（Cloud Run の呼び出し権限があるアカウントで実行）。
+- 外部の URL を使う場合は HTTPS のみ受け付けます（localhost / 127.0.0.1 だけ HTTP 可）。
+- `--id-token` / `SMOKE_ID_TOKEN` を渡す場合、ID トークンは front にだけ付け、backend には転送しません。backend も IAM で保護されている場合は proxy 経由にしてください。
+- リダイレクトは追いません（認証ヘッダーや Cookie を別の宛先へ送らないため）。
+- 値は保存しません。ダミー値で試す場合も実値は使わないでください。
 
 ## 停止→起動の確認（任意・課金に注意）
 
@@ -51,13 +59,16 @@ ID トークンを使う場合は `--id-token "$(gcloud auth print-identity-toke
 
 ```bash
 python3 scripts/smoke/smoke_test.py \
-  --front-url ... --backend-url ... \
+  --front-url http://127.0.0.1:8081 --backend-url http://127.0.0.1:8082 \
   --stop-start \
   --project "$GCP_PROJECT_ID" --region asia-northeast1 \
   --sql-instance remo-trace-db
 ```
 
-停止は Cloud SQL の `activation-policy=NEVER`、起動は `ALWAYS` で行い、`STOPPED` / `RUNNABLE` と backend の healthz 復帰を待ちます（既定600秒）。
+- 停止は Cloud SQL の `activation-policy=NEVER`、起動は `ALWAYS` で行います。
+- Cloud SQL は停止しても `RUNNABLE` を返すため、`settings.activationPolicy` で判定します。
+- 失敗時は元の設定へ戻し、戻せない場合は手動で `gcloud sql instances patch ... --activation-policy=...` を実行するよう表示します。
+- すでに停止中（`NEVER`）の場合は、意図しない起動を避けるため「未確認」で終了します。
 
 ## 環境変数
 
@@ -68,5 +79,3 @@ python3 scripts/smoke/smoke_test.py \
 | `SMOKE_INTERNAL_API_KEY` | `--internal-api-key` |
 | `SMOKE_ID_TOKEN` | `--id-token` |
 | `SMOKE_GCP_PROJECT` / `SMOKE_GCP_REGION` / `SMOKE_SQL_INSTANCE` | `--project` / `--region` / `--sql-instance` |
-
-値は保存しません。ダミー値で試す場合も実値は使わないでください。

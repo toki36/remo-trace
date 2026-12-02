@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """配備後の主要経路を1コマンドで確認するスモークテスト。
 
-front / backend の /healthz、ログイン、未ログイン時の 401、検出イベントの
-送信と操作ログへの記録を確認し、--stop-start を付けた場合だけ Cloud SQL の
-停止→起動後の復帰も確認する。結果は OK / NG / 未確認 の表で表示し、NG が
-1つでもあれば終了コード 1 を返す。
+front / backend の /healthz、front 経由のログイン・管理 API 401・操作ログ、
+操作を起こさない試験イベントの受理と記録を確認する。--stop-start を付けた
+場合だけ Cloud SQL の停止→起動後の復帰も確認する。結果は OK / NG / 未確認
+の表で表示し、NG が1つでもあれば終了コード 1 を返す。
 
-値（パスワード・鍵・ID トークン）は引数か環境変数で受け取り、保存しない。
-ローカルの compose でも、Cloud Run の proxy 経由でも実行できる。
+値（パスワード・鍵・ID トークン）は引数か SMOKE_* 環境変数で受け取り、保存
+しない。クラウドでは HTTPS か、localhost に立てた gcloud proxy を使う。
 
 使い方:
-    python3 scripts/smoke/smoke_test.py \
-        --front-url http://127.0.0.1:5173 \
-        --backend-url http://127.0.0.1:8080
+    # ローカル（認証なしの compose を明示的に許可する）
+    python3 scripts/smoke/smoke_test.py --allow-auth-disabled \\
+        --front-url http://127.0.0.1:5173 --backend-url http://127.0.0.1:8080
 
-    # 認証ありの環境（値は環境変数から。コマンド履歴に残さない）
-    SMOKE_ADMIN_PASSWORD=... SMOKE_INTERNAL_API_KEY=... \
-        python3 scripts/smoke/smoke_test.py \
+    # 認証あり（値は環境変数で渡す。コマンドラインに実値を書かない）
+    export SMOKE_ADMIN_PASSWORD=... SMOKE_INTERNAL_API_KEY=...
+    python3 scripts/smoke/smoke_test.py \\
         --front-url http://127.0.0.1:8081 --backend-url http://127.0.0.1:8082
 """
 
@@ -30,6 +30,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -40,7 +41,12 @@ UNKNOWN = "未確認"
 
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_WAIT = 60
-DETECTION_MOTION_CODE = "POSE_RIGHT_HAND_UP"
+DEFAULT_STOP_START_TIMEOUT = 600
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# 実在するカメラ・モーションに紐付かない値を使い、操作や中継キューへの追加を
+# 起こさないことを保証する（どちらも未登録なので rejected + FAILED ログのみ）。
+TEST_CAMERA_ID = "smoke-test-camera"
+TEST_MOTION_CODE = "SMOKE_TEST_UNBOUND"
 
 
 @dataclass
@@ -48,6 +54,20 @@ class Check:
     name: str
     result: str
     detail: str
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """認証ヘッダーや Cookie を別の宛先へ転送しないよう、リダイレクトを追わない。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def new_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        NoRedirect(),
+    )
 
 
 def request(
@@ -81,9 +101,14 @@ def request(
     return status, payload, text
 
 
-def new_opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+def ensure_safe_url(url: str, name: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "https":
+        return
+    if parsed.scheme == "http" and (parsed.hostname or "") in LOCAL_HOSTS:
+        return
+    raise SystemExit(
+        f"NG: {name} は HTTPS か localhost/127.0.0.1 の HTTP を指定してください（指定値: {url}）"
     )
 
 
@@ -97,7 +122,9 @@ def wait_for_healthz(
     deadline = time.time() + seconds
     last = "no attempt"
     while time.time() < deadline:
-        status, _, text = request(opener, "GET", f"{url}/healthz", headers=headers, timeout=5)
+        status, _, text = request(
+            opener, "GET", f"{url}/healthz", headers=headers, timeout=5
+        )
         if status == 200:
             return True, "200"
         last = f"HTTP {status}" if status else text
@@ -117,53 +144,70 @@ def check_healthz(
 
 
 def run(args: argparse.Namespace) -> int:
-    token = args.id_token or os.environ.get("SMOKE_ID_TOKEN", "")
-    base_headers = {"Authorization": f"Bearer {token}"} if token else {}
-    internal_key = args.internal_api_key or os.environ.get("SMOKE_INTERNAL_API_KEY", "")
-    admin_password = args.admin_password or os.environ.get("SMOKE_ADMIN_PASSWORD", "")
     front = args.front_url.rstrip("/")
     backend = args.backend_url.rstrip("/")
+    ensure_safe_url(front, "front URL")
+    ensure_safe_url(backend, "backend URL")
+
+    token = args.id_token or os.environ.get("SMOKE_ID_TOKEN", "")
+    # ID トークンは front にだけ付ける。backend（別サービス）へ転送しない。
+    front_headers = {"Authorization": f"Bearer {token}"} if token else {}
+    internal_key = args.internal_api_key or os.environ.get("SMOKE_INTERNAL_API_KEY", "")
+    admin_password = args.admin_password or os.environ.get("SMOKE_ADMIN_PASSWORD", "")
+
     checks: list[Check] = []
+    front_session = new_opener()
+    front_anonymous = new_opener()
+    backend_session = new_opener()
 
-    opener = new_opener()
+    checks.append(check_healthz(front_session, "front /healthz", front, front_headers, args.wait))
+    checks.append(
+        check_healthz(backend_session, "backend /healthz", backend, {}, args.wait)
+    )
 
-    # 1. front / backend の healthz
-    checks.append(check_healthz(opener, "front /healthz", front, base_headers, args.wait))
-    checks.append(check_healthz(opener, "backend /healthz", backend, base_headers, args.wait))
-
-    # 2. 認証の状態を確認
-    status, me, _ = request(opener, "GET", f"{backend}/api/auth/me", headers=base_headers)
+    # 認証状態とログインは、ブラウザと同じく front の /api 経由で確認する。
+    status, me, _ = request(
+        front_session, "GET", f"{front}/api/auth/me", headers=front_headers
+    )
+    auth_enabled: bool | None = None
     if status != 200:
-        checks.append(Check("ログイン", UNKNOWN, f"auth/me が HTTP {status}"))
-        auth_enabled = None
+        checks.append(Check("認証設定", NG, f"front 経由の /api/auth/me が HTTP {status}"))
     else:
         auth_enabled = bool(me.get("authEnabled"))
-        if not auth_enabled:
-            checks.append(Check("ログイン", UNKNOWN, "サーバーの認証が無効（ローカル既定）"))
-        elif not admin_password:
-            checks.append(Check("ログイン", UNKNOWN, "SMOKE_ADMIN_PASSWORD 未指定"))
+        if auth_enabled:
+            checks.append(Check("認証設定", OK, "authEnabled=true"))
+        elif args.allow_auth_disabled:
+            checks.append(Check("認証設定", UNKNOWN, "認証が無効（--allow-auth-disabled で許可）"))
         else:
-            status, login, _ = request(
-                opener,
-                "POST",
-                f"{backend}/api/auth/login",
-                body={"password": admin_password},
-                headers=base_headers,
-            )
-            logged_in = status == 200 and bool(login.get("authenticated"))
             checks.append(
-                Check("ログイン", OK if logged_in else NG, f"HTTP {status}")
+                Check("認証設定", NG, "認証が無効（本番では NG。ローカルは --allow-auth-disabled）")
             )
 
-    # 3. 未ログインで管理 API が 401 になるか（認証が有効な場合だけ意味がある）
     if auth_enabled is None:
-        checks.append(Check("未ログインの管理 API 401", UNKNOWN, "auth/me を確認できません"))
+        checks.append(Check("ログイン", UNKNOWN, "認証状態を取得できません"))
     elif not auth_enabled:
-        checks.append(Check("未ログインの管理 API 401", UNKNOWN, "サーバーの認証が無効"))
+        checks.append(Check("ログイン", UNKNOWN, "認証が無効"))
+    elif not admin_password:
+        checks.append(Check("ログイン", UNKNOWN, "SMOKE_ADMIN_PASSWORD 未設定"))
     else:
-        anonymous = new_opener()
+        status, login, _ = request(
+            front_session,
+            "POST",
+            f"{front}/api/auth/login",
+            body={"password": admin_password},
+            headers=front_headers,
+        )
+        logged_in = status == 200 and bool(login.get("authenticated"))
+        checks.append(Check("ログイン", OK if logged_in else NG, f"HTTP {status}"))
+
+    # 未ログインの管理 API も front 経由（proxy が壊れていればここで落ちる）。
+    if auth_enabled is None:
+        checks.append(Check("未ログインの管理 API 401", UNKNOWN, "認証状態を取得できません"))
+    elif not auth_enabled:
+        checks.append(Check("未ログインの管理 API 401", UNKNOWN, "認証が無効"))
+    else:
         status, _, _ = request(
-            anonymous, "GET", f"{backend}/api/cameras", headers=base_headers
+            front_anonymous, "GET", f"{front}/api/cameras", headers=front_headers
         )
         checks.append(
             Check(
@@ -173,76 +217,67 @@ def run(args: argparse.Namespace) -> int:
             )
         )
 
-    # 4. 検出イベントを送り、操作ログに残ることを確認
+    # 未登録のカメラ・モーションで送る。紐付けが無いため操作は実行されず、
+    # rejected と FAILED ログだけが残る。
     event_id = f"smoke-{int(time.time() * 1000)}"
     detected_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    detection_headers = {
-        **base_headers,
-        **({"X-API-Key": internal_key} if internal_key else {}),
-    }
+    detection_headers = {"X-API-Key": internal_key} if internal_key else {}
     status, detection, _ = request(
-        opener,
+        backend_session,
         "POST",
         f"{backend}/internal/detections",
         body={
             "event_id": event_id,
-            "camera_id": "demo-camera-1",
-            "motion_code": DETECTION_MOTION_CODE,
-            "confidence": 0.9,
+            "camera_id": TEST_CAMERA_ID,
+            "motion_code": TEST_MOTION_CODE,
+            "confidence": 0.5,
             "detected_at": detected_at,
         },
         headers=detection_headers,
     )
     detection_status = detection.get("status", "")
-    accepted = status == 200 and detection_status in {
-        "executed",
-        "failed",
-        "rejected",
-        "cooling_down",
-    }
+    accepted = status == 200 and detection_status == "rejected"
     checks.append(
         Check(
-            "検出イベントの送信",
+            "検出イベントの送信（操作なし）",
             OK if accepted else NG,
             f"HTTP {status} status={detection_status or '-'}"
-            + (
-                "（INTERNAL_API_KEY が必要な可能性）"
-                if status == 401
-                else ""
-            ),
+            + ("（INTERNAL_API_KEY が必要な可能性）" if status == 401 else ""),
         )
     )
 
     if not accepted:
-        checks.append(Check("操作ログへの記録", UNKNOWN, "検出イベントが受け付けられていません"))
+        checks.append(Check("操作ログへの記録", UNKNOWN, "検出イベントが rejected になりません"))
     elif auth_enabled and not admin_password:
         checks.append(Check("操作ログへの記録", UNKNOWN, "ログインできないため確認できません"))
+    elif auth_enabled is None:
+        checks.append(Check("操作ログへの記録", UNKNOWN, "認証状態を取得できません"))
     else:
         status, logs, _ = request(
-            opener, "GET", f"{backend}/api/logs?limit=200", headers=base_headers
+            front_session, "GET", f"{front}/api/logs?limit=200", headers=front_headers
         )
-        found = any(
-            item.get("eventId") == event_id for item in logs.get("logs", [])
-        ) if status == 200 else False
+        found = False
+        if status == 200:
+            for item in logs.get("logs", []):
+                if item.get("eventId") == event_id:
+                    found = item.get("status") == "FAILED" and not item.get("actionId")
+                    break
         checks.append(
             Check(
-                "操作ログへの記録",
+                "操作ログへの記録（front 経由）",
                 OK if found else NG,
                 f"HTTP {status} event_id={event_id}",
             )
         )
 
-    # 5. 停止→起動後の復帰（任意。--stop-start を付けたときだけ実行する）
     if not args.stop_start:
-        checks.append(
-            Check("停止→起動後の復帰", UNKNOWN, "--stop-start 未指定（任意）")
-        )
+        checks.append(Check("停止→起動後の復帰", UNKNOWN, "--stop-start 未指定（任意）"))
     elif not (args.project and args.region and args.sql_instance):
         checks.append(
             Check("停止→起動後の復帰", UNKNOWN, "--project/--region/--sql-instance が必要")
         )
     else:
-        checks.append(check_stop_start(args, base_headers))
+        checks.append(check_stop_start(args))
 
     print_table(checks)
     failed = sum(1 for check in checks if check.result == NG)
@@ -254,93 +289,146 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def check_stop_start(args: argparse.Namespace, headers: dict[str, str]) -> Check:
-    """Cloud SQL を停止して再起動し、backend の healthz が戻るか確認する。
-
-    実際の課金と停止を伴うため、軍曹が --stop-start を明示した場合だけ実行する。
-    私たち（担当）は検証で実行しない。"""
-    try:
-        run_gcloud(
-            [
-                "gcloud",
-                "sql",
-                "instances",
-                "patch",
-                args.sql_instance,
-                "--project",
-                args.project,
-                "--activation-policy=NEVER",
-                "--quiet",
-            ]
-        )
-        if not wait_sql(args, "STOPPED", args.stop_start_timeout):
-            return Check("停止→起動後の復帰", NG, "Cloud SQL が停止しません")
-        run_gcloud(
-            [
-                "gcloud",
-                "sql",
-                "instances",
-                "patch",
-                args.sql_instance,
-                "--project",
-                args.project,
-                "--activation-policy=ALWAYS",
-                "--quiet",
-            ]
-        )
-        if not wait_sql(args, "RUNNABLE", args.stop_start_timeout):
-            return Check("停止→起動後の復帰", NG, "Cloud SQL が起動しません")
-        deadline = time.time() + args.wait
-        opener = new_opener()
-        while time.time() < deadline:
-            status, _, _ = request(
-                opener, "GET", f"{args.backend_url.rstrip('/')}/healthz", headers=headers
-            )
-            if status == 200:
-                return Check("停止→起動後の復帰", OK, "停止→起動後に healthz 200")
-            time.sleep(2)
-        return Check("停止→起動後の復帰", NG, "起動後に healthz が戻りません")
-    except (OSError, subprocess.CalledProcessError) as error:
-        return Check("停止→起動後の復帰", NG, f"gcloud 実行に失敗: {error}")
+def sql_activation_policy(args: argparse.Namespace, instance: str) -> str:
+    result = subprocess.run(
+        [
+            "gcloud",
+            "sql",
+            "instances",
+            "describe",
+            instance,
+            "--project",
+            args.project,
+            "--format=value(settings.activationPolicy)",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise OSError((result.stderr or result.stdout).strip())
+    return result.stdout.strip()
 
 
-def run_gcloud(command: list[str]) -> None:
-    subprocess.run(command, check=True, capture_output=True, text=True, timeout=600)
+def patch_sql_policy(args: argparse.Namespace, instance: str, policy: str) -> None:
+    subprocess.run(
+        [
+            "gcloud",
+            "sql",
+            "instances",
+            "patch",
+            instance,
+            "--project",
+            args.project,
+            "--activation-policy",
+            policy,
+            "--quiet",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=True,
+    )
 
 
-def wait_sql(args: argparse.Namespace, state: str, seconds: int) -> bool:
+def wait_sql_policy(
+    args: argparse.Namespace, instance: str, policy: str, seconds: int
+) -> bool:
     deadline = time.time() + seconds
     while time.time() < deadline:
-        result = subprocess.run(
-            [
-                "gcloud",
-                "sql",
-                "instances",
-                "describe",
-                args.sql_instance,
-                "--project",
-                args.project,
-                "--format=value(state)",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.stdout.strip() == state:
-            return True
+        try:
+            if sql_activation_policy(args, instance) == policy:
+                return True
+        except OSError:
+            pass
         time.sleep(5)
     return False
 
 
+def check_stop_start(args: argparse.Namespace) -> Check:
+    """Cloud SQL を停止→起動し、healthz の復帰まで確認する。
+
+    停止は RUNNABLE のままなので、settings.activationPolicy で判定する。
+    途中で失敗しても元の設定へ戻し、戻せない場合は手動対応を明記する。
+    実際の課金・停止を伴うため、軍曹が --stop-start を明示した場合だけ動く。
+    """
+    instance = args.sql_instance
+    try:
+        original = sql_activation_policy(args, instance) or "ALWAYS"
+    except (OSError, subprocess.SubprocessError) as error:
+        return Check("停止→起動後の復帰", NG, f"gcloud describe に失敗: {error}")
+
+    if original == "NEVER":
+        return Check(
+            "停止→起動後の復帰",
+            UNKNOWN,
+            "すでに停止中（activationPolicy=NEVER）。先に起動するか、別の検証で確認してください",
+        )
+
+    stopped = False
+    try:
+        patch_sql_policy(args, instance, "NEVER")
+        stopped = True
+        if not wait_sql_policy(
+            args, instance, "NEVER", args.stop_start_timeout
+        ):
+            return Check(
+                "停止→起動後の復帰",
+                NG,
+                _restore_note(args, instance, original, "停止設定（NEVER）になりません"),
+            )
+        patch_sql_policy(args, instance, "ALWAYS")
+        if not wait_sql_policy(
+            args, instance, "ALWAYS", args.stop_start_timeout
+        ):
+            return Check(
+                "停止→起動後の復帰",
+                NG,
+                _restore_note(args, instance, original, "起動設定（ALWAYS）に戻りません"),
+            )
+        deadline = time.time() + args.wait
+        opener = new_opener()
+        while time.time() < deadline:
+            status, _, _ = request(opener, "GET", f"{args.backend_url.rstrip('/')}/healthz")
+            if status == 200:
+                return Check("停止→起動後の復帰", OK, "停止→起動後に healthz 200")
+            time.sleep(2)
+        return Check("停止→起動後の復帰", NG, "起動後に healthz が戻りません")
+    except (OSError, subprocess.SubprocessError) as error:
+        note = _restore_note(args, instance, original, f"gcloud 実行に失敗: {error}")
+        return Check("停止→起動後の復帰", NG, note)
+    finally:
+        # 例外でも、停止したままにしない（元の設定が ALWAYS なら戻す）。
+        if stopped and original == "ALWAYS":
+            try:
+                if sql_activation_policy(args, instance) != "ALWAYS":
+                    patch_sql_policy(args, instance, "ALWAYS")
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
+def _restore_note(
+    args: argparse.Namespace, instance: str, original: str, message: str
+) -> str:
+    """失敗時に元の設定へ戻し、結果をメッセージにする。"""
+    try:
+        if sql_activation_policy(args, instance) != original:
+            patch_sql_policy(args, instance, original)
+        return f"{message}（activationPolicy={original} に戻しました）"
+    except (OSError, subprocess.SubprocessError):
+        return (
+            f"{message}。activationPolicy を {original} に戻せません。"
+            f" 手動で `gcloud sql instances patch {instance} --activation-policy={original}` を実行してください"
+        )
+
+
 def print_table(checks: list[Check]) -> None:
     name_width = max(len("項目"), *(len(check.name) for check in checks))
-    result_width = len("結果")
-    print(f"{'項目'.ljust(name_width)}  {'結果'.ljust(result_width)}  詳細")
-    print(f"{'-' * name_width}  {'-' * result_width}  {'-' * 40}")
+    print(f"{'項目'.ljust(name_width)}  結果  詳細")
+    print(f"{'-' * name_width}  ----  {'-' * 40}")
     for check in checks:
-        print(
-            f"{check.name.ljust(name_width)}  {check.result.ljust(result_width)}  {check.detail}"
-        )
+        print(f"{check.name.ljust(name_width)}  {check.result.ljust(4)}  {check.detail}")
 
 
 def main() -> int:
@@ -361,6 +449,11 @@ def main() -> int:
     parser.add_argument("--admin-password", default=os.environ.get("SMOKE_ADMIN_PASSWORD", ""))
     parser.add_argument("--internal-api-key", default=os.environ.get("SMOKE_INTERNAL_API_KEY", ""))
     parser.add_argument("--id-token", default=os.environ.get("SMOKE_ID_TOKEN", ""))
+    parser.add_argument(
+        "--allow-auth-disabled",
+        action="store_true",
+        help="認証が無効なローカル環境を意図した検証として許可する（本番では付けない）",
+    )
     parser.add_argument("--wait", type=int, default=DEFAULT_WAIT, help="healthz の待ち時間（秒）")
     parser.add_argument(
         "--stop-start",
@@ -373,7 +466,7 @@ def main() -> int:
     parser.add_argument(
         "--stop-start-timeout",
         type=int,
-        default=600,
+        default=DEFAULT_STOP_START_TIMEOUT,
         help="停止・起動それぞれの待ち時間（秒）",
     )
     args = parser.parse_args()
