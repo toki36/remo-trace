@@ -40,6 +40,41 @@ async function backendIdToken(audience: string): Promise<string | undefined> {
   }
 }
 
+// backend の BodyLimit と同じ上限。中継で読み切る前にここで止める。
+const MAX_BODY_BYTES = 1024 * 1024;
+
+class BodyTooLargeError extends Error {}
+
+async function readBodyLimited(request: Request): Promise<ArrayBuffer | undefined> {
+  if (request.method === "GET" || request.method === "HEAD") return undefined;
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new BodyTooLargeError();
+  }
+  if (!request.body) return new ArrayBuffer(0);
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new BodyTooLargeError();
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body.buffer;
+}
+
 const HOP_BY_HOP_HEADERS = [
   "connection",
   "keep-alive",
@@ -69,8 +104,16 @@ export async function proxyRequest(request: Request): Promise<Response> {
     headers,
     redirect: "manual",
   };
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    init.body = await request.arrayBuffer();
+  try {
+    init.body = await readBodyLimited(request);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      return Response.json(
+        { error: "request body too large" },
+        { status: 413 },
+      );
+    }
+    throw error;
   }
   // 認証付きの Cloud Run backend を呼ぶ場合だけ ID トークンを付ける。
   if (upstream.protocol === "https:" && !headers.has("authorization")) {

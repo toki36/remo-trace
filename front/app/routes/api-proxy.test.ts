@@ -92,3 +92,41 @@ test("https の backend には ID トークンを付ける", async () => {
 
   assert.equal(authorization, "Bearer test-token");
 });
+
+test("1 MiB を超える本文は backend へ送らず 413 を返す", async () => {
+  let called = false;
+  globalThis.fetch = async () => {
+    called = true;
+    return new Response("{}", { status: 200 });
+  };
+
+  const response = await proxyRequest(
+    new Request("http://front.local/api/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "x".repeat(1024 * 1024 + 1),
+    }),
+  );
+
+  assert.equal(response.status, 413);
+  assert.equal(called, false);
+});
+
+test("1 MiB 以内の本文はそのまま送る", async () => {
+  let size = 0;
+  globalThis.fetch = async (_input, init) => {
+    size = (init?.body as ArrayBuffer).byteLength;
+    return new Response("{}", { status: 200 });
+  };
+
+  const response = await proxyRequest(
+    new Request("http://front.local/api/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "x".repeat(1024 * 1024),
+    }),
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(size, 1024 * 1024);
+});
