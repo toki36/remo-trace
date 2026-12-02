@@ -54,18 +54,24 @@ async function readBodyLimited(request: Request): Promise<ArrayBuffer | undefine
   if (!request.body) return new ArrayBuffer(0);
 
   const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
+  let chunks: Uint8Array[] = [];
   let total = 0;
+  let tooLarge = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
     if (total > MAX_BODY_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      throw new BodyTooLargeError();
+      // 途中で cancel すると接続が切れて 413 を返せないため、残りは読み捨てる。
+      // 上限は Cloud Run 側（32 MiB）で頭打ちになる。
+      tooLarge = true;
+      chunks = [];
+      continue;
     }
-    chunks.push(value);
+    if (!tooLarge) chunks.push(value);
   }
+  if (tooLarge) throw new BodyTooLargeError();
+
   const body = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {

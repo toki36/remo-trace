@@ -130,3 +130,33 @@ test("1 MiB 以内の本文はそのまま送る", async () => {
   assert.equal(response.status, 200);
   assert.equal(size, 1024 * 1024);
 });
+
+test("長さを宣言しない大きな本文でも接続を切らずに 413 を返す", async () => {
+  let called = false;
+  globalThis.fetch = async () => {
+    called = true;
+    return new Response("{}", { status: 200 });
+  };
+
+  // Content-Length を付けない（chunked 相当）ストリーム。
+  const chunks = [new Uint8Array(700 * 1024), new Uint8Array(700 * 1024)];
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    },
+  });
+
+  const response = await proxyRequest(
+    new Request("http://front.local/api/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      duplex: "half",
+    } as RequestInit),
+  );
+
+  assert.equal(response.status, 413);
+  assert.equal(called, false);
+});
