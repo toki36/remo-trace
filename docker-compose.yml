@@ -68,6 +68,12 @@ services:
       IR_REQUEST_TIMEOUT_MS: "3000"
       IR_LEARNING_TIMEOUT_SECONDS: "30"
       ACTION_COOLDOWN_SECONDS: "5"
+      # 認証。空なら無効（ローカル開発の既定）。値を入れると画面ログインと
+      # /internal/detections の共有鍵が有効になる。値は .env かシェルから渡す。
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_TTL_HOURS: "12"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
     depends_on:
       db:
         condition: service_healthy
@@ -81,13 +87,15 @@ services:
   front:
     build:
       context: ./front
-      args:
-        # ブラウザから見た backend の URL（コンテナ名ではなくホストの公開ポート）。
-        VITE_API_BASE_URL: http://localhost:${BACKEND_PORT:-8080}
     container_name: ${COMPOSE_PROJECT_NAME:-remo-trace}-front
     environment:
       PORT: "3000"
       HOST: 0.0.0.0
+      # ブラウザは front と同じオリジンの /api を使う（front が backend へ中継）。
+      # 中継先はコンテナ名で届く内部 URL を優先する。
+      BACKEND_INTERNAL_URL: http://backend:8080
+      # 確認・デバッグ用（/config.json が返す値）。
+      BACKEND_PUBLIC_URL: http://localhost:${BACKEND_PORT:-8080}
     depends_on:
       - backend
     ports:

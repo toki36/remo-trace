@@ -12,6 +12,8 @@
 # - PORT は Cloud Run が注入するため設定しない。VPC（Direct VPC egress）と
 #   起動プローブは Terraform の既存設定を維持し、この workflow は指定した値だけ更新する。
 # - 停止中の DB は配備前に起動して RUNNABLE を待つ。
+# - この workflow は実行時のチェックアウトからイメージを作る。認証（#134）を含む
+#   コミットで実行すること。初回構築も同じで、認証前の古いイメージを使い回さない。
 name: Deploy app
 
 on:

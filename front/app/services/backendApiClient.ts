@@ -19,17 +19,23 @@ import type {
   MotionBinding,
 } from "~/types/backendApi";
 
-const API_BASE_URL = (
-  import.meta.env?.VITE_API_BASE_URL ?? "http://localhost:8080"
-).replace(/\/$/, "");
+import { getApiBaseUrl } from "~/lib/runtimeConfig";
+import { redirectToLogin, UnauthorizedError } from "~/lib/auth";
 
 interface ApiErrorBody {
   error?: string;
 }
 
+export interface SessionState {
+  authenticated: boolean;
+  authEnabled?: boolean;
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
+    // セッション Cookie を backend へ送る。
+    credentials: "include",
     headers: {
       Accept: "application/json",
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -45,6 +51,10 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the HTTP status when the response is not JSON.
     }
+    if (response.status === 401) {
+      if (path !== "/api/auth/login") redirectToLogin();
+      throw new UnauthorizedError(message);
+    }
     throw new Error(message);
   }
 
@@ -55,9 +65,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function getApiBaseUrl(): string {
-  return API_BASE_URL;
-}
+export { getApiBaseUrl };
 
 export async function getSnapshot(): Promise<BackendSnapshot> {
   const [cameras, motions, appliances, actions, bindings, logs] =
@@ -222,4 +230,21 @@ export function testIR(applianceId: string): Promise<{ ok: boolean }> {
       body: JSON.stringify({}),
     },
   );
+}
+
+export function login(password: string): Promise<SessionState> {
+  return request<SessionState>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ password }),
+  });
+}
+
+export function logout(): Promise<{ authenticated: boolean }> {
+  return request<{ authenticated: boolean }>("/api/auth/logout", {
+    method: "POST",
+  });
+}
+
+export function getSession(): Promise<SessionState> {
+  return request<SessionState>("/api/auth/me");
 }

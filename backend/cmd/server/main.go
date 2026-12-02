@@ -74,7 +74,12 @@ func run(logger *slog.Logger) error {
 	logHub := events.NewLogHub()
 	defer logHub.Close()
 	appService := service.New(repository, registry, cfg.Cooldown, logHub)
-	e := api.New(repository, appService, logger, cfg.AllowedOrigins, logHub)
+	e := api.NewWithAuth(repository, appService, logger, cfg.AllowedOrigins, logHub, api.AuthOptions{
+		Password:       cfg.Auth.Password,
+		SessionSecret:  cfg.Auth.SessionSecret,
+		SessionTTL:     cfg.Auth.SessionTTL,
+		InternalAPIKey: cfg.Auth.InternalAPIKey,
+	})
 
 	server := newHTTPServer(":"+cfg.Port, e)
 	errCh := make(chan error, 1)
@@ -85,6 +90,8 @@ func run(logger *slog.Logger) error {
 			"tuya_dry_run", cfg.Tuya.DryRun,
 			"ir_controller_id", cfg.IR.ControllerID,
 			"ir_configured", irExecutor.Configured(),
+			"auth_enabled", cfg.Auth.Password != "",
+			"internal_api_key_enabled", cfg.Auth.InternalAPIKey != "",
 		)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -98,7 +105,8 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-signals:
 		logHub.Close()
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Cloud Run の猶予（既定 10 秒）より短くして、終了処理を確実に終える。
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer shutdownCancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
