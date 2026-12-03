@@ -50,7 +50,7 @@ def test_health_endpoint_returns_200(source: WebSocketFrameSource) -> None:
 
 
 def test_auth_is_required_when_key_is_set() -> None:
-    item = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
+    item = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key", allow_legacy_key=True)
     item.start()
     try:
         with pytest.raises(InvalidStatus) as missing:

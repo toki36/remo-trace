@@ -89,7 +89,7 @@ class _RecordingDetector:
 
 
 def _start_worker(detector: _RecordingDetector):
-    source = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
+    source = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key", allow_legacy_key=True)
     worker = RecognitionWorker(
         camera_id="test-camera",
         source=source,
@@ -112,7 +112,7 @@ def _stop_worker(stop: Event, thread: Thread) -> None:
 
 @pytest.fixture
 def source() -> WebSocketFrameSource:
-    item = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
+    item = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key", allow_legacy_key=True)
     item.start()
     try:
         yield item

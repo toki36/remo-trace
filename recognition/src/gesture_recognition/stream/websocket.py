@@ -108,6 +108,7 @@ class WebSocketFrameSource:
         port: int = 8090,
         api_key: str = "",
         keys_file: str = "",
+        allow_legacy_key: bool = False,
         key_check_seconds: float = DEFAULT_KEY_CHECK_SECONDS,
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
         max_width: int = DEFAULT_MAX_WIDTH,
@@ -142,6 +143,7 @@ class WebSocketFrameSource:
         self._port = port
         self._api_key = api_key
         self._keys_file = keys_file
+        self._allow_legacy_key = allow_legacy_key
         self._key_check_seconds = key_check_seconds
         self._max_frame_bytes = max_frame_bytes
         self._max_width = max_width
@@ -369,14 +371,14 @@ class WebSocketFrameSource:
             return
 
     def _authenticate(self, request: Any) -> tuple[bool, str | None]:
-        """Bearer の HMAC トークンか、段階1の旧 X-API-Key を受け付ける。"""
+        """Bearer の HMAC トークンを受け付ける。移行期間だけ旧 X-API-Key も許す。"""
         authorization = request.headers.get("Authorization", "")
         if authorization:
             kid = self._verify_bearer(authorization)
             if kid is not None:
                 return True, kid
             # v1 が無効でも、段階1として旧鍵が一致すれば受け付ける（#④ で廃止）。
-        if self._api_key:
+        if self._api_key and self._allow_legacy_key:
             provided = request.headers.get("X-API-Key", "")
             if hmac.compare_digest(provided, self._api_key):
                 return True, None

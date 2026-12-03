@@ -44,6 +44,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             port=settings.websocket_port,
             api_key=settings.websocket_api_key,
             keys_file=settings.websocket_keys_file,
+            allow_legacy_key=settings.websocket_allow_legacy_key,
             max_frame_bytes=settings.websocket_max_frame_bytes,
             stale_after_seconds=settings.camera_stale_after_seconds,
         )

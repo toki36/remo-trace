@@ -76,6 +76,8 @@ services:
       WS_HOST: 0.0.0.0
       WS_PORT: "8080"
       WS_API_KEY: e2e-ingest-key
+      # 通し試験は旧 X-API-Key を使うため、移行期間として両方を受け付ける。
+      RECOGNITION_ALLOW_LEGACY_KEY: "true"
       GO_API_URL: http://backend:8080/internal/detections
       GO_API_KEY: e2e-internal-key
       CAMERA_ID: e2e-cloud-camera

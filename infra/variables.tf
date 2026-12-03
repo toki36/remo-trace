@@ -114,6 +114,12 @@ variable "recognition_allow_unauthenticated" {
   description = "認識サービスを未認証（allUsers）で呼べるようにするか。家のカメラ中継はサービスアカウント鍵を持たないため、公開する場合も WS_API_KEY（recognition-ingest-secret）を必須にする。"
 }
 
+variable "recognition_allow_legacy_key" {
+  type        = bool
+  default     = false
+  description = "移行期間だけ旧 X-API-Key（WS_API_KEY）を受け付けるか。切替後は false にして旧鍵の参照も外す。"
+}
+
 variable "allowed_origins" {
   type        = string
   default     = ""

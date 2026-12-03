@@ -321,13 +321,21 @@ resource "google_cloud_run_v2_service" "recognition" {
         mount_path = "/etc/recognition-keys"
       }
 
-      # 旧方式（静的 X-API-Key）。移行が終わるまで残す（security §2.1 の段階1）。
       env {
-        name = "WS_API_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.this["recognition-ingest-secret"].secret_id
-            version = "latest"
+        name  = "RECOGNITION_ALLOW_LEGACY_KEY"
+        value = var.recognition_allow_legacy_key ? "true" : "false"
+      }
+
+      # 旧方式（静的 X-API-Key）。移行期間（allow_legacy_key=true）だけ参照する。
+      dynamic "env" {
+        for_each = var.recognition_allow_legacy_key ? [1] : []
+        content {
+          name = "WS_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.this["recognition-ingest-secret"].secret_id
+              version = "latest"
+            }
           }
         }
       }

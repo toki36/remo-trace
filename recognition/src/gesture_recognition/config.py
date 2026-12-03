@@ -26,6 +26,7 @@ class Settings:
     websocket_port: int = 8090
     websocket_api_key: str = ""
     websocket_keys_file: str = ""
+    websocket_allow_legacy_key: bool = False
     websocket_max_frame_bytes: int = 300 * 1024
     camera_api_key: str = ""
     go_api_key: str = ""
@@ -78,7 +79,14 @@ class Settings:
         websocket_host = values.get("WS_HOST", "0.0.0.0").strip() or "0.0.0.0"
         websocket_port = _bounded_int(values, "WS_PORT", 8090, minimum=1, maximum=65535)
         websocket_api_key = values.get("WS_API_KEY", "").strip()
-        websocket_keys_file = values.get("WS_KEYS_FILE", "").strip()
+        # infra は RECOGNITION_INGEST_KEYS_FILE を設定する（旧名 WS_KEYS_FILE も許容）。
+        websocket_keys_file = (
+            values.get("RECOGNITION_INGEST_KEYS_FILE", "").strip()
+            or values.get("WS_KEYS_FILE", "").strip()
+        )
+        websocket_allow_legacy_key = _flag(
+            values, "RECOGNITION_ALLOW_LEGACY_KEY"
+        )
         websocket_max_frame_bytes = _bounded_int(
             values,
             "WS_MAX_FRAME_BYTES",
@@ -166,6 +174,7 @@ class Settings:
             websocket_port=websocket_port,
             websocket_api_key=websocket_api_key,
             websocket_keys_file=websocket_keys_file,
+            websocket_allow_legacy_key=websocket_allow_legacy_key,
             websocket_max_frame_bytes=websocket_max_frame_bytes,
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
@@ -295,6 +304,13 @@ def _positive_int(values: Mapping[str, str], key: str, default: int) -> int:
     if value <= 0:
         raise ConfigurationError(f"{key} must be greater than zero")
     return value
+
+
+def _flag(values: dict[str, str], key: str) -> bool:
+    raw = values.get(key)
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _bounded_int(

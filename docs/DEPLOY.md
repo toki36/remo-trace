@@ -69,7 +69,7 @@
    | `RECOGNITION_ENABLED` | `false`（認識をクラウドで動かすときだけ `true`。§6） |
    | `RECOGNITION_SERVICE_NAME` | `remo-trace-recognition` |
    | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`） |
-   | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。`WS_API_KEY` は必須） |
+   | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。認証は HMAC トークン、移行中だけ `WS_API_KEY` も可） |
    | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
@@ -175,7 +175,7 @@ gcloud secrets versions access latest --secret=internal-api-key | wc -c
 ```
 
 - `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
-- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合の旧方式（静的 `X-API-Key`）で、移行中だけ使う（認識側 `WS_API_KEY`）。
+- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合の旧方式（静的 `X-API-Key`）で、`RECOGNITION_ALLOW_LEGACY_KEY=true` の移行中だけ使う（認識側 `WS_API_KEY`）。
 - `recognition-ingest-keys` は、HMAC トークンの有効な kid の一覧（`{kid: secret}` の JSON、改行なし）。認識サービスには**ファイル** `/etc/recognition-keys/keys.json` としてマウントし、`RECOGNITION_INGEST_KEYS_FILE` で場所を渡す。失効は一覧から kid を外す（§6.7）。
 - `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
 - 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
@@ -531,7 +531,32 @@ home-camera
 - 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らないため、JSON も戻す。
 - 旧 kid の secret は Secret Manager の版履歴に残る（確認するときも値を画面に出さない）。
 
-### 6.8 失敗したときの確認点
+### 6.8 旧 X-API-Key からの移行（#232）
+
+前提: #230（HMAC 検証）・#231（infra/deploy）・#234（home-camera の発行）。移行は `RECOGNITION_ALLOW_LEGACY_KEY`（Terraform は `recognition_allow_legacy_key`、GitHub vars は `RECOGNITION_ALLOW_LEGACY_KEY`）で制御する。**既定は false**。値はリポジトリ・チャット・この文書に書かない。
+
+#### 段階1: HMAC と旧 X-API-Key の両方を受け付ける
+
+1. `recognition-ingest-keys` に有効な kid を入れる（§6.7）。
+2. GitHub vars の `RECOGNITION_ALLOW_LEGACY_KEY=true` にして **Deploy app**。旧 `X-API-Key` の中継はそのまま動き、Cloud Run には `WS_API_KEY`（`recognition-ingest-secret`）が渡る。
+3. home-camera に `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を設定して再起動する。`CLOUD_API_KEY` は移行中なので残してよい。
+4. Cloud Run のログで、HMAC（Bearer）の接続が成功していることを確認する。
+
+#### 段階3: 旧鍵を拒否して外す
+
+1. 家の中継が HMAC で接続できていること（`X-API-Key` を送っていないこと）を確認する。
+2. GitHub vars の `RECOGNITION_ALLOW_LEGACY_KEY=false` にして **Deploy app**。Cloud Run の `WS_API_KEY` 参照が外れる（`--remove-secrets`）。
+3. 旧 `X-API-Key` での新規接続が **401** になることを確認する（鍵は画面・履歴に出さない）。
+4. 家の `CLOUD_API_KEY` を削除する。Secret Manager の `recognition-ingest-secret` は、ロールバックの必要がなくなるまで残す（値は必要なら無効化する）。
+5. Terraform で管理している場合は `recognition_allow_legacy_key=false` で apply する（apply は軍曹）。
+
+#### ロールバック
+
+- 旧鍵を一時的に戻す: GitHub vars を `true` にして Deploy app し、家の `CLOUD_API_KEY` を再設定する。HMAC は止めない。
+- 旧鍵の版を無効化済みなら、新しい値を `recognition-ingest-secret` に追加し、家の `CLOUD_API_KEY` も同じ値へ更新する。
+- 直前の Cloud Run リビジョンへ traffic を戻しても（§8.1）、Secret の参照は戻らない。vars と Secret も戻す。
+
+### 6.9 失敗したときの確認点
 
 | 症状 | 確認点 |
 |---|---|
@@ -584,7 +609,7 @@ backend も同様。
 | DB に接続できない | 停止中（`activationPolicy=NEVER`）でないか。プライベート IP・Direct VPC egress。`sslmode=require` と Cloud SQL の `ENCRYPTED_ONLY`。deploy は停止中なら自動で起動する |
 | 画面は出るが API で CORS エラー | backend の `ALLOWED_ORIGINS` が front の URL と一致するか（`localhost` と `127.0.0.1` は別）。deploy が最後に更新する |
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
-| クラウド認識に接続できない | §6.8（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
+| クラウド認識に接続できない | §6.9（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
 
 ## 10. 未確認
