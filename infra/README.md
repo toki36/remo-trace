@@ -59,7 +59,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 - 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
 - `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
 - front（Cloud Run）は `BACKEND_PUBLIC_URL`（通常の環境変数）に加え、`internal-api-key` を `INTERNAL_API_KEY` として読む。front が中継時に `X-Client-IP`（実ブラウザ IP）と `X-Proxy-Secret`（この鍵）を付け、backend は鍵が一致するときだけその IP をログイン制限のキーに使う。Cloud Run は backend の `X-Forwarded-For` 右端に front の送信元 IP を足すため、XFF だけでは全ブラウザが同じキーになるのを防ぐ。front はこの鍵をブラウザへ返さない。新しい秘密は増やさない。
-- クラウドの recognition は Secret Manager から `GO_API_KEY`・`WS_API_KEY` を読む。家のカメラ中継は `recognition-ingest-secret` と同じ値を `WS_API_KEY` に設定する。home-relay は家側で `RELAY_TOKEN` を設定する。
+- クラウドの recognition は Secret Manager から `GO_API_KEY`・`WS_API_KEY`（認識サービス側）を読む。家のカメラ中継は同じ秘密の値を `CLOUD_API_KEY`（中継側）に設定する。`WS_API_KEY` と `CLOUD_API_KEY` は同じ値になる。home-relay は家側で `RELAY_TOKEN` を設定する。
 - backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
 - dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、deploy が `--remove-secrets` で Tuya の参照を外す。
 - `TUYA_REGION` と `TUYA_DRY_RUN` は秘密ではなく通常の env で渡す。
