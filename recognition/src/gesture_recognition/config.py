@@ -21,6 +21,11 @@ class Settings:
     camera_id: str
     camera_source: str | None
     go_api_url: str
+    input_mode: str = "camera"
+    websocket_host: str = "0.0.0.0"
+    websocket_port: int = 8090
+    websocket_api_key: str = ""
+    websocket_max_frame_bytes: int = 2 * 1024 * 1024
     camera_api_key: str = ""
     go_api_key: str = ""
     webcam_index: int | None = None
@@ -53,13 +58,32 @@ class Settings:
         values = os.environ if env is None else env
 
         camera_id = _required(values, "CAMERA_ID")
+        input_mode = values.get("INPUT_MODE", "camera").strip().lower()
+        if input_mode not in {"camera", "websocket"}:
+            raise ConfigurationError(
+                "INPUT_MODE must be one of camera, websocket"
+            )
         camera_source = values.get("CAMERA_SOURCE", "").strip() or None
         camera_api_key = values.get("CAMERA_API_KEY", "").strip()
         webcam_index = _optional_non_negative_int(values, "CAMERA_WEBCAM_INDEX")
-        if camera_source is None and webcam_index is None:
+        if (
+            input_mode == "camera"
+            and camera_source is None
+            and webcam_index is None
+        ):
             raise ConfigurationError(
                 "CAMERA_SOURCE is required unless CAMERA_WEBCAM_INDEX is set"
             )
+        websocket_host = values.get("WS_HOST", "0.0.0.0").strip() or "0.0.0.0"
+        websocket_port = _bounded_int(values, "WS_PORT", 8090, minimum=1, maximum=65535)
+        websocket_api_key = values.get("WS_API_KEY", "").strip()
+        websocket_max_frame_bytes = _bounded_int(
+            values,
+            "WS_MAX_FRAME_BYTES",
+            2 * 1024 * 1024,
+            minimum=1024,
+            maximum=16 * 1024 * 1024,
+        )
         go_api_url = values.get(
             "GO_API_URL", "http://127.0.0.1:8080/internal/detections"
         )
@@ -135,6 +159,11 @@ class Settings:
         return cls(
             camera_id=camera_id,
             camera_source=camera_source,
+            input_mode=input_mode,
+            websocket_host=websocket_host,
+            websocket_port=websocket_port,
+            websocket_api_key=websocket_api_key,
+            websocket_max_frame_bytes=websocket_max_frame_bytes,
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
             go_api_key=go_api_key,

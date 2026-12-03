@@ -16,6 +16,7 @@ from .gestures.registry import default_engine
 from .inference.mediapipe_detector import MediaPipeDetector
 from .observability.logging import configure_logging
 from .stream.factory import create_frame_source
+from .stream.websocket import WebSocketFrameSource
 from .worker import RecognitionWorker
 
 
@@ -37,17 +38,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     signal.signal(signal.SIGINT, lambda *_: stop_event.set())
     signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
 
-    source = create_frame_source(
-        camera_source=settings.camera_source,
-        camera_api_key=settings.camera_api_key,
-        webcam_index=settings.webcam_index,
-        webcam_profile=settings.webcam_profile,
-        webcam_fps=settings.webcam_fps,
-        webcam_jpeg_quality=settings.webcam_jpeg_quality,
-        reconnect_initial_seconds=settings.reconnect_initial_seconds,
-        reconnect_max_seconds=settings.reconnect_max_seconds,
-        stale_after_seconds=settings.camera_stale_after_seconds,
-    )
+    if settings.input_mode == "websocket":
+        source = WebSocketFrameSource(
+            host=settings.websocket_host,
+            port=settings.websocket_port,
+            api_key=settings.websocket_api_key,
+            max_frame_bytes=settings.websocket_max_frame_bytes,
+            stale_after_seconds=settings.camera_stale_after_seconds,
+        )
+    else:
+        source = create_frame_source(
+            camera_source=settings.camera_source,
+            camera_api_key=settings.camera_api_key,
+            webcam_index=settings.webcam_index,
+            webcam_profile=settings.webcam_profile,
+            webcam_fps=settings.webcam_fps,
+            webcam_jpeg_quality=settings.webcam_jpeg_quality,
+            reconnect_initial_seconds=settings.reconnect_initial_seconds,
+            reconnect_max_seconds=settings.reconnect_max_seconds,
+            stale_after_seconds=settings.camera_stale_after_seconds,
+        )
     worker = RecognitionWorker(
         camera_id=settings.camera_id,
         source=source,
@@ -82,8 +92,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         detection_min_confidence=settings.detection_min_confidence,
     )
     logging.getLogger(__name__).info(
-        "recognition worker started camera_id=%s delivery=%s",
+        "recognition worker started camera_id=%s input=%s delivery=%s",
         settings.camera_id,
+        settings.input_mode,
         "disabled" if args.no_delivery else "go-api",
     )
     worker.run(stop_event)

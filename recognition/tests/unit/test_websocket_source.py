@@ -1,0 +1,102 @@
+"""WebSocket フレーム入力（認証・同時接続・切断・フレーム処理）のテスト。"""
+
+from __future__ import annotations
+
+import time
+import urllib.request
+
+import pytest
+from websockets.exceptions import InvalidStatus
+from websockets.sync.client import connect
+
+from gesture_recognition.stream.websocket import WebSocketFrameSource
+
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64 + b"\xff\xd9"
+
+
+def _wait_until(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _url(source: WebSocketFrameSource) -> str:
+    return f"ws://127.0.0.1:{source.port}/ws/frames"
+
+
+@pytest.fixture
+def source() -> WebSocketFrameSource:
+    item = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="", stale_after_seconds=3.0)
+    item.start()
+    try:
+        yield item
+    finally:
+        item.stop()
+
+
+def test_health_endpoint_returns_200(source: WebSocketFrameSource) -> None:
+    with urllib.request.urlopen(f"http://127.0.0.1:{source.port}/healthz", timeout=3) as response:
+        assert response.status == 200
+        assert response.read() == b"ok"
+
+
+def test_auth_is_required_when_key_is_set() -> None:
+    item = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
+    item.start()
+    try:
+        with pytest.raises(InvalidStatus) as missing:
+            with connect(_url(item), open_timeout=3):
+                pass
+        assert missing.value.response.status_code == 401
+
+        with pytest.raises(InvalidStatus) as wrong:
+            with connect(_url(item), additional_headers={"X-API-Key": "wrong"}, open_timeout=3):
+                pass
+        assert wrong.value.response.status_code == 401
+
+        with connect(_url(item), additional_headers={"X-API-Key": "secret-key"}, open_timeout=3) as ws:
+            ws.send(JPEG)
+            assert _wait_until(lambda: item.read_latest() is not None)
+        frame = item.read_latest()
+        assert frame is not None and frame.data == JPEG
+    finally:
+        item.stop()
+
+
+def test_auth_is_disabled_when_key_is_empty(source: WebSocketFrameSource) -> None:
+    with connect(_url(source), open_timeout=3) as ws:
+        ws.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+
+
+def test_second_connection_is_rejected(source: WebSocketFrameSource) -> None:
+    with connect(_url(source), open_timeout=3) as first:
+        assert source.get_status().connections == 1
+        with pytest.raises(InvalidStatus) as rejected:
+            with connect(_url(source), open_timeout=3):
+                pass
+        assert rejected.value.response.status_code == 429
+        first.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+
+    # 切断後は再接続できる。
+    assert _wait_until(lambda: source.get_status().connections == 0)
+    with connect(_url(source), open_timeout=3) as again:
+        again.send(JPEG)
+
+
+def test_invalid_frames_are_ignored(source: WebSocketFrameSource) -> None:
+    with connect(_url(source), open_timeout=3) as ws:
+        ws.send("not binary")
+        ws.send(b"\x00\x01not jpeg")
+        ws.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+
+    frame = source.read_latest()
+    assert frame is not None and frame.data == JPEG
+    status = source.get_status()
+    assert status.frames_received >= 1
+    assert status.to_payload()["source_type"] == "websocket"

@@ -194,3 +194,33 @@ def test_env_example_numeric_values_match_code_defaults() -> None:
         if value != default:
             mismatches[key] = (raw, default)
     assert mismatches == {}
+
+
+def test_settings_support_websocket_input_without_camera_source() -> None:
+    settings = Settings.from_env(
+        {
+            "CAMERA_ID": "camera-1",
+            "INPUT_MODE": "websocket",
+            "WS_HOST": "127.0.0.1",
+            "WS_PORT": "8091",
+            "WS_API_KEY": "secret",
+            "WS_MAX_FRAME_BYTES": "1048576",
+        }
+    )
+
+    assert settings.input_mode == "websocket"
+    assert settings.camera_source is None
+    assert settings.websocket_host == "127.0.0.1"
+    assert settings.websocket_port == 8091
+    assert settings.websocket_api_key == "secret"
+    assert settings.websocket_max_frame_bytes == 1048576
+
+
+def test_settings_reject_unknown_input_mode() -> None:
+    with pytest.raises(ConfigurationError):
+        Settings.from_env({"CAMERA_ID": "camera-1", "INPUT_MODE": "rtsp"})
+
+
+def test_settings_still_require_camera_source_in_camera_mode() -> None:
+    with pytest.raises(ConfigurationError):
+        Settings.from_env({"CAMERA_ID": "camera-1", "INPUT_MODE": "camera"})
