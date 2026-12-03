@@ -22,7 +22,15 @@ logger = logging.getLogger(__name__)
 
 FRAMES_PATH = "/ws/frames"
 HEALTH_PATH = "/healthz"
-DEFAULT_MAX_FRAME_BYTES = 2 * 1024 * 1024
+# 設計 §9-4。値は測定（#4）後に調整する。
+DEFAULT_MAX_FRAME_BYTES = 300 * 1024
+DEFAULT_MAX_WIDTH = 1280
+DEFAULT_MAX_HEIGHT = 960
+DEFAULT_MAX_FPS = 20.0
+DEFAULT_IDLE_TIMEOUT_SECONDS = 10.0
+DEFAULT_SESSION_SECONDS = 30 * 60
+CLOSE_IDLE_TIMEOUT = 4408
+CLOSE_FRAME_REJECTED = 4413
 # process_request で枠を取ったままハンドシェイクが失敗した場合に、枠を戻すまでの猶予。
 # ハンドシェイクを予約したまま接続が来ない場合に、予約を解放するまでの猶予。
 _DEFAULT_HANDSHAKE_TIMEOUT_SECONDS = 10.0
@@ -43,6 +51,7 @@ class WebSocketSourceStatus:
     last_frame_age_seconds: float | None
     last_error: str | None
     api_key_enabled: bool
+    frames_dropped: int = 0
     source_type: str = "websocket"
 
     def to_payload(self) -> dict[str, object]:
@@ -62,6 +71,7 @@ class WebSocketSourceStatus:
             ),
             "last_error": self.last_error,
             "api_key_enabled": self.api_key_enabled,
+            "frames_dropped": self.frames_dropped,
         }
 
 
@@ -90,6 +100,11 @@ class WebSocketFrameSource:
         port: int = 8090,
         api_key: str = "",
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
+        max_width: int = DEFAULT_MAX_WIDTH,
+        max_height: int = DEFAULT_MAX_HEIGHT,
+        max_fps: float = DEFAULT_MAX_FPS,
+        idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
+        session_seconds: float = DEFAULT_SESSION_SECONDS,
         stale_after_seconds: float = 3.0,
         handshake_timeout_seconds: float = _DEFAULT_HANDSHAKE_TIMEOUT_SECONDS,
     ) -> None:
@@ -99,6 +114,14 @@ class WebSocketFrameSource:
             raise ValueError("port must be between 0 and 65535")
         if max_frame_bytes <= 0:
             raise ValueError("max_frame_bytes must be positive")
+        if max_width <= 0 or max_height <= 0:
+            raise ValueError("max_width and max_height must be positive")
+        if max_fps <= 0:
+            raise ValueError("max_fps must be positive")
+        if idle_timeout_seconds <= 0:
+            raise ValueError("idle_timeout_seconds must be positive")
+        if session_seconds <= 0:
+            raise ValueError("session_seconds must be positive")
         if stale_after_seconds <= 0:
             raise ValueError("stale_after_seconds must be positive")
         if handshake_timeout_seconds <= 0:
@@ -107,6 +130,11 @@ class WebSocketFrameSource:
         self._port = port
         self._api_key = api_key
         self._max_frame_bytes = max_frame_bytes
+        self._max_width = max_width
+        self._max_height = max_height
+        self._max_fps = max_fps
+        self._idle_timeout_seconds = idle_timeout_seconds
+        self._session_seconds = session_seconds
         self._stale_after_seconds = stale_after_seconds
         self._handshake_timeout_seconds = handshake_timeout_seconds
         self._store = LatestFrameStore()
@@ -125,7 +153,11 @@ class WebSocketFrameSource:
         self._state = "stopped"
         self._bound_port = port
         self._frames_received = 0
+        self._frames_dropped = 0
         self._rejected_connections = 0
+        self._last_frame_monotonic = 0.0
+        self._rate_window_start = 0.0
+        self._rate_window_count = 0
         self._last_frame_at: datetime | None = None
         self._last_error: str | None = None
 
@@ -175,6 +207,7 @@ class WebSocketFrameSource:
             last_frame_age_seconds=age,
             last_error=self._last_error,
             api_key_enabled=bool(self._api_key),
+            frames_dropped=self._frames_dropped,
         )
 
     @property
@@ -200,7 +233,10 @@ class WebSocketFrameSource:
                 self._host,
                 self._port,
                 process_request=self._process_request,
-                max_size=self._max_frame_bytes,
+                # 上限超過は 4413 で閉じたいため、受信後に自分で長さを検査する。
+                # メモリを守るため、ライブラリ側の上限は 2 倍（600KB）にしておく
+                # （2 倍を超えるものはライブラリが 1009 で閉じる）。
+                max_size=self._max_frame_bytes * 2,
                 max_queue=4,
                 ping_interval=20,
                 ping_timeout=20,
@@ -265,13 +301,19 @@ class WebSocketFrameSource:
             await websocket.close(code=1013, reason="another connection is active")
             return
         logger.info("websocket frame client connected peer=%s", peer)
+        self._last_frame_monotonic = monotonic()
+        watchdog = asyncio.create_task(self._watch_connection(websocket))
         try:
             async for message in websocket:
-                self._record_frame(message)
+                rejected = self._record_frame(message)
+                if rejected is not None:
+                    await websocket.close(code=rejected, reason="frame rejected")
+                    break
         except Exception as exc:  # noqa: BLE001 - 切断・プロトコルエラーを状態に残す
             self._last_error = f"{type(exc).__name__}: {exc}"
             logger.warning("websocket frame client error peer=%s error=%s", peer, exc)
         finally:
+            watchdog.cancel()
             with self._conn_lock:
                 # 自分の枠だけを解放する（別の接続の枠を消さない）。
                 if token is not None and token == self._holder:
@@ -279,21 +321,104 @@ class WebSocketFrameSource:
                     self._holder_connected = False
             logger.info("websocket frame client disconnected peer=%s", peer)
 
-    def _record_frame(self, message: Any) -> None:
+    async def _watch_connection(self, websocket: Any) -> None:
+        """無通信（idle）とセッションの最長を監視して閉じる。"""
+        started = monotonic()
+        try:
+            while True:
+                await asyncio.sleep(0.2)
+                now = monotonic()
+                if now - started >= self._session_seconds:
+                    await websocket.close(code=1000, reason="session limit")
+                    return
+                if now - self._last_frame_monotonic >= self._idle_timeout_seconds:
+                    self._last_error = "no frames (idle timeout)"
+                    await websocket.close(code=CLOSE_IDLE_TIMEOUT, reason="idle timeout")
+                    return
+        except asyncio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001 - 切断済みなら何もしない
+            return
+
+    def _rate_limited(self, now: float) -> bool:
+        if now - self._rate_window_start >= 1.0:
+            self._rate_window_start = now
+            self._rate_window_count = 0
+        if self._rate_window_count >= self._max_fps:
+            self._frames_dropped += 1
+            self._last_error = "frame rate exceeded"
+            return True
+        self._rate_window_count += 1
+        return False
+
+    def _record_frame(self, message: Any) -> int | None:
+        """受信した 1 メッセージを検査する。閉じる場合は close code を返す。"""
         if not isinstance(message, (bytes, bytearray)):
             self._last_error = "frame must be binary JPEG data"
-            return
+            return None
         data = bytes(message)
         if not data:
             self._last_error = "empty frame"
-            return
+            return None
         if len(data) > self._max_frame_bytes:
             self._last_error = f"frame too large: {len(data)} bytes"
-            return
+            return CLOSE_FRAME_REJECTED
+        now = monotonic()
+        # レート超過は、寸法のヘッダー走査より前に捨てる。
+        if self._rate_limited(now):
+            return None
         if not data.startswith(b"\xff\xd8"):
             self._last_error = "frame is not a JPEG"
-            return
+            return None
+        dimensions = _jpeg_dimensions(data)
+        if dimensions is None:
+            # 寸法が分からない画像は保存・復号に渡さない（設計 §9-4）。
+            self._last_error = "JPEG dimensions not found"
+            return None
+        width, height = dimensions
+        if width <= 0 or height <= 0:
+            self._last_error = f"invalid frame dimensions: {width}x{height}"
+            return CLOSE_FRAME_REJECTED
+        if width > self._max_width or height > self._max_height:
+            self._last_error = f"frame dimensions too large: {width}x{height}"
+            return CLOSE_FRAME_REJECTED
         captured_at = datetime.now(timezone.utc)
         self._store.put(data, captured_at)
         self._frames_received += 1
         self._last_frame_at = captured_at
+        self._last_frame_monotonic = now
+        return None
+
+
+# JPEG の SOF マーカー（C0-CF。C4/C8/CC は画像サイズを持たない）。
+_SOF_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    """JPEG のヘッダーから (幅, 高さ) を読む。復号しない。"""
+    index = 2
+    length = len(data)
+    while index + 4 <= length:
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        marker = data[index + 1]
+        index += 2
+        if marker == 0xFF:
+            index -= 1
+            continue
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            continue
+        if index + 2 > length:
+            return None
+        segment_length = int.from_bytes(data[index : index + 2], "big")
+        if segment_length < 2:
+            return None
+        if marker in _SOF_MARKERS:
+            if segment_length < 7 or index + 7 > length:
+                return None
+            height = int.from_bytes(data[index + 3 : index + 5], "big")
+            width = int.from_bytes(data[index + 5 : index + 7], "big")
+            return width, height
+        index += segment_length
+    return None

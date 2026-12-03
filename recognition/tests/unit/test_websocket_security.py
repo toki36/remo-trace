@@ -18,7 +18,21 @@ from gesture_recognition.domain.models import LandmarkFrame
 from gesture_recognition.stream.websocket import WebSocketFrameSource
 from gesture_recognition.worker import RecognitionWorker
 
-JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64 + b"\xff\xd9"
+def _jpeg(width: int = 640, height: int = 480, marker: bytes = b"") -> bytes:
+    """SOF0（正の寸法）を持つ最小のテスト用 JPEG。
+
+    認識側はヘッダーだけを読み、復号しない。マーカーは SOF0 の後ろに
+    置くため、寸法検査を通過したうえでログ・状態への漏えいを確認できる。
+    """
+    sof = (
+        b"\xff\xc0\x00\x07\x08"
+        + height.to_bytes(2, "big")
+        + width.to_bytes(2, "big")
+    )
+    return b"\xff\xd8" + sof + marker + b"\xff\xd9"
+
+
+JPEG = _jpeg()
 AUTH_MARKER = "AUTH-LEAK-MARKER-9a1"
 FRAME_MARKER = b"FRAME-LEAK-MARKER-9a1"
 
@@ -196,7 +210,7 @@ def test_frame_and_authorization_are_not_logged_or_written(
     """§9 #5: INFO（既定）ではフレーム・Authorization をログ/一時ファイル/状態に出さない。"""
     monkeypatch.chdir(tmp_path)
     caplog.set_level(logging.INFO)
-    frame = b"\xff\xd8" + FRAME_MARKER + b"\xff\xd9"
+    frame = _jpeg(marker=FRAME_MARKER)
     hex_marker = FRAME_MARKER.hex(" ")
 
     with connect(
@@ -225,7 +239,7 @@ def test_frame_is_not_logged_by_product_loggers_at_debug(
     第三者 websockets の DEBUG 出力は #213 で別途扱う。
     """
     caplog.set_level(logging.DEBUG)
-    frame = b"\xff\xd8" + FRAME_MARKER + b"\xff\xd9"
+    frame = _jpeg(marker=FRAME_MARKER)
 
     with connect(
         _url(source), additional_headers={"X-API-Key": "secret-key"}, open_timeout=3
@@ -274,10 +288,6 @@ def test_authenticated_connection_reaches_the_worker_detector() -> None:
         _stop_worker(stop, thread)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="設計 §9 #4 の寸法検査（1280x960）が未実装（backlog #211）",
-)
 def test_oversized_dimensions_are_rejected(source: WebSocketFrameSource) -> None:
     image = np.zeros((1200, 1600, 3), dtype=np.uint8)
     ok, buffer = cv2.imencode(".jpg", image)

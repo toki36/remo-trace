@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 import urllib.request
 
@@ -11,7 +12,12 @@ from websockets.sync.client import connect
 
 from gesture_recognition.stream.websocket import WebSocketFrameSource
 
-JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64 + b"\xff\xd9"
+# 1x1 の正常な JPEG（SOF に 1x1 を持つ）。寸法検査を通すために実データを使う。
+JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRof"
+    "Hh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAAB"
+    "AAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q=="
+)
 
 
 def _wait_until(predicate, timeout: float = 3.0) -> bool:
