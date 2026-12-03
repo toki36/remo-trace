@@ -109,6 +109,29 @@ jobs:
           docker run --rm remo-trace-recognition:ci \
             python -c "import gesture_recognition.main, gesture_recognition.worker, gesture_recognition.gestures.catalog; print('import ok')"
           docker run --rm remo-trace-recognition:ci gesture-recognition --help
+      - name: 推論を開始できる
+        run: |
+          docker run --rm -i remo-trace-recognition:ci python - <<'PY'
+          from datetime import datetime, timezone
+
+          import cv2
+          import numpy as np
+
+          from gesture_recognition.domain.models import CapturedFrame
+          from gesture_recognition.inference.mediapipe_detector import MediaPipeDetector
+
+          image = np.full((480, 640, 3), 200, dtype=np.uint8)
+          cv2.circle(image, (320, 240), 80, (150, 180, 215), -1)
+          ok, buffer = cv2.imencode(".jpg", image)
+          assert ok, "failed to encode the check frame"
+          frame = CapturedFrame(buffer.tobytes(), datetime.now(timezone.utc), 0)
+
+          detector = MediaPipeDetector()
+          detector.start()
+          landmarks = detector.detect(frame)
+          detector.close()
+          print(f"inference ok pose={len(landmarks.pose)} hands={len(landmarks.hands)}")
+          PY
 
   compose:
     name: compose (起動と統合テスト)

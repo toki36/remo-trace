@@ -5,7 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libglib2.0-0 libgl1 \
+    && apt-get install -y --no-install-recommends \
+        libglib2.0-0 libgl1 libgles2 libegl1 \
     && rm -rf /var/lib/apt/lists/*
 
 # 実行ユーザーを非 root にする（backend / mock-ir の nonroot に合わせる）。
