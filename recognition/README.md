@@ -46,6 +46,16 @@ The `.task` files are ignored by Git because they are binary assets. Keep
 them on the demo machine or build them into the Docker image. Override
 `POSE_MODEL_PATH` and `HAND_MODEL_PATH` when using another model directory.
 
+## Logging and secrets
+
+`LOG_LEVEL=DEBUG` still keeps the `websockets` library's own logs at INFO, so
+frame bytes and handshake headers (`X-API-Key` / `Authorization`) are not
+written. The worker's own logs never include frames or keys. Verify with:
+
+```bash
+LOG_LEVEL=DEBUG pytest tests/unit/test_logging_redaction.py
+```
+
 ## Runtime architecture
 
 One worker process is started per camera. The default input is the HTTP MJPEG

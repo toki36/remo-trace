@@ -10,8 +10,22 @@ from .config import ConfigurationError, Settings
 from .relay import CameraRelay
 
 
+def configure_logging(level: int = logging.INFO) -> None:
+    """Set up logs and keep the websockets library from logging frames or keys.
+
+    websockets は DEBUG でフレームのバイト列・ハンドシェイクのヘッダー
+    （X-API-Key を含む）を出す。DEBUG を指定しても、このライブラリのログは
+    INFO 以上に固定する。"""
+    logging.basicConfig(
+        level=level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    # basicConfig は既存ハンドラーがあると level を変えないため、明示する。
+    logging.getLogger().setLevel(level)
+    logging.getLogger("websockets").setLevel(logging.INFO)
+
+
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    configure_logging()
     try:
         settings = Settings.from_env()
     except ConfigurationError as exc:
