@@ -138,12 +138,11 @@ def check_auth_rejects_wrong_key() -> bool:
 
 
 def main() -> int:
-    started = False
-    ok = False
+    started = True  # up が途中で失敗しても、残った資源のログと後片付けを試みる。
+    code = 1
     try:
         print(f"起動: project={PROJECT} backend={BACKEND_PORT} recognition={RECOGNITION_PORT}")
         compose("up", "-d", "--build")
-        started = True
 
         if not wait_for(
             lambda: request(f"http://127.0.0.1:{BACKEND_PORT}/healthz")[0] == 200,
@@ -178,18 +177,26 @@ def main() -> int:
             print(f"\n{len(failures)} 件失敗しました", file=sys.stderr)
             return 1
         print("\nすべて成功しました")
-        ok = True
+        code = 0
         return 0
     except Exception as exc:  # noqa: BLE001 - 失敗理由をそのまま返す
         print(f"NG: {exc}", file=sys.stderr)
         return 1
     finally:
-        if started and not ok:
+        if started and code != 0:
             logs = compose("logs", "--no-color", "--tail", "100", check=False)
             print("\n--- 失敗時のログ ---", file=sys.stderr)
             print(logs.stdout or logs.stderr, file=sys.stderr)
         if started:
-            compose("down", "-v", "--remove-orphans", check=False)
+            down = compose("down", "-v", "--remove-orphans", check=False)
+            if down.returncode != 0:
+                print(
+                    f"NG: 後片付け（down -v）に失敗しました: {down.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                if code == 0:
+                    # finally から戻り値は変えられないため、ここで終了コードを返す。
+                    raise SystemExit(1)
 
 
 if __name__ == "__main__":
