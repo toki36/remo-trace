@@ -4,11 +4,15 @@
 #
 # 使い方:
 #   bash scripts/cloud/register-recognition-keys.sh [--kid k1] [--project remo-trace] [--add]
+#   bash scripts/cloud/register-recognition-keys.sh --verify --kid k1 [--project remo-trace]
 #
 #   --kid      登録する kid。小文字英数字 1〜16 文字（既定 k1）
 #   --project  GCP プロジェクト（既定は gcloud の現在の設定）
 #   --add      既に鍵一覧がある場合に、kid を追記する（ローテーション）。
 #              指定しない場合、一覧が既にあれば何もせず終了する
+#   --verify   登録は行わず、手元の鍵ファイル（./recognition-token-secret-<kid>.txt）が、
+#              最新の版の同じ kid の鍵と一致するかだけを確認する（秘密は表示しない）。
+#              登録時と同じ --project を指定する
 #
 # 秘密の値（家の CLOUD_TOKEN_SECRET に設定する値）は、画面に出さず、
 # 権限 600 のファイルに書く。家へ渡したら、そのファイルを削除する。
@@ -18,9 +22,8 @@
 #   このスクリプトのロックは、同じ端末・同じ HOME の同時実行だけを防ぐ。次は、同じプロジェクトで
 #   並行して行わない: 別の端末、別の Cloud Shell、別の HOME、手動の版の追加・更新、他のスクリプト。
 #   登録直後の確認は、「その時点の最新の版」に今の鍵があるかを見るだけで、その後に別の登録が
-#   古い一覧で上書きした場合は検出できない。複数の kid を続けて登録した後は、最後に
-#   `gcloud secrets versions access latest --secret=recognition-ingest-keys` の kid の一覧で、
-#   期待する kid がすべて残っているかを、1回確認する。
+#   古い一覧で上書きした場合は検出できない。複数の kid を続けて登録した後は、最後に、
+#   それぞれの kid を --verify で、1回確認する。
 # bash -x / set -x で起動されても、秘密をトレースに出さない
 set +x
 set -euo pipefail
@@ -29,6 +32,7 @@ umask 077
 KID="k1"
 PROJECT=""
 ADD="false"
+VERIFY="false"
 SECRET_NAME="recognition-ingest-keys"
 
 while [ $# -gt 0 ]; do
@@ -36,7 +40,8 @@ while [ $# -gt 0 ]; do
     --kid) KID="${2:-}"; shift 2 ;;
     --project) PROJECT="${2:-}"; shift 2 ;;
     --add) ADD="true"; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --verify) VERIFY="true"; shift ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "不明な引数: $1" >&2; exit 2 ;;
   esac
 done
@@ -52,6 +57,40 @@ done
 gc() {
   if [ -n "${PROJECT}" ]; then gcloud --project "${PROJECT}" "$@"; else gcloud "$@"; fi
 }
+
+# 手元の鍵ファイルと、最新の版の同じ kid の鍵を、秘密を表示せずに比較する。
+# 終了コード: 0=一致、1=読み取れない、3=解析できて、鍵がない・違う、4=解析できない（確認不能）
+verify_key() {
+  local file="$1" latest_json local_secret
+  if ! latest_json="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null)"; then
+    return 1
+  fi
+  if ! local_secret="$(cat "${file}" 2>/dev/null)"; then
+    return 1
+  fi
+  LATEST_JSON="${latest_json}" NEW_KID="${KID}" LOCAL_SECRET="${local_secret}" python3 -c '
+import json, os, sys
+try:
+    d = json.loads(os.environ["LATEST_JSON"])
+except ValueError:
+    sys.exit(4)
+if not isinstance(d, dict):
+    sys.exit(4)
+sys.exit(0 if d.get(os.environ["NEW_KID"]) == os.environ["LOCAL_SECRET"] else 3)
+' 2>/dev/null
+}
+
+if [ "${VERIFY}" = "true" ]; then
+  verify_file="./recognition-token-secret-${KID}.txt"
+  [ -f "${verify_file}" ] || { echo "${verify_file} がありません。" >&2; exit 1; }
+  rc=0; verify_key "${verify_file}" || rc=$?
+  case "${rc}" in
+    0) echo "一致しました: 最新の版の kid=${KID} は、${verify_file} の鍵と同じです。"; exit 0 ;;
+    1) echo "確認できません: 最新の版か鍵ファイルを読めませんでした。" >&2; exit 1 ;;
+    4) echo "確認できません: 最新の版を JSON として解析できませんでした。ファイルは削除しないでください。" >&2; exit 1 ;;
+    *) echo "不一致: 最新の版に kid=${KID} の同じ鍵がありません。別の登録と競合した可能性があります。" >&2; exit 3 ;;
+  esac
+fi
 
 # 秘密の入れ物があるか確認する（terraform apply 前なら無い）
 if ! gc secrets describe "${SECRET_NAME}" >/dev/null 2>&1; then
@@ -133,20 +172,22 @@ PY
 gc secrets versions add "${SECRET_NAME}" --data-file="${tmp_dir}/keys.json" >/dev/null
 registered="true"
 
-# 登録後の確認: 最新の版に、今の kid と秘密が入っているか。
-# 「読み取れない」と「鍵が違う」を区別する（読み取れないだけなら、鍵は有効かもしれない）
-verify_cmd="gcloud secrets versions access latest --secret=${SECRET_NAME} | python3 -c 'import json,sys; print(list(json.load(sys.stdin)))'"
-if ! latest="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null)"; then
-  echo "登録は成功しましたが、直後の読み取りに失敗し、確認できていません。" >&2
-  echo "${secret_file} は削除せず、保持してください。次で、kid=${KID} が一覧にあることを確認してください:" >&2
-  echo "  ${verify_cmd}" >&2
-  exit 1
-fi
-if ! LATEST_JSON="${latest}" NEW_KID="${KID}" NEW_SECRET="${new_secret}" python3 -c 'import json,os,sys; d=json.loads(os.environ["LATEST_JSON"]); sys.exit(0 if d.get(os.environ["NEW_KID"])==os.environ["NEW_SECRET"] else 1)' 2>/dev/null; then
-  echo "警告: 登録後の最新の版に、kid=${KID} の鍵が確認できません。別の登録と競合した可能性があります。" >&2
-  echo "${secret_file} の鍵は使わないでください。削除し、別の kid で、もう一度実行してください。" >&2
-  exit 1
-fi
+# 登録後の確認: 最新の版に、今の kid と秘密が入っているか（秘密は表示しない）。
+# 読み取れない・解析できない場合は「確認不能」として、鍵ファイルを保持する。
+verify_hint="bash scripts/cloud/register-recognition-keys.sh --verify --kid ${KID}${PROJECT:+ --project ${PROJECT}}"
+rc=0; verify_key "${secret_file}" || rc=$?
+case "${rc}" in
+  0) ;;
+  1|4)
+    echo "登録は成功しましたが、直後の確認ができていません（最新の版を読めない、または解析できない）。" >&2
+    echo "${secret_file} は削除せず、保持してください。あとで、次を実行して確認してください:" >&2
+    echo "  ${verify_hint}" >&2
+    exit 1 ;;
+  *)
+    echo "警告: 登録後の最新の版に、kid=${KID} の同じ鍵がありません。別の登録と競合した可能性があります。" >&2
+    echo "${secret_file} の鍵は使わないでください。削除し、別の kid で、もう一度実行してください。" >&2
+    exit 1 ;;
+esac
 
 count="$(wc -c < "${tmp_dir}/keys.json" | tr -d ' ')"
 echo "登録しました: ${SECRET_NAME}（kid=${KID}、JSON ${count} バイト）"
@@ -154,4 +195,4 @@ echo "家（home-camera）に設定する値:"
 echo "  CLOUD_TOKEN_KID=${KID}"
 echo "  CLOUD_TOKEN_SECRET は ${secret_file} の中身（改行なし）"
 echo "家へ渡したら、そのファイルを削除してください: rm -f ${secret_file}"
-echo "確認: gcloud secrets versions access latest --secret=${SECRET_NAME} | python3 -c 'import json,sys; print(list(json.load(sys.stdin)))'"
+echo "あとで確認する場合（秘密は表示しない）: ${verify_hint}"
