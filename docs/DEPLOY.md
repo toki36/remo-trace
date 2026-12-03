@@ -535,26 +535,27 @@ home-camera
 
 前提: #230（HMAC 検証）・#231（infra/deploy）・#234（home-camera の発行）。移行は `RECOGNITION_ALLOW_LEGACY_KEY`（Terraform は `recognition_allow_legacy_key`、GitHub vars は `RECOGNITION_ALLOW_LEGACY_KEY`）で制御する。**既定は false**。値はリポジトリ・チャット・この文書に書かない。
 
-#### 段階1: HMAC と旧 X-API-Key の両方を受け付ける
+**制約**: 旧 `X-API-Key` を許す間は、認識サービスを公開しない。`RECOGNITION_ALLOW_LEGACY_KEY=true` と `RECOGNITION_ALLOW_UNAUTHENTICATED=true` の同時設定は、Terraform の precondition と Deploy app が拒否する（設計 §2.1 の段階1はローカル・模擬環境だけ）。
+
+#### ローカル・模擬環境（段階1: 両方を受け付ける）
+
+- compose など公開しない環境で `RECOGNITION_ALLOW_LEGACY_KEY=true` にし、HMAC と旧 `X-API-Key` の両方が通ることを確認する。
+- 通し試験（`scripts/recognition-e2e/`）は HMAC 経路で backend まで届くことと、切替後に正しい旧鍵が 401 になることを確認する。
+
+#### 本番の切替（HMAC のみで公開）
 
 1. `recognition-ingest-keys` に有効な kid を入れる（§6.7）。
-2. GitHub vars の `RECOGNITION_ALLOW_LEGACY_KEY=true` にして **Deploy app**。旧 `X-API-Key` の中継はそのまま動き、Cloud Run には `WS_API_KEY`（`recognition-ingest-secret`）が渡る。
-3. home-camera に `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を設定して再起動する。`CLOUD_API_KEY` は移行中なので残してよい。
-4. Cloud Run のログで、HMAC（Bearer）の接続が成功していることを確認する。
-
-#### 段階3: 旧鍵を拒否して外す
-
-1. 家の中継が HMAC で接続できていること（`X-API-Key` を送っていないこと）を確認する。
-2. GitHub vars の `RECOGNITION_ALLOW_LEGACY_KEY=false` にして **Deploy app**。Cloud Run の `WS_API_KEY` 参照が外れる（`--remove-secrets`）。
-3. 旧 `X-API-Key` での新規接続が **401** になることを確認する（鍵は画面・履歴に出さない）。
-4. 家の `CLOUD_API_KEY` を削除する。Secret Manager の `recognition-ingest-secret` は、ロールバックの必要がなくなるまで残す（値は必要なら無効化する）。
-5. Terraform で管理している場合は `recognition_allow_legacy_key=false` で apply する（apply は軍曹）。
+2. home-camera に `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を設定して再起動する（この時点では旧鍵で接続が続く）。
+3. GitHub vars を `RECOGNITION_ALLOW_LEGACY_KEY=false`、`RECOGNITION_ALLOW_UNAUTHENTICATED=true` にして **Deploy app**。HMAC のみの公開サービスになり、旧 `X-API-Key` は 401、Cloud Run の `WS_API_KEY` 参照も外れる。
+4. Cloud Run のログで、HMAC（Bearer）接続と検出が backend に届くことを確認する。失敗したら下のロールバックへ。
+5. 家の `CLOUD_API_KEY` を削除する。`recognition-ingest-secret` はロールバックの必要がなくなるまで残す（値は必要なら無効化する）。
 
 #### ロールバック
 
-- 旧鍵を一時的に戻す: GitHub vars を `true` にして Deploy app し、家の `CLOUD_API_KEY` を再設定する。HMAC は止めない。
+- **直前のリビジョンへ戻す**: `gcloud run services update-traffic`（§8.1）で、旧鍵を受理していたリビジョンへ traffic を戻し、home-camera を旧 `CLOUD_API_KEY` に戻す。過去のリビジョンを戻すだけなので、公開＋旧鍵の新規 deploy は作らない。
+- **HMAC 側を直す**: home-camera の kid / secret を `recognition-ingest-keys` に合わせて再起動する。認識は HMAC のまま。
 - 旧鍵の版を無効化済みなら、新しい値を `recognition-ingest-secret` に追加し、家の `CLOUD_API_KEY` も同じ値へ更新する。
-- 直前の Cloud Run リビジョンへ traffic を戻しても（§8.1）、Secret の参照は戻らない。vars と Secret も戻す。
+- traffic を戻すと Secret の参照も旧リビジョンのものに戻る。新しいリビジョンで外した `WS_API_KEY` は、ロールバック中だけ復活する。
 
 ### 6.9 失敗したときの確認点
 

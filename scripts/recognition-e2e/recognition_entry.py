@@ -56,6 +56,7 @@ def main() -> None:
             "RECOGNITION_ALLOW_LEGACY_KEY", ""
         ).strip().lower()
         in {"1", "true", "yes", "on"},
+        keys_file=os.environ.get("RECOGNITION_INGEST_KEYS_FILE", ""),
     )
     worker = RecognitionWorker(
         camera_id=os.environ.get("CAMERA_ID", "e2e-cloud-camera"),
