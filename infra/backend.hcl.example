@@ -1,0 +1,12 @@
+# Terraform の GCS backend 設定の例（値は環境ごとに変える）。
+#
+#   cp infra/backend.hcl.example infra/backend.hcl
+#   # bucket を自分のプロジェクト用に書き換える（backend.hcl はコミットしない）
+#   cd infra && terraform init -backend-config=backend.hcl
+#
+# バケットは state 用に新しく作り、バージョニングを有効にする。
+# 例: gsutil mb -l asia-northeast1 -b on gs://YOUR_PROJECT_ID-remo-trace-tfstate
+#     gsutil versioning set on gs://YOUR_PROJECT_ID-remo-trace-tfstate
+
+bucket = "YOUR_PROJECT_ID-remo-trace-tfstate"
+prefix = "remo-trace"

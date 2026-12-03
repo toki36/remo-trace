@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/config"
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/events"
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/executor"
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/service"
@@ -210,40 +211,140 @@ func readBody(t *testing.T, response *http.Response) string {
 	return string(body)
 }
 
+func TestLoginRateLimitUsesSignedClientIPThroughFront(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:       "correct horse",
+		SessionSecret:  "0123456789abcdef",
+		SessionTTL:     time.Hour,
+		InternalAPIKey: "proxy-shared-key",
+	})
+	client := server.Client()
+	headersFor := func(ip string) map[string]string {
+		// front は実ブラウザ IP を X-Client-IP に入れ、共有鍵を付ける。
+		// backend の Cloud Run は XFF の右端に front の IP を足す。
+		return map[string]string{
+			"X-Proxy-Secret":  "proxy-shared-key",
+			"X-Client-IP":     ip,
+			"X-Forwarded-For": ip + ", 34.146.10.20",
+		}
+	}
+
+	// クライアント A を制限まで失敗させる。
+	for attempt := 0; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, headersFor("203.0.113.20"))
+		if attempt < loginFailureLimit-1 && response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("client A failure %d status = %d, want 401", attempt+1, response.StatusCode)
+		}
+	}
+	if blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, headersFor("203.0.113.20")); blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("client A status = %d, want 429", blocked.StatusCode)
+	}
+
+	// 同じ front 経由でもクライアント B は締め出されない。
+	if other := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, headersFor("203.0.113.21")); other.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("client B status = %d, want 401", other.StatusCode)
+	}
+	if login := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, headersFor("203.0.113.21")); login.StatusCode != http.StatusOK {
+		t.Fatalf("client B login status = %d, want 200", login.StatusCode)
+	}
+}
+
+func TestLoginRateLimitIgnoresSpoofedProxyHeaders(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:       "correct horse",
+		SessionSecret:  "0123456789abcdef",
+		SessionTTL:     time.Hour,
+		InternalAPIKey: "proxy-shared-key",
+	})
+	client := server.Client()
+
+	// 共有鍵を知らない直叩きが X-Client-IP を毎回変えても、右端の実 IP で数える。
+	for attempt := 0; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+			"X-Proxy-Secret":  "guess",
+			"X-Client-IP":     "203.0.113." + strconv.Itoa(100+attempt),
+			"X-Forwarded-For": "34.146.10.20",
+		})
+		if attempt < loginFailureLimit-1 && response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("failure %d status = %d, want 401", attempt+1, response.StatusCode)
+		}
+	}
+	if blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+		"X-Proxy-Secret":  "guess",
+		"X-Client-IP":     "203.0.113.200",
+		"X-Forwarded-For": "34.146.10.20",
+	}); blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("spoofed headers status = %d, want 429", blocked.StatusCode)
+	}
+}
+
+func TestLoginRateLimitReadsLastForwardedForLine(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:      "correct horse",
+		SessionSecret: "0123456789abcdef",
+		SessionTTL:    time.Hour,
+	})
+	client := server.Client()
+
+	// 1 行目（偽装）を毎回変え、2 行目の実 IP で 5 回失敗させる。
+	for attempt := 0; attempt < loginFailureLimit; attempt++ {
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/api/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		if err != nil {
+			t.Fatalf("NewRequest error = %v", err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Add("X-Forwarded-For", "198.51.100."+strconv.Itoa(attempt+1))
+		request.Header.Add("X-Forwarded-For", "203.0.113.10")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("request error = %v", err)
+		}
+		response.Body.Close()
+		if attempt == loginFailureLimit-1 && response.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("5th failure status = %d, want 429", response.StatusCode)
+		}
+	}
+}
+
 func TestLoginLimiterBlocksResetsAndExpires(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	limiter := newLoginLimiter(5, 5*time.Minute, func() time.Time { return now })
+	limiter := newLoginLimiter(5, 5*time.Minute, 100)
+	key := "203.0.113.10"
 
 	for attempt := 1; attempt <= 4; attempt++ {
-		if wait := limiter.recordFailure(now); wait != 0 {
+		if wait := limiter.recordFailure(now, key); wait != 0 {
 			t.Fatalf("failure %d wait = %v, want 0", attempt, wait)
 		}
 	}
-	if wait := limiter.recordFailure(now); wait <= 0 {
+	if wait := limiter.recordFailure(now, key); wait <= 0 {
 		t.Fatalf("5th failure wait = %v, want blocking", wait)
 	}
-	if wait := limiter.retryAfter(now); wait <= 0 {
+	if wait := limiter.retryAfter(now, key); wait <= 0 {
 		t.Fatalf("retryAfter = %v, want blocking", wait)
 	}
-	// 成功時はリセットされる。
-	limiter.reset()
-	if wait := limiter.retryAfter(now); wait != 0 {
+	// 別のクライアントは影響を受けない。
+	if wait := limiter.retryAfter(now, "203.0.113.11"); wait != 0 {
+		t.Fatalf("other client retryAfter = %v, want 0", wait)
+	}
+	// 成功時はそのクライアントだけリセットされる。
+	limiter.reset(key)
+	if wait := limiter.retryAfter(now, key); wait != 0 {
 		t.Fatalf("retryAfter after reset = %v, want 0", wait)
 	}
-	if wait := limiter.recordFailure(now); wait != 0 {
+	if wait := limiter.recordFailure(now, key); wait != 0 {
 		t.Fatalf("failure after reset wait = %v, want 0", wait)
 	}
 
-	// 期限が過ぎると解除され、記録は残らない（記録は常に 1 件）。
+	// 期限が過ぎると解除され、記録も残らない。
 	now = now.Add(5*time.Minute + time.Second)
-	if wait := limiter.retryAfter(now); wait != 0 {
+	if wait := limiter.retryAfter(now, key); wait != 0 {
 		t.Fatalf("retryAfter after window = %v, want 0", wait)
 	}
 	limiter.mu.Lock()
-	count := limiter.count
+	entries := len(limiter.entries)
 	limiter.mu.Unlock()
-	if count != 0 {
-		t.Fatalf("limiter kept %d failures after the window, want 0", count)
+	if entries != 0 {
+		t.Fatalf("limiter kept %d clients after the window, want 0", entries)
 	}
 }
 
@@ -255,10 +356,10 @@ func TestLoginRateLimitBlocksAfterRepeatedFailures(t *testing.T) {
 	})
 	client := server.Client()
 
-	// IP を名乗るヘッダーを変えても、全体の制限は回避できない。
+	// 左側に偽の IP を足しても、右端（Cloud Run が足す実 IP）が同じなら回避できない。
 	for attempt := 1; attempt < loginFailureLimit; attempt++ {
 		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
-			"X-Forwarded-For": "203.0.113." + strconv.Itoa(attempt),
+			"X-Forwarded-For": "198.51.100." + strconv.Itoa(attempt) + ", 203.0.113.10",
 		})
 		if response.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("failure %d status = %d, want 401", attempt, response.StatusCode)
@@ -266,7 +367,7 @@ func TestLoginRateLimitBlocksAfterRepeatedFailures(t *testing.T) {
 	}
 
 	blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
-		"X-Forwarded-For": "203.0.113.99",
+		"X-Forwarded-For": "192.0.2.1, 203.0.113.10",
 	})
 	if blocked.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("limited status = %d, want 429", blocked.StatusCode)
@@ -276,9 +377,90 @@ func TestLoginRateLimitBlocksAfterRepeatedFailures(t *testing.T) {
 	}
 
 	// 制限中は正しいパスワードでも 429 を優先する。
-	correct := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, nil)
+	correct := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.10",
+	})
 	if correct.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("correct password while limited = %d, want 429", correct.StatusCode)
+	}
+}
+
+func TestLoginRateLimitIsPerClient(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:      "correct horse",
+		SessionSecret: "0123456789abcdef",
+		SessionTTL:    time.Hour,
+	})
+	client := server.Client()
+
+	// クライアント A を制限まで失敗させる。
+	for attempt := 1; attempt <= loginFailureLimit; attempt++ {
+		doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+			"X-Forwarded-For": "203.0.113.20",
+		})
+	}
+	if blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.20",
+	}); blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("client A status = %d, want 429", blocked.StatusCode)
+	}
+
+	// クライアント B は 401 のままで、正しいパスワードならログインできる。
+	if other := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.21",
+	}); other.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("client B status = %d, want 401", other.StatusCode)
+	}
+	if login := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.21",
+	}); login.StatusCode != http.StatusOK {
+		t.Fatalf("client B login status = %d, want 200", login.StatusCode)
+	}
+}
+
+func TestLoginRateLimitHasGlobalCap(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:      "correct horse",
+		SessionSecret: "0123456789abcdef",
+		SessionTTL:    time.Hour,
+	})
+	client := server.Client()
+
+	// 1 クライアント 5 回までなので、10 クライアントで全体上限 50 に達する。
+	for i := 0; i < 10; i++ {
+		ip := "203.0.113." + strconv.Itoa(100+i)
+		for attempt := 0; attempt < loginFailureLimit; attempt++ {
+			doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+				"X-Forwarded-For": ip,
+			})
+		}
+	}
+
+	// まだ失敗していないクライアントでも、全体上限で 429 になる。
+	blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.250",
+	})
+	if blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("global limit status = %d, want 429", blocked.StatusCode)
+	}
+	if retryAfter := blocked.Header.Get("Retry-After"); retryAfter == "" {
+		t.Fatal("global 429 response has no Retry-After header")
+	}
+}
+
+func TestLoginLimiterBoundsEntries(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	limiter := newLoginLimiter(5, 5*time.Minute, 3)
+
+	for i := 0; i < 10; i++ {
+		limiter.recordFailure(now, "203.0.113."+strconv.Itoa(i))
+	}
+
+	limiter.mu.Lock()
+	entries := len(limiter.entries)
+	limiter.mu.Unlock()
+	if entries > 3 {
+		t.Fatalf("limiter kept %d clients, want at most 3", entries)
 	}
 }
 
@@ -306,5 +488,23 @@ func TestLoginSuccessResetsFailureCount(t *testing.T) {
 		if response.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("failure after reset %d status = %d, want 401", attempt, response.StatusCode)
 		}
+	}
+}
+
+func TestInternalAPIKeyWithTrailingNewlineMatchesHeader(t *testing.T) {
+	// Secret Manager の値に末尾改行が残っていても、HTTP ヘッダー（改行を含められない）と
+	// 一致して検出イベントを受理する。設定の読み込み（trim）から通しで確認する。
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("INTERNAL_API_KEY", "shared-key\n")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	server := newAuthTestServer(t, AuthOptions{InternalAPIKey: cfg.Auth.InternalAPIKey})
+	client := server.Client()
+
+	response := doRequest(t, client, http.MethodPost, server.URL+"/internal/detections", testDetectionPayload, map[string]string{"X-API-Key": "shared-key"})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("valid key status = %d, want 200", response.StatusCode)
 	}
 }

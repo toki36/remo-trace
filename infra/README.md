@@ -44,7 +44,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | Secret Manager の秘密名 | 環境変数名 | 使うサービス | 備考 |
 |---|---|---|---|
 | `database-url` | `DATABASE_URL` | backend | Cloud SQL への接続文字列（プライベート IP、`sslmode=require`） |
-| `internal-api-key` | `INTERNAL_API_KEY`（backend） / `GO_API_KEY`（recognition） | backend・recognition | 検出イベントの共有鍵。recognition は家側で同じ値を `GO_API_KEY` に設定する |
+| `internal-api-key` | `INTERNAL_API_KEY`（backend・front） / `GO_API_KEY`（recognition） | backend・front・recognition | 検出イベントの共有鍵。front は中継する実クライアント IP が front 由来であることを示す署名にも同じ値を使う。recognition は家側で同じ値を `GO_API_KEY` に設定する |
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
 | `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
@@ -53,7 +53,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 
 - 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
 - `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
-- front（Cloud Run）は秘密を使わない。`BACKEND_PUBLIC_URL` は実行時の通常の環境変数。
+- front（Cloud Run）は `BACKEND_PUBLIC_URL`（通常の環境変数）に加え、`internal-api-key` を `INTERNAL_API_KEY` として読む。front が中継時に `X-Client-IP`（実ブラウザ IP）と `X-Proxy-Secret`（この鍵）を付け、backend は鍵が一致するときだけその IP をログイン制限のキーに使う。Cloud Run は backend の `X-Forwarded-For` 右端に front の送信元 IP を足すため、XFF だけでは全ブラウザが同じキーになるのを防ぐ。front はこの鍵をブラウザへ返さない。新しい秘密は増やさない。
 - recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
 - backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
 - dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、deploy が `--remove-secrets` で Tuya の参照を外す。
@@ -74,7 +74,12 @@ Terraform は次を作らない（担当の禁止事項）。
    - `compute.googleapis.com`
    - `iam.googleapis.com` / `iamcredentials.googleapis.com`
    - `cloudresourcemanager.googleapis.com`
-3. **Terraform state 用の GCS バケット**（任意。使う場合は `versions.tf` の `backend "gcs"` を有効にする）。state はコミットしない。
+3. **Terraform state 用の GCS バケット（初回に必須）**。ローカルの state は Cloud Shell のリセットで失われるため、初回から GCS に置く。state はコミットしない。
+   1. state 用のバケットを作る（例: `gsutil mb -l asia-northeast1 -b on gs://YOUR_PROJECT_ID-remo-trace-tfstate`）。
+   2. バージョニングを有効にする（例: `gsutil versioning set on gs://YOUR_PROJECT_ID-remo-trace-tfstate`）。
+   3. `cp infra/backend.hcl.example infra/backend.hcl` でコピーし、`bucket` を自分のバケット名に書き換える。`infra/backend.hcl` はコミットしない（`.gitignore` 済み）。
+   4. バケットは state 専用にし、公開アクセスを禁止する（例: `gsutil iam ch -d allUsers -d allAuthenticatedUsers gs://...`）。書き込めるのは Terraform を実行する軍曹のアカウントだけにし、必要ならバケット単位の IAM で最小権限にする（例: `roles/storage.objectAdmin` を実行者に付ける）。
+   5. バケットのバージョニングを有効にし、state を消さない（state を失うと復旧できない。`prevent_destroy` は Terraform 管理外のバケットには効かない）。`deletion_protection` は Cloud SQL / Cloud Run 用で、state バケットには効かない。
 4. **DB ユーザーとパスワード**（インスタンス作成後。下の手順 3）。
 5. **秘密の値**（器は Terraform が作る。下の手順 4）。
 6. **初回のイメージ push**（Cloud Run の作成前に必要。下の手順 5）。
@@ -89,7 +94,8 @@ Terraform は次を作らない（担当の禁止事項）。
 ```bash
 cd infra
 cp terraform.tfvars.example terraform.tfvars   # project_id / billing_account / 通貨を書く
-terraform init
+cp backend.hcl.example backend.hcl             # bucket を自分の state バケット名に書き換える
+terraform init -backend-config=backend.hcl
 terraform fmt -check
 terraform validate
 ```

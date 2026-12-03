@@ -8,12 +8,10 @@ terraform {
     }
   }
 
-  # state は軍曹が用意する GCS バケットに置く（環境ごとに変える）。
-  # 値はリポジトリに書かない。
-  # backend "gcs" {
-  #   bucket = "YOUR_PROJECT_ID-tfstate"
-  #   prefix = "remo-trace"
-  # }
+  # state は軍曹が用意する GCS バケットに置く（初回に必須）。
+  # 値は infra/backend.hcl.example をコピーした backend.hcl で渡す（コミットしない）。
+  #   terraform init -backend-config=backend.hcl
+  backend "gcs" {}
 }
 
 provider "google" {

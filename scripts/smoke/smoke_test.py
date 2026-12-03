@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """配備後の主要経路を1コマンドで確認するスモークテスト。
 
-front / backend の /healthz、front 経由のログイン・管理 API 401・操作ログ、
+front / backend の /api/healthz、front 経由のログイン・管理 API 401・操作ログ、
 操作を起こさない試験イベントの受理と記録を確認する。--stop-start を付けた
 場合だけ Cloud SQL の停止→起動後の復帰も確認する。結果は OK / NG / 未確認
 の表で表示し、NG が1つでもあれば終了コード 1 を返す。
@@ -123,7 +123,7 @@ def wait_for_healthz(
     last = "no attempt"
     while time.time() < deadline:
         status, _, text = request(
-            opener, "GET", f"{url}/healthz", headers=headers, timeout=5
+            opener, "GET", f"{url}/api/healthz", headers=headers, timeout=5
         )
         if status == 200:
             return True, "200"
@@ -160,9 +160,9 @@ def run(args: argparse.Namespace) -> int:
     front_anonymous = new_opener()
     backend_session = new_opener()
 
-    checks.append(check_healthz(front_session, "front /healthz", front, front_headers, args.wait))
+    checks.append(check_healthz(front_session, "front /api/healthz", front, front_headers, args.wait))
     checks.append(
-        check_healthz(backend_session, "backend /healthz", backend, {}, args.wait)
+        check_healthz(backend_session, "backend /api/healthz", backend, {}, args.wait)
     )
 
     # 認証状態とログインは、ブラウザと同じく front の /api 経由で確認する。
@@ -387,7 +387,7 @@ def check_stop_start(args: argparse.Namespace) -> Check:
                 NG,
                 _restore_note(
                     args, instance, original,
-                    "停止中に backend の /healthz が 503（storage is unavailable）になりません",
+                    "停止中に backend の /api/healthz が 503（storage is unavailable）になりません",
                 ),
             )
         patch_sql_policy(args, instance, "ALWAYS")
@@ -402,11 +402,11 @@ def check_stop_start(args: argparse.Namespace) -> Check:
         deadline = time.time() + args.wait
         opener = new_opener()
         while time.time() < deadline:
-            status, _, _ = request(opener, "GET", f"{args.backend_url.rstrip('/')}/healthz")
+            status, _, _ = request(opener, "GET", f"{args.backend_url.rstrip('/')}/api/healthz")
             if status == 200:
-                return Check("停止→起動後の復帰", OK, "停止→起動後に healthz 200")
+                return Check("停止→起動後の復帰", OK, "停止→起動後に /api/healthz 200")
             time.sleep(2)
-        return Check("停止→起動後の復帰", NG, "起動後に healthz が戻りません")
+        return Check("停止→起動後の復帰", NG, "起動後に /api/healthz が戻りません")
     except (OSError, subprocess.SubprocessError) as error:
         note = _restore_note(args, instance, original, f"gcloud 実行に失敗: {error}")
         return Check("停止→起動後の復帰", NG, note)
@@ -430,7 +430,7 @@ def wait_for_unhealthy(args: argparse.Namespace, backend_url: str, seconds: int)
     opener = new_opener()
     while time.time() < deadline:
         status, payload, text = request(
-            opener, "GET", f"{backend_url}/healthz", timeout=5
+            opener, "GET", f"{backend_url}/api/healthz", timeout=5
         )
         error_text = str(payload.get("error") or payload.get("message") or text)
         if status == 503 and "storage is unavailable" in error_text:

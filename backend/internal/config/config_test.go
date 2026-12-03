@@ -224,3 +224,29 @@ func TestLoadRejectsInvalidSessionTTL(t *testing.T) {
 		t.Fatalf("Load() error = %v, want SESSION_TTL_HOURS error", err)
 	}
 }
+
+func TestLoadTrimsSecretNewlinesButKeepsPassword(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("ADMIN_PASSWORD", " pass with spaces ")
+	t.Setenv("SESSION_SECRET", "0123456789abcdef\n")
+	t.Setenv("INTERNAL_API_KEY", "internal-key\n")
+	t.Setenv("RELAY_TOKEN", "relay-token\r\n")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Auth.SessionSecret != "0123456789abcdef" {
+		t.Fatalf("SessionSecret = %q, want trimmed", cfg.Auth.SessionSecret)
+	}
+	if cfg.Auth.InternalAPIKey != "internal-key" {
+		t.Fatalf("InternalAPIKey = %q, want trimmed", cfg.Auth.InternalAPIKey)
+	}
+	if cfg.Auth.RelayToken != "relay-token" {
+		t.Fatalf("RelayToken = %q, want trimmed", cfg.Auth.RelayToken)
+	}
+	if cfg.Auth.Password != " pass with spaces " {
+		t.Fatalf("Password = %q, want unchanged", cfg.Auth.Password)
+	}
+}
