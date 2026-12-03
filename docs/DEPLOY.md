@@ -118,18 +118,60 @@ Secret Manager に値を入れる前に、#149（issue-141）の変更と「1. �
 postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require
 ```
 
+Secret Manager には**末尾の改行を含めずに**登録する。改行が混ざると `INTERNAL_API_KEY` などの値が一致せず 401 になる（初回配備で発生）。`echo` や here-string（`<<<`）は改行を足すため使わず、`printf '%s'` で渡す。
+
 ```bash
-gcloud secrets versions add database-url --data-file=-
-gcloud secrets versions add internal-api-key --data-file=-
-gcloud secrets versions add relay-token --data-file=-
-gcloud secrets versions add admin-session-secret --data-file=-
-gcloud secrets versions add admin-password --data-file=-
+# DB 接続文字列（パスワードは URL エンコードする）
+read -rsp "DB password: " DB_PASSWORD; echo
+printf '%s' "postgres://remo_trace:${DB_PASSWORD}@PRIVATE_IP:5432/remo_trace?sslmode=require" \
+  | gcloud secrets versions add database-url --data-file=-
+
+# 32 バイトの hex（64 文字）を生成して登録する。家側に設定するときだけ値を使う
+INTERNAL_API_KEY="$(openssl rand -hex 32)"
+printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key --data-file=-
+
+RELAY_TOKEN="$(openssl rand -hex 32)"
+printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
+
+SESSION_SECRET="$(openssl rand -hex 32)"
+printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
+
+# 画面ログインのパスワード（16 文字以上）。末尾改行を入れない
+read -rsp "admin password: " ADMIN_PASSWORD; echo
+printf '%s' "${ADMIN_PASSWORD}" | gcloud secrets versions add admin-password --data-file=-
+
 # 実機の Tuya を使う場合だけ（TUYA_DRY_RUN=false）。dry-run では登録不要
-gcloud secrets versions add tuya-access-id --data-file=-
-gcloud secrets versions add tuya-secret-key --data-file=-
+read -rsp "Tuya access id: " TUYA_ACCESS_ID; echo
+printf '%s' "${TUYA_ACCESS_ID}" | gcloud secrets versions add tuya-access-id --data-file=-
+read -rsp "Tuya secret key: " TUYA_SECRET_KEY; echo
+printf '%s' "${TUYA_SECRET_KEY}" | gcloud secrets versions add tuya-secret-key --data-file=-
 ```
 
-確認: `gcloud secrets versions list database-url` に有効な版があること。
+確認:
+
+```bash
+gcloud secrets versions list database-url   # 有効な版があること
+gcloud secrets versions access latest --secret=internal-api-key | wc -c
+# 64 なら改行なし。65 なら末尾に改行が入っている（登録し直す）
+```
+
+- `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
+- `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
+- 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
+
+#### 既存の値を入れ直す（新しい版の追加）
+
+Secret Manager は版単位で、`versions add` は常に新しい版を追加する（既存の版は消えない）。改行付きの値だった、または値を変える場合は、上の `printf '%s'` で新しい版を追加する。
+
+```bash
+INTERNAL_API_KEY="$(openssl rand -hex 32)"
+printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key --data-file=-
+gcloud secrets versions list internal-api-key   # 新しい版が ENABLED で先頭に増える
+```
+
+- Cloud Run は `:latest` を参照するため、**次の deploy（新しいリビジョン）**から新しい値になる。稼働中のリビジョンは再起動するまで古い値のまま。
+- 家側の `GO_API_KEY` / `RELAY_TOKEN` も同じ値に更新する。片方だけ更新すると、その間は 401 になる。
+- 古い版は、新しい値で `/internal/detections` やログインを確認してから無効化する（`gcloud secrets versions disable <版番号> --secret=<秘密名>`）。
 
 #### Secret 名 → 環境変数 → サービスの対応
 
