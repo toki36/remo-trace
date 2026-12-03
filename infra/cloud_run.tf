@@ -3,12 +3,20 @@ locals {
   backend_image = var.backend_image != "" ? var.backend_image : "${google_artifact_registry_repository.images.registry_uri}/backend:${var.image_tag}"
 
   # 環境変数名 -> Secret Manager の名前（#141・#146）。deploy workflow と同じ対応。
-  backend_secret_env = {
-    ADMIN_PASSWORD   = "admin-password"
-    SESSION_SECRET   = "admin-session-secret"
-    INTERNAL_API_KEY = "internal-api-key"
-    RELAY_TOKEN      = "relay-token"
-  }
+  backend_secret_env = merge(
+    {
+      ADMIN_PASSWORD   = "admin-password"
+      SESSION_SECRET   = "admin-session-secret"
+      INTERNAL_API_KEY = "internal-api-key"
+      RELAY_TOKEN      = "relay-token"
+    },
+    # Tuya の値は実機で使うときだけ参照する。dry-run では Secret の版が
+    # 無くても起動できるよう、参照自体を作らない（#160）。
+    var.tuya_dry_run ? {} : {
+      TUYA_ACCESS_ID  = "tuya-access-id"
+      TUYA_SECRET_KEY = "tuya-secret-key"
+    },
+  )
 }
 
 # Cloud Run の実行用サービスアカウント。DB と Secret Manager への読み取りだけを持つ。
@@ -88,6 +96,11 @@ resource "google_cloud_run_v2_service" "backend" {
       env {
         name  = "ALLOWED_ORIGINS"
         value = var.allowed_origins
+      }
+
+      env {
+        name  = "TUYA_REGION"
+        value = var.tuya_region
       }
 
       env {

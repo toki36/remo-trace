@@ -48,14 +48,16 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
 | `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
-| `tuya-access-id` | `TUYA_ACCESS_ID` | backend | Tuya を使う場合だけ。現状の Terraform / deploy は**backend に渡していない**（下記） |
+| `tuya-access-id` | `TUYA_ACCESS_ID` | backend | 実機の Tuya を使う場合だけ。`TUYA_DRY_RUN=false` のときだけ参照する（#160） |
 | `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | 同上 |
 
 - 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
 - `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
 - front（Cloud Run）は秘密を使わない。`BACKEND_PUBLIC_URL` は実行時の通常の環境変数。
 - recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
-- 現在 Cloud Run / deploy workflow（#141/#149）が backend に渡すのは `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`tuya-access-id`・`tuya-secret-key` は Secret Manager の「器」だけを作り、実機で使う場合は `cloud_run.tf` の secret 参照と `deploy-app.yml` の `--update-secrets` に追加するまで backend には渡らない。
+- backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
+- dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、deploy が `--remove-secrets` で Tuya の参照を外す。
+- `TUYA_REGION` と `TUYA_DRY_RUN` は秘密ではなく通常の env で渡す。
 
 ## 軍曹が手で用意するもの
 
@@ -79,7 +81,7 @@ Terraform は次を作らない（担当の禁止事項）。
 7. **GitHub リポジトリの設定**（deploy workflow 側）
    - 変数: `GCP_PROJECT_ID`、`GCP_REGION`、`ARTIFACT_REPOSITORY`（`terraform output artifact_repository`）
    - 変数: `WIF_PROVIDER`（`terraform output workload_identity_provider`）、`DEPLOY_SERVICE_ACCOUNT`（`terraform output deploy_service_account_email`）
-   - 変数: `RUNTIME_SERVICE_ACCOUNT`、`CLOUD_SQL_INSTANCE`、`BACKEND_SERVICE_NAME`、`FRONT_SERVICE_NAME`、`TUYA_DRY_RUN`、`ALLOW_UNAUTHENTICATED`
+   - 変数: `RUNTIME_SERVICE_ACCOUNT`、`CLOUD_SQL_INSTANCE`、`BACKEND_SERVICE_NAME`、`FRONT_SERVICE_NAME`、`TUYA_DRY_RUN`、`TUYA_REGION`、`ALLOW_UNAUTHENTICATED`
    - 秘密は使わない（WIF）。
 
 ## 初回の手順（軍曹）
