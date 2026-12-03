@@ -43,6 +43,43 @@ async function backendIdToken(audience: string): Promise<string | undefined> {
 // backend の BodyLimit と同じ上限。中継で読み切る前にここで止める。
 const MAX_BODY_BYTES = 1024 * 1024;
 
+const PROXY_SECRET_HEADER = "x-proxy-secret";
+const CLIENT_IP_HEADER = "x-client-ip";
+
+const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+
+// 表記ゆれ（先頭のゼロ、IPv6 の大文字・省略形）で制限を回避されないよう正規化する。
+function normalizeIP(value: string): string | undefined {
+  const trimmed = value.trim().toLowerCase();
+  if (IPV4_PATTERN.test(trimmed)) {
+    const parts = trimmed.split(".").map(Number);
+    if (parts.some((part) => part > 255)) return undefined;
+    return parts.join(".");
+  }
+  if (trimmed.includes(":")) {
+    try {
+      const host = new URL(`http://[${trimmed}]`).hostname;
+      return host.slice(1, -1);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+// Cloud Run は X-Forwarded-For の右端に実クライアント IP を足す。左側は
+// クライアントが自由に書けるため、右端の有効な IP だけを信頼する。
+function clientIPFromHeaders(headers: Headers): string | undefined {
+  const raw = headers.get("x-forwarded-for");
+  if (!raw) return undefined;
+  const entries = raw.split(",");
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const ip = normalizeIP(entries[i]);
+    if (ip) return ip;
+  }
+  return undefined;
+}
+
 class BodyTooLargeError extends Error {}
 
 async function readBodyLimited(request: Request): Promise<ArrayBuffer | undefined> {
@@ -104,6 +141,25 @@ export async function proxyRequest(request: Request): Promise<Response> {
   headers.delete("accept-encoding");
   // 上流のホスト名を偽装しない。
   headers.delete("x-forwarded-host");
+  // クライアントが付けた転送ヘッダーは捨て、実クライアント IP だけに正規化する。
+  headers.delete("forwarded");
+  headers.delete("x-real-ip");
+  headers.delete(PROXY_SECRET_HEADER);
+  headers.delete(CLIENT_IP_HEADER);
+  const clientIP = clientIPFromHeaders(headers);
+  if (clientIP) {
+    // backend の Cloud Run は XFF の右端に front の IP を足すため、XFF だけでは
+    // 全ブラウザが同じキーになる。共有鍵（internal-api-key）を付けて、backend に
+    // 実ブラウザ IP を front 由来として信頼させる。鍵が無いローカルでは XFF だけ。
+    headers.set("x-forwarded-for", clientIP);
+    const proxySecret = process.env.INTERNAL_API_KEY?.trim();
+    if (proxySecret) {
+      headers.set(CLIENT_IP_HEADER, clientIP);
+      headers.set(PROXY_SECRET_HEADER, proxySecret);
+    }
+  } else {
+    headers.delete("x-forwarded-for");
+  }
 
   const init: RequestInit = {
     method: request.method,

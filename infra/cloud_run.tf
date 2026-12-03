@@ -188,6 +188,18 @@ resource "google_cloud_run_v2_service" "front" {
         value = google_cloud_run_v2_service.backend.uri
       }
 
+      # front→backend の中継で、実クライアント IP が front 由来であることを示す
+      # 共有鍵。新しい秘密は増やさず、backend と同じ internal-api-key を使う。
+      env {
+        name = "INTERNAL_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.this["internal-api-key"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
       startup_probe {
         initial_delay_seconds = 3
         period_seconds        = 5
