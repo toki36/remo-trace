@@ -381,6 +381,9 @@ class WebSocketFrameSource:
             if hmac.compare_digest(provided, self._api_key):
                 return True, None
             return False, None
+        if self._keys_file:
+            # 鍵ファイルを使う構成では、ヘッダーなしの接続を通さない（fail closed）。
+            return False, None
         if authorization:
             return False, None
         return True, None

@@ -209,3 +209,36 @@ def test_legacy_api_key_still_works_in_stage_one(tmp_path: Path) -> None:
             assert wait_until(lambda: source.read_latest() is not None)
     finally:
         source.stop()
+
+
+def test_headerless_connection_is_rejected_when_keys_file_is_set(
+    tmp_path: Path,
+) -> None:
+    source, _ = make_source(tmp_path)
+    try:
+        with pytest.raises(InvalidStatus) as rejected:
+            with connect(url(source), open_timeout=3):
+                pass
+        assert rejected.value.response.status_code == 401
+    finally:
+        source.stop()
+
+
+def test_missing_or_broken_keys_file_rejects_headerless_connection(
+    tmp_path: Path,
+) -> None:
+    source, path = make_source(tmp_path)
+    try:
+        path.unlink()
+        with pytest.raises(InvalidStatus) as missing:
+            with connect(url(source), open_timeout=3):
+                pass
+        assert missing.value.response.status_code == 401
+
+        path.write_text("{not json", encoding="utf-8")
+        with pytest.raises(InvalidStatus) as broken:
+            with connect(url(source), open_timeout=3):
+                pass
+        assert broken.value.response.status_code == 401
+    finally:
+        source.stop()
