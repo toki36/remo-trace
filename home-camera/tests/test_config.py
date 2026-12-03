@@ -47,6 +47,38 @@ def test_rejects_wrong_scheme(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        "wss://recognition.example/ws/frames",
+        "ws://localhost:8090/ws/frames",
+        "ws://127.0.0.1:8090/ws/frames",
+        "ws://[::1]:8090/ws/frames",
+    ],
+)
+def test_allows_wss_and_local_ws(monkeypatch, url):
+    set_required(monkeypatch)
+    monkeypatch.setenv("CLOUD_WS_URL", url)
+
+    assert Settings.from_env().cloud_ws_url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ws://recognition.example/ws/frames",
+        "ws://192.168.1.50:8090/ws/frames",
+        "ws://10.0.0.2/ws/frames",
+    ],
+)
+def test_rejects_non_local_ws(monkeypatch, url):
+    set_required(monkeypatch)
+    monkeypatch.setenv("CLOUD_WS_URL", url)
+
+    with pytest.raises(ConfigurationError, match="wss"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(
     ("name", "value", "message"),
     [
         ("TARGET_FPS", "0", "TARGET_FPS"),

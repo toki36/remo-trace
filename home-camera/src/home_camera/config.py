@@ -35,7 +35,7 @@ class Settings:
         cloud_api_key = _required("CLOUD_API_KEY")
 
         _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
-        _check_scheme("CLOUD_WS_URL", cloud_ws_url, {"ws", "wss"})
+        _check_cloud_ws_url(cloud_ws_url)
 
         settings = cls(
             camera_url=camera_url,
@@ -92,6 +92,21 @@ def _check_scheme(name: str, value: str, allowed: set[str]) -> None:
     scheme = urlparse(value).scheme.lower()
     if scheme not in allowed:
         raise ConfigurationError(f"{name} must use one of: {', '.join(sorted(allowed))}")
+
+
+# ローカルの模擬サーバーだけ ws:// を許可する。それ以外は鍵が平文になるため wss:// 必須。
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _check_cloud_ws_url(value: str) -> None:
+    parsed = urlparse(value)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"ws", "wss"}:
+        raise ConfigurationError("CLOUD_WS_URL must use one of: ws, wss")
+    if scheme == "ws" and (parsed.hostname or "").lower() not in LOCAL_HOSTS:
+        raise ConfigurationError(
+            "CLOUD_WS_URL must use wss:// except for localhost/127.0.0.1/::1"
+        )
 
 
 def _number(name: str, default: float) -> float:

@@ -27,7 +27,7 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 | 変数 | 既定 | 説明 |
 |---|---|---|
 | `CAMERA_URL` | （必須） | ESP32 の MJPEG URL。`http` / `https` |
-| `CLOUD_WS_URL` | （必須） | 認識サービスの WebSocket URL。`ws` / `wss` |
+| `CLOUD_WS_URL` | （必須） | 認識サービスの WebSocket URL。`wss`（`ws` は localhost / 127.0.0.1 / ::1 のみ） |
 | `CLOUD_API_KEY` | （必須） | 認証ヘッダー `X-API-Key` の値 |
 | `TARGET_FPS` | `15` | 1 秒あたりに送る最大フレーム数（0.1〜30）。認識側と揃える（窓 30 フレームで約 2 秒） |
 | `MAX_WIDTH` / `MAX_HEIGHT` | `640` / `480` | 縮小後の上限（16 以上） |
@@ -99,5 +99,5 @@ pytest
 
 - 秘密（`CLOUD_API_KEY`・カメラのパスワード）はコミットしないでください。`.env` は `.gitignore` 済みです。
 - 実機 ESP32 の URL・認証方式は機種によって異なります。`CAMERA_URL` はブラウザで MJPEG が開ける URL を指定してください。
-- 本番の `CLOUD_WS_URL` は `wss://` を使う（`ws://` は鍵が平文になるため、ローカルの模擬サーバーだけ）。
+- `CLOUD_WS_URL` は `wss://` が必須。`ws://` は localhost / 127.0.0.1 / ::1 だけで許可され、それ以外は起動時に `ConfigurationError` になります（鍵が平文になるため）。
 - 実カメラ・実クラウドでの動作は未確認です。ESP32 の同時接続数と、クラウドの 1 接続制限に注意してください。
