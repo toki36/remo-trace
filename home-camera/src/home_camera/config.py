@@ -26,6 +26,7 @@ class Settings:
     log_interval_seconds: float = 30.0
     camera_username: str | None = None
     camera_password: str | None = None
+    camera_api_key: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -50,6 +51,8 @@ class Settings:
             log_interval_seconds=_number("LOG_INTERVAL_SECONDS", 30.0),
             camera_username=os.getenv("CAMERA_USERNAME") or None,
             camera_password=os.getenv("CAMERA_PASSWORD") or None,
+            # カメラが X-API-Key を使う場合の鍵。Secret Manager 由来の末尾改行を落とす。
+            camera_api_key=os.getenv("CAMERA_API_KEY", "").strip() or None,
         )
         settings._validate()
         return settings

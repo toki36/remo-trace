@@ -1,5 +1,5 @@
 import threading
-from queue import Empty, Queue
+from queue import Queue
 
 import pytest
 from websockets.sync.server import serve

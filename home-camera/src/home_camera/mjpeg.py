@@ -153,14 +153,18 @@ class MjpegCamera:
         timeout_seconds: float = 5.0,
         username: str | None = None,
         password: str | None = None,
+        api_key: str | None = None,
     ) -> None:
         self._url = url
         self._timeout = timeout_seconds
         self._username = username
         self._password = password
+        self._api_key = api_key
 
     def _request(self) -> Request:
         request = Request(self._url, headers={"Accept": "multipart/x-mixed-replace"})
+        if self._api_key:
+            request.add_header("X-API-Key", self._api_key)
         if self._username is not None and self._password is not None:
             token = base64.b64encode(f"{self._username}:{self._password}".encode()).decode("ascii")
             request.add_header("Authorization", f"Basic {token}")
