@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import ipaddress
 import os
 import re
 import socket
@@ -79,6 +80,24 @@ def _is_loopback(host: str) -> bool:
     return host in {"localhost", "127.0.0.1", "::1"}
 
 
+def _is_private_destination(host: str) -> bool:
+    """鍵を送ってよい宛先か（loopback・私有・リンクローカルだけ）。"""
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        return False
+    if not addresses:
+        return False
+    for address in addresses:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+        if not (ip.is_loopback or ip.is_private or ip.is_link_local):
+            return False
+    return True
+
+
 def check_camera(
     camera_url: str,
     *,
@@ -87,9 +106,17 @@ def check_camera(
 ) -> CheckResult:
     base = camera_url.rstrip("/")
     url = base if base.endswith("/health") else f"{base}/health"
+    parts = urlsplit(url)
+    if api_key and (parts.scheme != "https" and not _is_private_destination(parts.hostname or "")):
+        # 平文で公開先へ鍵を送らない。URL にも鍵を入れない。
+        return CheckResult(
+            "カメラ /health",
+            NG,
+            "鍵を平文で送らない宛先です（https か LAN 内の URL を指定）",
+        )
     request = urllib.request.Request(url)
     if api_key:
-        # 鍵は URL に入れない（設計 §9-2）。ログにも出さない。
+        # 鍵は URL に入れず、ヘッダーで渡す（設計 §9-2）。ログにも出さない。
         request.add_header("X-API-Key", api_key)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -126,7 +153,16 @@ def check_internet(
     return CheckResult("インターネット（HTTPS）", OK, f"HTTP {status}")
 
 
-def _run_gateway_command(command: list[str]) -> str:
+@dataclass(frozen=True)
+class InterfaceRoutes:
+    """1 つのネットワークインターフェースの住所と既定ゲートウェイ。"""
+
+    name: str
+    addresses: tuple[str, ...] = ()
+    gateways: tuple[str, ...] = ()
+
+
+def _run_command(command: list[str]) -> str:
     result = subprocess.run(
         command,
         capture_output=True,
@@ -137,52 +173,139 @@ def _run_gateway_command(command: list[str]) -> str:
     return result.stdout
 
 
-def default_gateways(
+def collect_interfaces(
     *,
     platform_name: str | None = None,
-    runner: Callable[[list[str]], str] = _run_gateway_command,
-) -> list[str]:
-    """既定ゲートウェイの住所を取る（取れなければ空）。"""
+    runner: Callable[[list[str]], str] = _run_command,
+) -> list[InterfaceRoutes]:
+    """OS ごとに、インターフェースごとの IPv4 住所と既定ゲートウェイを取る。"""
     system = (platform_name or sys.platform).lower()
-    gateways: list[str] = []
     try:
         if system.startswith("win"):
-            output = runner(["ipconfig"])
-            for match in re.finditer(
-                r"(?:Default Gateway|デフォルト ゲートウェイ)[^:：]*[:：]\s*([0-9.]+)",
-                output,
-            ):
-                gateways.append(match.group(1))
-        elif system == "darwin":
-            output = runner(["route", "-n", "get", "default"])
-            match = re.search(r"gateway:\s*([0-9.]+)", output)
-            if match:
-                gateways.append(match.group(1))
-        else:
-            output = runner(["ip", "route", "show", "default"])
-            for match in re.finditer(r"default via ([0-9.]+)", output):
-                gateways.append(match.group(1))
+            return _parse_windows_ipconfig(runner(["ipconfig"]))
+        if system == "darwin":
+            return _parse_macos(
+                runner(["ifconfig"]), runner(["netstat", "-rn"])
+            )
+        return _parse_linux(
+            runner(["ip", "-4", "addr", "show"]),
+            runner(["ip", "route", "show", "default"]),
+        )
     except (OSError, subprocess.SubprocessError):
         return []
-    seen: list[str] = []
-    for gateway in gateways:
-        if gateway not in seen:
-            seen.append(gateway)
-    return seen
 
 
-def evaluate_gateway(
-    gateways: list[str],
+def _add_address(found: dict[str, dict[str, list[str]]], name: str, address: str) -> None:
+    entry = found.setdefault(name, {"addresses": [], "gateways": []})
+    if address and address not in entry["addresses"]:
+        entry["addresses"].append(address)
+
+
+def _add_gateway(found: dict[str, dict[str, list[str]]], name: str, gateway: str) -> None:
+    entry = found.setdefault(name, {"addresses": [], "gateways": []})
+    if gateway and gateway not in entry["gateways"]:
+        entry["gateways"].append(gateway)
+
+
+def _to_interfaces(found: dict[str, dict[str, list[str]]]) -> list[InterfaceRoutes]:
+    return [
+        InterfaceRoutes(
+            name=name,
+            addresses=tuple(sorted(data["addresses"])),
+            gateways=tuple(sorted(data["gateways"])),
+        )
+        for name, data in found.items()
+    ]
+
+
+def _parse_linux(address_output: str, route_output: str) -> list[InterfaceRoutes]:
+    found: dict[str, dict[str, list[str]]] = {}
+    current = None
+    for line in address_output.splitlines():
+        match = re.match(r"^\d+:\s+([^:@]+)[:@]", line)
+        if match:
+            current = match.group(1).strip()
+            continue
+        match = re.match(r"^\s+inet\s+([0-9.]+)/", line)
+        if match and current:
+            _add_address(found, current, match.group(1))
+    for line in route_output.splitlines():
+        match = re.search(r"default via ([0-9.]+)(?:\s+dev\s+(\S+))?", line)
+        if match:
+            _add_gateway(found, match.group(2) or "default", match.group(1))
+    return _to_interfaces(found)
+
+
+def _parse_macos(address_output: str, route_output: str) -> list[InterfaceRoutes]:
+    found: dict[str, dict[str, list[str]]] = {}
+    current = None
+    for line in address_output.splitlines():
+        match = re.match(r"^(\w+):\s+flags=", line)
+        if match:
+            current = match.group(1)
+            continue
+        match = re.match(r"^\s+inet\s+([0-9.]+)\s", line)
+        if match and current:
+            _add_address(found, current, match.group(1))
+    for line in route_output.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] == "default":
+            _add_gateway(found, fields[-1], fields[1])
+    return _to_interfaces(found)
+
+
+def _parse_windows_ipconfig(output: str) -> list[InterfaceRoutes]:
+    found: dict[str, dict[str, list[str]]] = {}
+    current = None
+    for line in output.splitlines():
+        header = re.match(r"^[^\s].*adapter\s+(.+):$", line, re.IGNORECASE) or re.match(
+            r"^[^\s].*アダプター\s+(.+):$", line
+        )
+        if header:
+            current = header.group(1).strip()
+            continue
+        if current is None:
+            continue
+        match = re.search(
+            r"(?:IPv4 Address|IPv4 アドレス)[^:：]*[:：]\s*([0-9.]+)", line
+        )
+        if match:
+            _add_address(found, current, match.group(1))
+        match = re.search(
+            r"(?:Default Gateway|デフォルト ゲートウェイ)[^:：]*[:：]\s*([0-9.]+)", line
+        )
+        if match:
+            _add_gateway(found, current, match.group(1))
+    return _to_interfaces(found)
+
+
+def internet_local_ip(
+    *, target: str = "1.1.1.1", port: int = 443, timeout: float = 2.0
+) -> str | None:
+    """インターネット向けの通信で使うローカル IPv4（パケットは送らない）。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect((target, port))
+            return sock.getsockname()[0]
+    except OSError:
+        return None
+
+
+def evaluate_routes(
+    interfaces: list[InterfaceRoutes],
+    local_ip: str | None,
     internet_ok: bool,
     lan_prefixes: tuple[str, ...] = DEFAULT_LAN_PREFIXES,
 ) -> CheckResult:
-    """インターネットの出口が会場側か（LAN 側の既定ゲートウェイでないか）を判定する。"""
-    detail = ", ".join(gateways) if gateways else "取得できません"
-    if not gateways:
-        # 経路が分からないまま OK にしない。
+    """出口のインターフェースが 1 本で、LAN 側の既定経路が残っていないかを見る。"""
+    all_gateways = [gateway for item in interfaces for gateway in item.gateways]
+    lan_side = [g for g in all_gateways if g.startswith(lan_prefixes)]
+    detail = ", ".join(sorted(set(all_gateways))) or "取得できません"
+
+    if not all_gateways:
         return CheckResult("既定ゲートウェイ", UNKNOWN, "既定ゲートウェイを取得できません")
-    lan_side = [g for g in gateways if g.startswith(lan_prefixes)]
-    if len(gateways) > 1:
+    if len(all_gateways) > 1:
         return CheckResult(
             "既定ゲートウェイ",
             NG,
@@ -194,16 +317,44 @@ def evaluate_gateway(
             NG,
             f"既定ゲートウェイが LAN 側（{detail}）。会場側を出口にする",
         )
-    if internet_ok:
-        return CheckResult("既定ゲートウェイ", OK, f"{detail}（会場側の出口）")
-    if lan_side:
+    if not internet_ok:
+        return CheckResult(
+            "既定ゲートウェイ", NG, f"インターネット不可（既定ゲートウェイ {detail}）"
+        )
+    if not local_ip:
+        return CheckResult(
+            "既定ゲートウェイ", UNKNOWN, "インターネット向けのローカル IP を取得できません"
+        )
+    exit_interface = next(
+        (item for item in interfaces if local_ip in item.addresses), None
+    )
+    if exit_interface is None:
+        return CheckResult(
+            "既定ゲートウェイ",
+            UNKNOWN,
+            f"出口のインターフェースを特定できません（local {local_ip}）",
+        )
+    if not exit_interface.gateways:
         return CheckResult(
             "既定ゲートウェイ",
             NG,
-            f"インターネット不可。LAN 側（{', '.join(lan_side)}）が出口の可能性",
+            f"出口 {exit_interface.name} に既定ゲートウェイがない",
+        )
+    others = [
+        item.name
+        for item in interfaces
+        if item.name != exit_interface.name and item.gateways
+    ]
+    if others:
+        return CheckResult(
+            "既定ゲートウェイ",
+            NG,
+            f"会場側（{exit_interface.name}）以外に既定経路がある: {', '.join(others)}",
         )
     return CheckResult(
-        "既定ゲートウェイ", NG, f"インターネット不可（既定ゲートウェイ {detail}）"
+        "既定ゲートウェイ",
+        OK,
+        f"{exit_interface.name}（{detail}、会場側の出口）",
     )
 
 
@@ -216,6 +367,13 @@ def check_ir(
     """赤外線コントローラーの /api/health（読み取りのみ）。鍵はヘッダーで渡す。"""
     base = ir_url.rstrip("/")
     url = base if base.endswith("/api/health") else f"{base}/api/health"
+    parts = urlsplit(url)
+    if api_key and (parts.scheme != "https" and not _is_private_destination(parts.hostname or "")):
+        return CheckResult(
+            "赤外線 /api/health",
+            NG,
+            "鍵を平文で送らない宛先です（https か LAN 内の URL を指定）",
+        )
     request = urllib.request.Request(url)
     if api_key:
         request.add_header("X-API-Key", api_key)
@@ -275,7 +433,13 @@ def check_ws(
             sock = context.wrap_socket(sock, server_hostname=host)
         with sock:
             sock.sendall(request)
-            response = sock.recv(512).decode("utf-8", "replace")
+            chunks = bytearray()
+            while b"\r\n\r\n" not in chunks and len(chunks) < 8192:
+                chunk = sock.recv(1024)
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            response = chunks.decode("utf-8", "replace")
     except (OSError, ssl.SSLError, TimeoutError) as exc:
         return CheckResult("クラウド認識（WSS）", NG, _classify_network_error(exc))
     lines = response.split("\r\n") if response else []
@@ -385,9 +549,10 @@ def main(argv: list[str] | None = None) -> int:
         args.camera_url, api_key=args.camera_api_key, timeout=args.timeout
     )
     internet = check_internet(args.internet_url, args.timeout)
-    gateways = default_gateways()
-    gateway = evaluate_gateway(
-        gateways,
+    interfaces = collect_interfaces()
+    gateway = evaluate_routes(
+        interfaces,
+        internet_local_ip(),
         internet.status == OK,
         tuple(args.lan_prefix or DEFAULT_LAN_PREFIXES),
     )

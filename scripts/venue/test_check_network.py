@@ -6,6 +6,7 @@ import base64
 import hashlib
 import socket
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -168,64 +169,152 @@ class InternetCheckTest(unittest.TestCase):
         self.assertEqual(result.status, network.NG)
 
 
-class GatewayTest(unittest.TestCase):
-    def test_internet_ok_with_venue_gateway_is_ok(self) -> None:
-        result = network.evaluate_gateway(["10.0.0.1"], True)
+class _SlowWebSocketHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        accept = base64.b64encode(
+            hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+            ).digest()
+        ).decode()
+        # 正常な 101 を、複数の write に分けて返す。
+        self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\n")
+        self.wfile.write(b"Upgrade: websocket\r\n")
+        self.wfile.flush()
+        time.sleep(0.1)
+        self.wfile.write(b"Connection: Upgrade\r\n")
+        self.wfile.write(f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+        self.wfile.flush()
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class RouteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.venue = network.InterfaceRoutes(
+            "wlan0", ("10.0.0.5",), ("10.0.0.1",)
+        )
+        self.lan = network.InterfaceRoutes(
+            "lan0", ("192.168.10.20",), ()
+        )
+        self.local_ip = "10.0.0.5"
+
+    def test_single_venue_route_is_ok(self) -> None:
+        result = network.evaluate_routes([self.venue, self.lan], self.local_ip, True)
         self.assertEqual(result.status, network.OK)
+        self.assertIn("wlan0", result.detail)
 
-    def test_internet_ok_but_only_lan_gateway_is_ng(self) -> None:
-        result = network.evaluate_gateway(["192.168.10.1"], True)
-        self.assertEqual(result.status, network.NG)
-
-    def test_internet_ok_without_gateways_is_unknown(self) -> None:
-        result = network.evaluate_gateway([], True)
-        self.assertEqual(result.status, network.UNKNOWN)
-
-    def test_duplicate_default_routes_is_ng(self) -> None:
-        result = network.evaluate_gateway(["10.0.0.1", "192.168.10.1"], True)
+    def test_duplicate_default_routes_are_ng(self) -> None:
+        other = network.InterfaceRoutes("usb0", ("10.0.1.5",), ("10.0.1.1",))
+        result = network.evaluate_routes(
+            [self.venue, other], self.local_ip, True
+        )
         self.assertEqual(result.status, network.NG)
         self.assertIn("複数", result.detail)
 
-    def test_lan_gateway_remains_alongside_venue_gateway_is_ng(self) -> None:
-        result = network.evaluate_gateway(["10.0.0.1", "192.168.10.1"], True)
+    def test_lan_gateway_remaining_is_ng(self) -> None:
+        lan_with_gateway = network.InterfaceRoutes(
+            "lan0", ("192.168.10.20",), ("192.168.10.1",)
+        )
+        result = network.evaluate_routes(
+            [self.venue, lan_with_gateway], self.local_ip, True
+        )
         self.assertEqual(result.status, network.NG)
 
-    def test_lan_side_gateway_is_ng(self) -> None:
-        result = network.evaluate_gateway(["192.168.137.1"], False)
+    def test_internet_fails_with_lan_gateway(self) -> None:
+        lan_with_gateway = network.InterfaceRoutes(
+            "lan0", ("192.168.10.20",), ("192.168.10.1",)
+        )
+        result = network.evaluate_routes([lan_with_gateway], None, False)
         self.assertEqual(result.status, network.NG)
         self.assertIn("LAN 側", result.detail)
 
-    def test_other_gateway_without_internet_is_ng(self) -> None:
-        result = network.evaluate_gateway(["10.0.0.1"], False)
-        self.assertEqual(result.status, network.NG)
-
-    def test_unknown_when_gateways_missing(self) -> None:
-        result = network.evaluate_gateway([], False)
+    def test_unknown_without_gateways(self) -> None:
+        result = network.evaluate_routes([], None, False)
         self.assertEqual(result.status, network.UNKNOWN)
 
-    def test_parse_linux_route(self) -> None:
-        gateways = network.default_gateways(
-            platform_name="linux",
-            runner=lambda _: "default via 192.168.1.1 dev wlan0 proto dhcp\n",
-        )
-        self.assertEqual(gateways, ["192.168.1.1"])
+    def test_unknown_without_local_ip(self) -> None:
+        result = network.evaluate_routes([self.venue], None, True)
+        self.assertEqual(result.status, network.UNKNOWN)
 
-    def test_parse_macos_route(self) -> None:
-        gateways = network.default_gateways(
-            platform_name="darwin",
-            runner=lambda _: "route to: default\ngateway: 192.168.0.1\n",
-        )
-        self.assertEqual(gateways, ["192.168.0.1"])
+    def test_unknown_when_exit_interface_not_found(self) -> None:
+        result = network.evaluate_routes([self.venue], "10.9.9.9", True)
+        self.assertEqual(result.status, network.UNKNOWN)
 
-    def test_parse_windows_ipconfig(self) -> None:
+    def test_exit_interface_without_gateway_is_ng(self) -> None:
+        no_gateway = network.InterfaceRoutes("wlan0", ("10.0.0.5",), ())
+        result = network.evaluate_routes(
+            [no_gateway, network.InterfaceRoutes("lan0", ("10.1.0.2",), ("10.1.0.1",))],
+            self.local_ip,
+            True,
+        )
+        self.assertEqual(result.status, network.NG)
+
+    def test_parse_linux_interfaces(self) -> None:
+        address_output = (
+            "2: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+            "    inet 10.0.0.5/24 brd 10.0.0.255 scope global wlan0\n"
+            "3: lan0: <BROADCAST> mtu 1500\n"
+            "    inet 192.168.10.20/24 brd 192.168.10.255 scope global lan0\n"
+        )
+        route_output = "default via 10.0.0.1 dev wlan0 proto dhcp metric 600\n"
+
+        def runner(command: list[str]) -> str:
+            return address_output if command[:2] == ["ip", "-4"] else route_output
+
+        interfaces = network.collect_interfaces(
+            platform_name="linux", runner=runner
+        )
+        names = {item.name: item for item in interfaces}
+        self.assertEqual(names["wlan0"].addresses, ("10.0.0.5",))
+        self.assertEqual(names["wlan0"].gateways, ("10.0.0.1",))
+        self.assertEqual(names["lan0"].gateways, ())
+
+    def test_parse_macos_interfaces(self) -> None:
+        address_output = (
+            "en0: flags=8863<UP> mtu 1500\n"
+            "    inet 10.0.0.5 netmask 0xffffff00 broadcast 10.0.0.255\n"
+        )
+        route_output = (
+            "Destination Gateway Flags Netif Expire\n"
+            "default 10.0.0.1 UGScg en0\n"
+        )
+
+        def runner(command: list[str]) -> str:
+            return address_output if command[0] == "ifconfig" else route_output
+
+        interfaces = network.collect_interfaces(
+            platform_name="darwin", runner=runner
+        )
+        self.assertEqual(interfaces[0].name, "en0")
+        self.assertEqual(interfaces[0].gateways, ("10.0.0.1",))
+
+    def test_parse_windows_interfaces(self) -> None:
         output = (
-            "Default Gateway . . . . . . . . . : 192.168.1.1\n"
-            "デフォルト ゲートウェイ . . . . . : 192.168.1.1\n"
+            "Wireless LAN adapter Wi-Fi:\n"
+            "   IPv4 Address. . . . . . . . . . . : 10.0.0.5\n"
+            "   Default Gateway . . . . . . . . . : 10.0.0.1\n"
+            "Ethernet adapter LAN:\n"
+            "   IPv4 Address. . . . . . . . . . . : 192.168.10.20\n"
+            "   Default Gateway . . . . . . . . . :\n"
         )
-        gateways = network.default_gateways(
+        interfaces = network.collect_interfaces(
             platform_name="win32", runner=lambda _: output
         )
-        self.assertEqual(gateways, ["192.168.1.1"])
+        names = {item.name: item for item in interfaces}
+        self.assertEqual(names["Wi-Fi"].gateways, ("10.0.0.1",))
+        self.assertEqual(names["LAN"].gateways, ())
+
+    def test_camera_key_to_public_http_is_refused(self) -> None:
+        result = network.check_camera("http://example.com", api_key="secret")
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("平文", result.detail)
+
+    def test_ir_key_to_public_http_is_refused(self) -> None:
+        result = network.check_ir("http://example.com", api_key="secret")
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("平文", result.detail)
 
 
 class WebSocketCheckTest(unittest.TestCase):
@@ -249,6 +338,14 @@ class WebSocketCheckTest(unittest.TestCase):
             server.shutdown()
         self.assertEqual(result.status, network.NG)
         self.assertIn("401", result.detail)
+
+    def test_ws_accepts_headers_split_across_reads(self) -> None:
+        server, port, _ = _serve(_SlowWebSocketHandler)
+        try:
+            result = network.check_ws(f"ws://127.0.0.1:{port}/ws/frames")
+        finally:
+            server.shutdown()
+        self.assertEqual(result.status, network.OK)
 
     def test_ws_rejects_plain_ws_for_remote_host(self) -> None:
         result = network.check_ws("ws://example.com/ws/frames")
@@ -294,14 +391,16 @@ class MainTest(unittest.TestCase):
     def test_exit_code_zero_when_no_ng(self) -> None:
         with mock.patch.object(network, "check_camera", return_value=network.CheckResult("camera", network.OK, "ok")), \
              mock.patch.object(network, "check_internet", return_value=network.CheckResult("internet", network.OK, "ok")), \
-             mock.patch.object(network, "default_gateways", return_value=["10.0.0.1"]):
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None):
             code = network.main(["--camera-url", "http://camera"])
         self.assertEqual(code, 0)
 
     def test_exit_code_one_when_camera_ng(self) -> None:
         with mock.patch.object(network, "check_camera", return_value=network.CheckResult("camera", network.NG, "down")), \
              mock.patch.object(network, "check_internet", return_value=network.CheckResult("internet", network.OK, "ok")), \
-             mock.patch.object(network, "default_gateways", return_value=["10.0.0.1"]):
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None):
             code = network.main(["--camera-url", "http://camera"])
         self.assertEqual(code, 1)
 
