@@ -213,6 +213,15 @@ jobs:
             echo "prod-like-project.txt が無いため、後片付けはしません"
           fi
 
+  recognition-e2e:
+    name: recognition-e2e (模擬カメラ→認識→backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 通し試験
+        run: python3 scripts/recognition-e2e/run.py
+
   micon:
     name: micon (PlatformIO build)
     runs-on: ubuntu-latest
