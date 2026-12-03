@@ -209,3 +209,102 @@ func readBody(t *testing.T, response *http.Response) string {
 	}
 	return string(body)
 }
+
+func TestLoginLimiterBlocksResetsAndExpires(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	limiter := newLoginLimiter(5, 5*time.Minute, func() time.Time { return now })
+
+	for attempt := 1; attempt <= 4; attempt++ {
+		if wait := limiter.recordFailure(now); wait != 0 {
+			t.Fatalf("failure %d wait = %v, want 0", attempt, wait)
+		}
+	}
+	if wait := limiter.recordFailure(now); wait <= 0 {
+		t.Fatalf("5th failure wait = %v, want blocking", wait)
+	}
+	if wait := limiter.retryAfter(now); wait <= 0 {
+		t.Fatalf("retryAfter = %v, want blocking", wait)
+	}
+	// 成功時はリセットされる。
+	limiter.reset()
+	if wait := limiter.retryAfter(now); wait != 0 {
+		t.Fatalf("retryAfter after reset = %v, want 0", wait)
+	}
+	if wait := limiter.recordFailure(now); wait != 0 {
+		t.Fatalf("failure after reset wait = %v, want 0", wait)
+	}
+
+	// 期限が過ぎると解除され、記録は残らない（記録は常に 1 件）。
+	now = now.Add(5*time.Minute + time.Second)
+	if wait := limiter.retryAfter(now); wait != 0 {
+		t.Fatalf("retryAfter after window = %v, want 0", wait)
+	}
+	limiter.mu.Lock()
+	count := limiter.count
+	limiter.mu.Unlock()
+	if count != 0 {
+		t.Fatalf("limiter kept %d failures after the window, want 0", count)
+	}
+}
+
+func TestLoginRateLimitBlocksAfterRepeatedFailures(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:      "correct horse",
+		SessionSecret: "0123456789abcdef",
+		SessionTTL:    time.Hour,
+	})
+	client := server.Client()
+
+	// IP を名乗るヘッダーを変えても、全体の制限は回避できない。
+	for attempt := 1; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+			"X-Forwarded-For": "203.0.113." + strconv.Itoa(attempt),
+		})
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("failure %d status = %d, want 401", attempt, response.StatusCode)
+		}
+	}
+
+	blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+		"X-Forwarded-For": "203.0.113.99",
+	})
+	if blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("limited status = %d, want 429", blocked.StatusCode)
+	}
+	if retryAfter := blocked.Header.Get("Retry-After"); retryAfter == "" {
+		t.Fatal("429 response has no Retry-After header")
+	}
+
+	// 制限中は正しいパスワードでも 429 を優先する。
+	correct := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, nil)
+	if correct.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("correct password while limited = %d, want 429", correct.StatusCode)
+	}
+}
+
+func TestLoginSuccessResetsFailureCount(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:      "correct horse",
+		SessionSecret: "0123456789abcdef",
+		SessionTTL:    time.Hour,
+	})
+	client := server.Client()
+
+	for attempt := 1; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, nil)
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("failure %d status = %d, want 401", attempt, response.StatusCode)
+		}
+	}
+	if login := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, nil); login.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want 200", login.StatusCode)
+	}
+
+	// 成功でリセットされているので、4 回目の失敗までは 401 のまま。
+	for attempt := 1; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, nil)
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("failure after reset %d status = %d, want 401", attempt, response.StatusCode)
+		}
+	}
+}
