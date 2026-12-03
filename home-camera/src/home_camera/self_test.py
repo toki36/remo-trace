@@ -69,8 +69,10 @@ def make_test_payload(size: int) -> bytes:
 
 def measure(
     url: str,
-    api_key: str,
+    api_key: str = "",
     *,
+    token_kid: str | None = None,
+    token_secret: str | None = None,
     duration_seconds: float,
     payload_size: int = 30_000,
     ping_interval_seconds: float = 1.0,
@@ -79,7 +81,12 @@ def measure(
     if duration_seconds <= 0:
         raise ValueError("duration must be positive")
     payload = make_test_payload(payload_size)
-    sender = sender or WebSocketSender(url, api_key)
+    sender = sender or WebSocketSender(
+        url,
+        api_key,
+        token_kid=token_kid,
+        token_secret=token_secret,
+    )
     sender.connect()
     started = time.perf_counter()
     bytes_sent = 0
@@ -124,7 +131,11 @@ def measure(
 
 
 def run_self_test(duration_seconds: float, payload_size: int) -> int:
-    """Run from the CLI. Requires CLOUD_WS_URL and CLOUD_API_KEY only."""
+    """Run from the CLI.
+
+    Requires CLOUD_WS_URL and either CLOUD_TOKEN_KID/CLOUD_TOKEN_SECRET
+    (HMAC) or the legacy CLOUD_API_KEY.
+    """
     try:
         settings = Settings.from_env(require_camera=False)
     except ConfigurationError as exc:
@@ -136,6 +147,8 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
         result = measure(
             settings.cloud_ws_url,
             settings.cloud_api_key,
+            token_kid=settings.cloud_token_kid,
+            token_secret=settings.cloud_token_secret,
             duration_seconds=duration_seconds,
             payload_size=payload_size,
         )
