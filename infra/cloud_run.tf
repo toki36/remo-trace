@@ -244,6 +244,19 @@ resource "google_cloud_run_v2_service" "recognition" {
     # 1 インスタンス 1 接続。2 本目はアプリ側でも 429 にする（#189）。
     max_instance_request_concurrency = 1
 
+    # HMAC トークンの kid 一覧（JSON）。秘密はファイルとしてマウントし、
+    # アプリが起動中に読み直せるようにする（security §2.1）。
+    volumes {
+      name = "recognition-ingest-keys"
+      secret {
+        secret = google_secret_manager_secret.this["recognition-ingest-keys"].secret_id
+        items {
+          version = "latest"
+          path    = "keys.json"
+        }
+      }
+    }
+
     containers {
       image = local.recognition_image
 
@@ -296,7 +309,19 @@ resource "google_cloud_run_v2_service" "recognition" {
         }
       }
 
-      # カメラ中継 → 認識の X-API-Key（#188 の設計。短命トークンは将来の拡張）。
+      # HMAC トークンの kid 一覧ファイル。中身は Secret Manager の
+      # recognition-ingest-keys（{kid: secret} の JSON、改行なし）。
+      env {
+        name  = "RECOGNITION_INGEST_KEYS_FILE"
+        value = "/etc/recognition-keys/keys.json"
+      }
+
+      volume_mounts {
+        name       = "recognition-ingest-keys"
+        mount_path = "/etc/recognition-keys"
+      }
+
+      # 旧方式（静的 X-API-Key）。移行が終わるまで残す（security §2.1 の段階1）。
       env {
         name = "WS_API_KEY"
         value_source {
