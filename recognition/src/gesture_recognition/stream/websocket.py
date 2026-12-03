@@ -363,18 +363,25 @@ class WebSocketFrameSource:
         if len(data) > self._max_frame_bytes:
             self._last_error = f"frame too large: {len(data)} bytes"
             return CLOSE_FRAME_REJECTED
+        now = monotonic()
+        # レート超過は、寸法のヘッダー走査より前に捨てる。
+        if self._rate_limited(now):
+            return None
         if not data.startswith(b"\xff\xd8"):
             self._last_error = "frame is not a JPEG"
             return None
         dimensions = _jpeg_dimensions(data)
-        if dimensions is not None:
-            width, height = dimensions
-            if width > self._max_width or height > self._max_height:
-                self._last_error = f"frame dimensions too large: {width}x{height}"
-                return CLOSE_FRAME_REJECTED
-        now = monotonic()
-        if self._rate_limited(now):
+        if dimensions is None:
+            # 寸法が分からない画像は保存・復号に渡さない（設計 §9-4）。
+            self._last_error = "JPEG dimensions not found"
             return None
+        width, height = dimensions
+        if width <= 0 or height <= 0:
+            self._last_error = f"invalid frame dimensions: {width}x{height}"
+            return CLOSE_FRAME_REJECTED
+        if width > self._max_width or height > self._max_height:
+            self._last_error = f"frame dimensions too large: {width}x{height}"
+            return CLOSE_FRAME_REJECTED
         captured_at = datetime.now(timezone.utc)
         self._store.put(data, captured_at)
         self._frames_received += 1

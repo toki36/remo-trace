@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
@@ -53,6 +52,34 @@ def test_frame_dimensions_over_limit_closes_4413() -> None:
     try:
         with connect(_url(source), open_timeout=3) as ws:
             ws.send(_jpeg_with_size(1920, 1080))
+            assert _close_code(ws) == 4413
+    finally:
+        source.stop()
+
+
+def test_jpeg_without_dimensions_is_rejected() -> None:
+    source = _start()
+    try:
+        with connect(_url(source), open_timeout=3) as ws:
+            ws.send(b"\xff\xd8" + b"broken-header")
+            time.sleep(0.2)
+            assert source.read_latest() is None
+            assert source.get_status().frames_received == 0
+            # 壊れたヘッダーは捨てるだけで、接続は維持する。
+            ws.send(_jpeg_with_size(320, 240))
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and source.read_latest() is None:
+                time.sleep(0.02)
+            assert source.read_latest() is not None
+    finally:
+        source.stop()
+
+
+def test_zero_dimensions_are_rejected() -> None:
+    source = _start()
+    try:
+        with connect(_url(source), open_timeout=3) as ws:
+            ws.send(_jpeg_with_size(0, 0))
             assert _close_code(ws) == 4413
     finally:
         source.stop()
@@ -107,10 +134,19 @@ def test_idle_connection_closes_4408() -> None:
         source.stop()
 
 
-def test_session_limit_closes_1000() -> None:
+def test_session_limit_closes_1000_and_reconnects() -> None:
     source = _start(session_seconds=0.5, idle_timeout_seconds=10)
     try:
         with connect(_url(source), open_timeout=3) as ws:
             assert _close_code(ws) == 1000
+        # 中継は新しい接続で再接続し、新しいフレームが届く。
+        with connect(_url(source), open_timeout=3) as ws:
+            data = _jpeg_with_size(320, 240)
+            ws.send(data)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and source.read_latest() is None:
+                time.sleep(0.02)
+            frame = source.read_latest()
+            assert frame is not None and frame.data == data
     finally:
         source.stop()
