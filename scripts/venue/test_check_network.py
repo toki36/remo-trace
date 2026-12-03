@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import socket
 import threading
 import unittest
@@ -45,6 +47,21 @@ class _KeyedCameraHandler(BaseHTTPRequestHandler):
         return
 
 
+class _IrHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        if self.headers.get("X-API-Key") != "ir-secret":
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
 class _IncompleteWebSocketHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         # 101 だが Upgrade / Connection が無い。
@@ -58,9 +75,16 @@ class _IncompleteWebSocketHandler(BaseHTTPRequestHandler):
 class _WebSocketHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self.headers.get("X-API-Key") == "secret":
+            key = self.headers.get("Sec-WebSocket-Key", "")
+            accept = base64.b64encode(
+                hashlib.sha1(
+                    (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+                ).digest()
+            ).decode()
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
             self.end_headers()
         else:
             self.send_response(401)
@@ -108,6 +132,14 @@ class CameraCheckTest(unittest.TestCase):
         self.assertEqual(ok.status, network.OK)
         self.assertEqual(missing.status, network.NG)
 
+    def test_camera_error_has_no_raw_exception(self) -> None:
+        result = network.check_camera(
+            f"http://127.0.0.1:{_unused_port()}", timeout=0.3
+        )
+        self.assertEqual(result.status, network.NG)
+        self.assertNotIn("Connection refused", result.detail)
+        self.assertNotIn("urlopen", result.detail)
+
     def test_camera_detail_does_not_contain_url(self) -> None:
         result = network.check_camera(
             f"http://127.0.0.1:{_unused_port()}/?token=secret-token", timeout=0.3
@@ -148,6 +180,15 @@ class GatewayTest(unittest.TestCase):
     def test_internet_ok_without_gateways_is_unknown(self) -> None:
         result = network.evaluate_gateway([], True)
         self.assertEqual(result.status, network.UNKNOWN)
+
+    def test_duplicate_default_routes_is_ng(self) -> None:
+        result = network.evaluate_gateway(["10.0.0.1", "192.168.10.1"], True)
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("複数", result.detail)
+
+    def test_lan_gateway_remains_alongside_venue_gateway_is_ng(self) -> None:
+        result = network.evaluate_gateway(["10.0.0.1", "192.168.10.1"], True)
+        self.assertEqual(result.status, network.NG)
 
     def test_lan_side_gateway_is_ng(self) -> None:
         result = network.evaluate_gateway(["192.168.137.1"], False)
@@ -224,6 +265,27 @@ class WebSocketCheckTest(unittest.TestCase):
     def test_ws_unreachable(self) -> None:
         result = network.check_ws(
             f"ws://127.0.0.1:{_unused_port()}/ws/frames", timeout=0.3
+        )
+        self.assertEqual(result.status, network.NG)
+
+
+class IrCheckTest(unittest.TestCase):
+    def test_ir_health_ok_with_key(self) -> None:
+        server, port, _ = _serve(_IrHandler)
+        try:
+            ok = network.check_ir(
+                f"http://127.0.0.1:{port}", api_key="ir-secret"
+            )
+            missing = network.check_ir(f"http://127.0.0.1:{port}")
+        finally:
+            server.shutdown()
+        self.assertEqual(ok.status, network.OK)
+        self.assertEqual(missing.status, network.NG)
+        self.assertIn("401", missing.detail)
+
+    def test_ir_unreachable(self) -> None:
+        result = network.check_ir(
+            f"http://127.0.0.1:{_unused_port()}", timeout=0.3
         )
         self.assertEqual(result.status, network.NG)
 

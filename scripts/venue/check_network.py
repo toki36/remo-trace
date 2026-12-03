@@ -12,6 +12,7 @@ Windows / macOS / Linux で動く標準ライブラリ中心のスクリプト�
 
     # 鍵は URL に入れず、環境変数か引数で渡す（ログには出さない）
     set VENUE_CAMERA_API_KEY=...    # カメラの X-API-Key（必要な場合）
+    set VENUE_IR_API_KEY=...        # 赤外線コントローラーの X-API-Key
     set VENUE_WS_API_KEY=...        # クラウド認識の X-API-Key
     # macOS / Linux は export
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import os
 import re
 import socket
@@ -42,6 +44,7 @@ UNKNOWN = "未確認"
 # 会場のルーター（LAN 側）や ICS が使う住所。インターネットの出口に使われていたら異常。
 DEFAULT_LAN_PREFIXES = ("192.168.10.", "192.168.137.")
 DEFAULT_TIMEOUT = 5.0
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,27 @@ class CheckResult:
     name: str
     status: str
     detail: str
+
+
+def _classify_network_error(exc: BaseException) -> str:
+    """例外の文字列を出さず、種類だけを日本語にする（住所・URL を漏らさない）。"""
+    if isinstance(exc, socket.gaierror):
+        return "名前解決に失敗"
+    if isinstance(exc, ssl.SSLError):
+        return "TLS エラー"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "タイムアウト"
+    if isinstance(exc, ConnectionRefusedError):
+        return "接続を拒否された"
+    if isinstance(exc, ConnectionResetError):
+        return "接続が切れた"
+    return "接続エラー"
+
+
+def _http_error_detail(exc: urllib.error.HTTPError) -> str:
+    if exc.code == 401:
+        return "HTTP 401（到達したが鍵が違う・未設定）"
+    return f"HTTP {exc.code}"
 
 
 def _is_loopback(host: str) -> bool:
@@ -71,10 +95,10 @@ def check_camera(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status = response.status
     except urllib.error.HTTPError as exc:
-        return CheckResult("カメラ /health", NG, f"HTTP {exc.code}")
+        return CheckResult("カメラ /health", NG, _http_error_detail(exc))
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        reason = getattr(exc, "reason", type(exc).__name__)
-        return CheckResult("カメラ /health", NG, f"接続できません: {reason}")
+        reason = getattr(exc, "reason", exc)
+        return CheckResult("カメラ /health", NG, _classify_network_error(reason))
     if status != 200:
         return CheckResult("カメラ /health", NG, f"HTTP {status}")
     return CheckResult("カメラ /health", OK, "HTTP 200")
@@ -93,10 +117,10 @@ def check_internet(
         with urllib.request.urlopen(internet_url, timeout=timeout) as response:
             status = response.status
     except urllib.error.HTTPError as exc:
-        return CheckResult("インターネット（HTTPS）", NG, f"HTTP {exc.code}")
+        return CheckResult("インターネット（HTTPS）", NG, _http_error_detail(exc))
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        reason = getattr(exc, "reason", type(exc).__name__)
-        return CheckResult("インターネット（HTTPS）", NG, f"接続できません: {reason}")
+        reason = getattr(exc, "reason", exc)
+        return CheckResult("インターネット（HTTPS）", NG, _classify_network_error(reason))
     if not 200 <= status < 400:
         return CheckResult("インターネット（HTTPS）", NG, f"HTTP {status}")
     return CheckResult("インターネット（HTTPS）", OK, f"HTTP {status}")
@@ -158,13 +182,19 @@ def evaluate_gateway(
         # 経路が分からないまま OK にしない。
         return CheckResult("既定ゲートウェイ", UNKNOWN, "既定ゲートウェイを取得できません")
     lan_side = [g for g in gateways if g.startswith(lan_prefixes)]
+    if len(gateways) > 1:
+        return CheckResult(
+            "既定ゲートウェイ",
+            NG,
+            f"既定ルートが複数ある（{detail}）。LAN 側の経路が残っていないか",
+        )
+    if lan_side:
+        return CheckResult(
+            "既定ゲートウェイ",
+            NG,
+            f"既定ゲートウェイが LAN 側（{detail}）。会場側を出口にする",
+        )
     if internet_ok:
-        if len(lan_side) == len(gateways):
-            return CheckResult(
-                "既定ゲートウェイ",
-                NG,
-                f"インターネットは通るが、既定ゲートウェイが LAN 側だけ（{detail}）",
-            )
         return CheckResult("既定ゲートウェイ", OK, f"{detail}（会場側の出口）")
     if lan_side:
         return CheckResult(
@@ -175,6 +205,35 @@ def evaluate_gateway(
     return CheckResult(
         "既定ゲートウェイ", NG, f"インターネット不可（既定ゲートウェイ {detail}）"
     )
+
+
+def check_ir(
+    ir_url: str,
+    *,
+    api_key: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> CheckResult:
+    """赤外線コントローラーの /api/health（読み取りのみ）。鍵はヘッダーで渡す。"""
+    base = ir_url.rstrip("/")
+    url = base if base.endswith("/api/health") else f"{base}/api/health"
+    request = urllib.request.Request(url)
+    if api_key:
+        request.add_header("X-API-Key", api_key)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return CheckResult(
+                "赤外線 /api/health", NG, "HTTP 401（到達したが鍵が違う・未設定）"
+            )
+        return CheckResult("赤外線 /api/health", NG, f"HTTP {exc.code}")
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return CheckResult("赤外線 /api/health", NG, _classify_network_error(reason))
+    if status != 200:
+        return CheckResult("赤外線 /api/health", NG, f"HTTP {status}")
+    return CheckResult("赤外線 /api/health", OK, "HTTP 200")
 
 
 def check_ws(
@@ -218,7 +277,7 @@ def check_ws(
             sock.sendall(request)
             response = sock.recv(512).decode("utf-8", "replace")
     except (OSError, ssl.SSLError, TimeoutError) as exc:
-        return CheckResult("クラウド認識（WSS）", NG, f"接続できません: {exc}")
+        return CheckResult("クラウド認識（WSS）", NG, _classify_network_error(exc))
     lines = response.split("\r\n") if response else []
     first = lines[0] if lines else "(応答なし)"
     headers: dict[str, str] = {}
@@ -226,16 +285,26 @@ def check_ws(
         if ":" not in line:
             continue
         name, value = line.split(":", 1)
-        headers[name.strip().lower()] = value.strip().lower()
+        headers[name.strip().lower()] = value.strip()
     if " 101 " in f" {first} ":
-        if headers.get("upgrade") != "websocket" or "upgrade" not in headers.get("connection", ""):
+        expected_accept = base64.b64encode(
+            hashlib.sha1((key + WS_GUID).encode()).digest()
+        ).decode()
+        if headers.get("upgrade", "").lower() != "websocket" or "upgrade" not in headers.get(
+            "connection", ""
+        ).lower():
             return CheckResult(
                 "クラウド認識（WSS）", NG, "HTTP 101 だが WebSocket のヘッダーが不完全"
+            )
+        if headers.get("sec-websocket-accept") != expected_accept:
+            return CheckResult(
+                "クラウド認識（WSS）", NG, "HTTP 101 だが Sec-WebSocket-Accept が不一致"
             )
         return CheckResult("クラウド認識（WSS）", OK, "HTTP 101（ハンドシェイク成功）")
     if " 401 " in f" {first} ":
         return CheckResult("クラウド認識（WSS）", NG, "HTTP 401（鍵の不一致）")
-    return CheckResult("クラウド認識（WSS）", NG, first)
+    code = first.split(" ")[1] if len(first.split(" ")) > 1 else "?"
+    return CheckResult("クラウド認識（WSS）", NG, f"HTTP {code}（ハンドシェイク失敗）")
 
 
 def _display_width(text: str) -> int:
@@ -273,6 +342,16 @@ def main(argv: list[str] | None = None) -> int:
         "--internet-url",
         default=os.environ.get("VENUE_INTERNET_URL", "https://www.google.com"),
         help="インターネット確認の HTTPS URL",
+    )
+    parser.add_argument(
+        "--ir-url",
+        default=os.environ.get("VENUE_IR_URL", ""),
+        help="赤外線コントローラーの URL（GET /api/health）。未指定なら未確認",
+    )
+    parser.add_argument(
+        "--ir-api-key",
+        default=os.environ.get("VENUE_IR_API_KEY", ""),
+        help="赤外線の X-API-Key（環境変数推奨。ログには出しません）",
     )
     parser.add_argument(
         "--ws-url",
@@ -317,7 +396,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         ws = CheckResult("クラウド認識（WSS）", UNKNOWN, "URL 未指定（--ws-url）")
 
-    results = [camera, internet, gateway, ws]
+    if args.ir_url:
+        ir = check_ir(args.ir_url, api_key=args.ir_api_key, timeout=args.timeout)
+    else:
+        ir = CheckResult("赤外線 /api/health", UNKNOWN, "URL 未指定（--ir-url）")
+
+    results = [camera, internet, gateway, ir, ws]
     print()
     print_table(results)
     print()
