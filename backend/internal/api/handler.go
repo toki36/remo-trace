@@ -22,11 +22,12 @@ import (
 )
 
 type Handler struct {
-	store   store.Store
-	service *service.Service
-	logger  *slog.Logger
-	logHub  *events.LogHub
-	auth    AuthOptions
+	store        store.Store
+	service      *service.Service
+	logger       *slog.Logger
+	logHub       *events.LogHub
+	auth         AuthOptions
+	loginLimiter *loginLimiter
 }
 
 func New(repository store.Store, appService *service.Service, logger *slog.Logger, allowedOrigins []string, logHub *events.LogHub) *echo.Echo {
@@ -35,7 +36,14 @@ func New(repository store.Store, appService *service.Service, logger *slog.Logge
 
 // NewWithAuth は認証付きでルーターを作る。認証の無い設定は New と同じ。
 func NewWithAuth(repository store.Store, appService *service.Service, logger *slog.Logger, allowedOrigins []string, logHub *events.LogHub, auth AuthOptions) *echo.Echo {
-	h := &Handler{store: repository, service: appService, logger: logger, logHub: logHub, auth: auth}
+	h := &Handler{
+		store:        repository,
+		service:      appService,
+		logger:       logger,
+		logHub:       logHub,
+		auth:         auth,
+		loginLimiter: newLoginLimiter(loginFailureLimit, loginFailureWindow, time.Now),
+	}
 	e := echo.New()
 	e.HideBanner = true
 	e.HTTPErrorHandler = h.errorHandler

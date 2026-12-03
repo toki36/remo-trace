@@ -24,6 +24,19 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
   - `front_allow_unauthenticated`: ブラウザから開くときだけ `true`。
   - `backend_allow_unauthenticated`: 家の recognition・中継役が直接呼ぶときだけ `true`。`true` にする場合も、アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）を必須にする。
 
+### Terraform と GitHub Actions の公開設定
+
+公開設定は Terraform（IAM）と deploy workflow（Cloud Run の更新）の両方にあり、**同じサービスで同じ値に揃える**。片方だけ変えると、`apply` と deploy のどちらが後かで公開状態が入れ替わる。
+
+| サービス | Terraform 変数 | GitHub Actions の vars | 意味 |
+|---|---|---|---|
+| front | `front_allow_unauthenticated` | `FRONT_ALLOW_UNAUTHENTICATED` | ブラウザから開けるようにする |
+| backend | `backend_allow_unauthenticated` | `BACKEND_ALLOW_UNAUTHENTICATED` | 家の recognition・中継役が呼べるようにする |
+
+- 既定はどちらも `false`。認証（#123）と秘密（#141）が入るまでは `true` にしない。
+- 変更するときは Terraform の値を変えて `apply` し、同じ値を GitHub の vars にも設定して deploy する（またはその逆）。片方だけ `true` にしない。
+- backend を `false` にする場合は、front の実行用 SA に `roles/run.invoker` が必要（現状の Terraform では未定義）。家側のクライアントは IAM トークンを持たないため、現行構成では backend に直接届かない。
+
 ## 秘密名と環境変数の対応
 
 Secret Manager の秘密名と、各サービスが読む環境変数の対応。値は書かない。#141 の Cloud Run / deploy workflow と #143 の `secret_names` はこの表に合わせる。秘密の「器」は `secrets.tf` と `variables.tf` の `secret_names` が作り、値は軍曹が入れる。
