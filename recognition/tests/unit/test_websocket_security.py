@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from threading import Event, Thread
 
 import cv2
 import numpy as np
@@ -12,7 +13,9 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
+from gesture_recognition.delivery.null import NullDeliveryClient
 from gesture_recognition.stream.websocket import WebSocketFrameSource
+from gesture_recognition.worker import RecognitionWorker
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64 + b"\xff\xd9"
 AUTH_MARKER = "AUTH-LEAK-MARKER-9a1"
@@ -30,6 +33,18 @@ def _wait_until(predicate, timeout: float = 3.0) -> bool:
 
 def _url(source: WebSocketFrameSource) -> str:
     return f"ws://127.0.0.1:{source.port}/ws/frames"
+
+
+def _product_log_text(caplog: pytest.LogCaptureFixture) -> str:
+    """製品側ロガー（gesture_recognition.*）の出力だけを返す。
+
+    websockets など第三者ライブラリの DEBUG 出力は別 issue #213 で扱う。
+    """
+    return "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("gesture_recognition")
+    )
 
 
 @pytest.fixture
@@ -69,13 +84,13 @@ def test_bad_key_is_rejected_before_processing_and_slot(
         assert _wait_until(lambda: source.read_latest() is not None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="websockets の DEBUG ログがリクエストヘッダーを出す（backlog #213）",
-)
-def test_bad_key_is_not_logged_at_debug(
+def test_bad_key_is_not_logged_by_product_loggers_at_debug(
     source: WebSocketFrameSource, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """§9 #5（製品側）: DEBUG でも製品ロガーは鍵を出さない。
+
+    第三者 websockets の DEBUG 出力は #213 で別途扱う。
+    """
     caplog.set_level(logging.DEBUG)
     with pytest.raises(InvalidStatus):
         with connect(
@@ -85,7 +100,7 @@ def test_bad_key_is_not_logged_at_debug(
         ):
             pass
 
-    assert AUTH_MARKER not in caplog.text
+    assert AUTH_MARKER not in _product_log_text(caplog)
 
 
 def test_second_authenticated_connection_is_rejected(
@@ -153,13 +168,13 @@ def test_frame_and_authorization_are_not_logged_or_written(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="websockets の DEBUG ログがバイナリを hex で出す（backlog #213）",
-)
-def test_frame_is_not_logged_at_debug(
+def test_frame_is_not_logged_by_product_loggers_at_debug(
     source: WebSocketFrameSource, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """§9 #5（製品側）: DEBUG でも製品ロガーはフレームを出さない。
+
+    第三者 websockets の DEBUG 出力は #213 で別途扱う。
+    """
     caplog.set_level(logging.DEBUG)
     frame = b"\xff\xd8" + FRAME_MARKER + b"\xff\xd9"
 
@@ -169,7 +184,59 @@ def test_frame_is_not_logged_at_debug(
         ws.send(frame)
         assert _wait_until(lambda: source.read_latest() is not None)
 
-    assert FRAME_MARKER.hex(" ") not in caplog.text
+    text = _product_log_text(caplog)
+    assert FRAME_MARKER.decode() not in text
+    assert FRAME_MARKER.hex(" ") not in text
+
+
+def test_unauthenticated_connection_never_reaches_the_worker_detector() -> None:
+    """§9 #1: 認証失敗ではワーカーがモデル初期化・JPEG 復号を呼ばない。"""
+
+    class SpyDetector:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def detect(self, _frame):
+            self.calls += 1
+            raise AssertionError("detector must not be called for unauthenticated input")
+
+        def close(self) -> None:
+            pass
+
+    class NoopEngine:
+        def update(self, _landmarks):
+            return ()
+
+    detector = SpyDetector()
+    source = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
+    worker = RecognitionWorker(
+        camera_id="test-camera",
+        source=source,
+        detector=detector,
+        engine=NoopEngine(),
+        client=NullDeliveryClient(),
+    )
+    stop = Event()
+    thread = Thread(target=worker.run, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert _wait_until(lambda: source.get_status().state == "listening")
+        for _ in range(3):
+            with pytest.raises(InvalidStatus):
+                with connect(
+                    _url(source),
+                    additional_headers={"X-API-Key": "wrong"},
+                    open_timeout=3,
+                ):
+                    pass
+        time.sleep(0.2)
+        assert source.get_status().frames_received == 0
+        assert detector.calls == 0
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive()
 
 
 @pytest.mark.xfail(

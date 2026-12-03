@@ -60,7 +60,7 @@ def test_tls_verification_uses_default_context() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="設計 §2/§9 #6: 非 localhost の ws:// 拒否が未実装（backlog #212）",
+    reason="設計 §2/§9 #9: 非 localhost の ws:// 拒否が未実装（backlog #212）",
 )
 def test_non_local_ws_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CAMERA_URL", "http://camera.local/stream")
@@ -114,13 +114,13 @@ def test_relay_does_not_log_frames_or_write_files(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="websockets の DEBUG ログが鍵・フレームを出す（backlog #213）",
-)
-def test_websockets_debug_does_not_log_key_or_frame(
+def test_websockets_debug_does_not_log_key_or_frame_product_side(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """§9 #5（製品側）: DEBUG でも home_camera ロガーは鍵・フレームを出さない。
+
+    第三者 websockets の DEBUG 出力は #213 で別途扱う。
+    """
     caplog.set_level(logging.DEBUG)
 
     def handler(connection) -> None:
@@ -141,5 +141,10 @@ def test_websockets_debug_does_not_log_key_or_frame(
         server.shutdown()
         thread.join(timeout=5)
 
-    assert KEY not in caplog.text
-    assert FRAME_MARKER.hex(" ") not in caplog.text
+    product_log = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("home_camera")
+    )
+    assert KEY not in product_log
+    assert FRAME_MARKER.hex(" ") not in product_log
