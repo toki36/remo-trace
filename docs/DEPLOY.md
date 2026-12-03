@@ -392,8 +392,9 @@ python3 scripts/smoke/smoke_test.py \
 
 ### 6.1 有効にする条件
 
-- 認識の WebSocket 入力（#196）と GL ライブラリ（#200）が `main` に入っている。
+- 認識の WebSocket 入力（#196）と GL ライブラリ（#200）、infra/workflow（#201）が `main` に入っている。
 - `recognition-ingest-secret` の版を Secret Manager に入れた（§3.3）。
+- **認識のイメージを Artifact Registry に push 済み**（Cloud Run は作成時にイメージを要求する。#201 の後に下の手順で push する）。
 - 家のカメラ中継（`home-camera`）を起動できる（#3 / #190）。カメラは家の LAN から届くこと。
 - 実機での動作・処理速度は、配備後の測定（#4）まで**未確認**。
 
@@ -410,6 +411,20 @@ recognition_memory                 = "4Gi"   # GitHub の RECOGNITION_MEMORY と
 recognition_timeout_seconds        = 3600
 recognition_camera_id              = "cloud-camera"
 ```
+
+#### apply の前にイメージを push する
+
+Cloud Run の作成にはイメージが必要なため、`recognition_enabled = true` で apply する前に push する（#196・#200 が main に入っている状態でビルドする）。
+
+```bash
+REPO="$(terraform output -raw artifact_repository)"
+TAG="$(git rev-parse --short HEAD)"     # 任意。Terraform の image_tag と合わせる
+docker build -t "${REPO}/recognition:${TAG}" ./recognition
+docker push "${REPO}/recognition:${TAG}"
+```
+
+- Terraform の既定は `recognition:<image_tag>`（`image_tag` の既定は `latest`）。別のタグにした場合は `recognition_image = "<REPO>/recognition:<TAG>"` を `terraform.tfvars` に指定する。
+- 既存のイメージを使う場合も、`recognition_image` にそのイメージを指定する（存在しないタグだと apply が失敗する）。
 
 `terraform apply` の後、`terraform output recognition_url` で URL を確認する。
 
@@ -446,20 +461,24 @@ gcloud run services logs read remo-trace-recognition \
 
 家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・`CLOUD_API_KEY`（どれか欠けると設定エラーで終了する）。
 
+起動の詳細は [`home-camera/README.md`](../home-camera/README.md)（#199 のマージ後に有効）を参照する。環境変数を export して実行する例:
+
 ```bash
-CAMERA_URL="http://<ESP32 カメラ>/stream"
-CLOUD_WS_URL="wss://<認識の URL>/ws/frames"
-CLOUD_API_KEY="<recognition-ingest-secret と同じ値>"
+export CAMERA_URL="http://<ESP32 カメラ>/stream"
+export CLOUD_WS_URL="wss://<認識の URL>/ws/frames"
+export CLOUD_API_KEY="<recognition-ingest-secret と同じ値>"
 # 既定のまま始める（15 fps・640x480・q70）。fps は下げない:
 # 現行の手本・TARGET_FPS=15・WINDOW_FRAMES=30 に合わせているため
-# TARGET_FPS=15
-# MAX_WIDTH=640 / MAX_HEIGHT=480 / JPEG_QUALITY=70
+# export TARGET_FPS=15
+# export MAX_WIDTH=640 MAX_HEIGHT=480 JPEG_QUALITY=70
+
+# home-camera の README の手順で起動する（例: python -m home_camera）
 ```
 
 - 起動ログで「接続」「送信フレーム数」「切断時の再接続」を確認する。
 - 同時接続は 1 本だけ。2 本目は 429 になるので、同じ鍵で二重に起動しない。
 - 接続すると Cloud Run が 0 台から起動する。初回はモデルの読み込みで数十秒かかることがある（**未確認**）。
-- 中継の常駐化は `docs/HOME-RUNTIME.md` を参照する。
+- `home-camera` の常駐化は `home-camera/README.md` の手順に従う（`docs/HOME-RUNTIME.md` は家の認識・赤外線の中継向けで、カメラ中継は対象外）。
 
 ### 6.5 起動と停止
 
