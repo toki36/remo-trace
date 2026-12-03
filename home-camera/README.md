@@ -60,6 +60,7 @@ home-camera
 
 - `Ctrl-C`（SIGINT）または SIGTERM で終了します。終了時は WebSocket を閉じ、フレームは保存しません。
 - 起動時にカメラ URL・クラウド URL・fps・解像度・品質をログに出します（鍵は出しません）。
+- `LOG_LEVEL=DEBUG` でも、`websockets` ライブラリのログは INFO 以上に固定し、フレームのバイト列・`X-API-Key` / `Authorization` を出しません。
 - 接続断は `WARNING`、再接続は `INFO`、統計は `INFO` で出ます。例:
 
 ```text

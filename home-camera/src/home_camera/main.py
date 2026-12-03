@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
 from argparse import ArgumentParser
 from threading import Event
@@ -12,6 +13,20 @@ from .relay import CameraRelay
 from .self_test import run_self_test
 
 
+def configure_logging(level: int = logging.INFO) -> None:
+    """Set up logs and keep the websockets library from logging frames or keys.
+
+    websockets は DEBUG でフレームのバイト列・ハンドシェイクのヘッダー
+    （X-API-Key を含む）を出す。DEBUG を指定しても、このライブラリのログは
+    INFO 以上に固定する。"""
+    logging.basicConfig(
+        level=level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    # basicConfig は既存ハンドラーがあると level を変えないため、明示する。
+    logging.getLogger().setLevel(level)
+    logging.getLogger("websockets").setLevel(logging.INFO)
+
+
 def main() -> int:
     parser = ArgumentParser(description="Relay an ESP32 MJPEG stream to the cloud recognition service")
     parser.add_argument("--self-test", action="store_true", help="measure upload bandwidth and RTT, then exit")
@@ -19,7 +34,9 @@ def main() -> int:
     parser.add_argument("--frame-bytes", type=int, default=30_000, help="self-test payload bytes (default 30000)")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # LOG_LEVEL=DEBUG でも websockets のフレーム・鍵ログは INFO に固定される。
+    level_name = os.environ.get("LOG_LEVEL", "INFO").upper()
+    configure_logging(getattr(logging, level_name, logging.INFO))
 
     if args.self_test:
         if not 5 <= args.duration <= 120:
