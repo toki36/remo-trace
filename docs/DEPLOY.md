@@ -640,11 +640,23 @@ backend も同様。
 | クラウド認識に接続できない | §6.9（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
 
-## 10. 未確認
+## 10. 確認状況
 
-- 実際の `terraform apply`、deploy / stop / start の実行。
-- WIF の `environment` クレームの実値と信頼条件の一致。
-- Cloud Run（Direct VPC egress）から TLS 必須の Cloud SQL への実接続。
+### 10.1 確認済み（2026-12-03）
+
+軍曹が Cloud Shell で実行し、アルが出力を確認した範囲。
+
+- **`terraform apply`**: 実行済み（初回セットアップ）。
+- **Deploy app**: `main` から deploy 成功。
+- **§5.5 スモークテスト**: 全項目 OK（front / backend の `/api/healthz`、front 経由のログイン、管理 API の 401、操作ログ、試験検出イベントの受理と記録）。
+- 上記の成功により、次も確認できた:
+  - WIF の `production` environment を使った認証（deploy の成功）。
+  - Cloud Run（Direct VPC egress）から Cloud SQL への接続（`sslmode=require` の `DATABASE_URL` で `/api/healthz` が 200）。
+  - backend 公開＋アプリ鍵（セッション・`X-API-Key`・`X-Relay-Token`）と、front の proxy 経由の 401。
+  - 環境変数名と秘密の配線（#123・#141/#142・#149・#161/#162）。
+
+### 10.2 未確認
+
+- **stop / start** の実行（deploy は確認済み。停止・再開は未実行）。
 - 予算通知の到達、東京リージョンの実費用。
-- 実際の Cloud Run（backend 公開・front 非公開、アプリ鍵）での画面ログイン、`X-API-Key` / `X-Relay-Token` の一致、front の proxy 経由の 401。§5.5 のスモークテストも実環境では未実行。環境変数名と秘密の配線は #123・#141/#142・#149・#161/#162 で確定済み。
 - 認識のクラウド化（§6）の実配備・WebSocket 接続・家のカメラ中継との通し・処理速度。実クラウドでは未実行。
