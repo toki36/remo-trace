@@ -16,6 +16,7 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 6. カメラ断・クラウド断・ストリーム終了のときは指数バックオフ（`BACKOFF_INITIAL_SECONDS` → `BACKOFF_MAX_SECONDS`）で再接続する。カメラは読み続け、切断中のフレームは捨てる。プロセスは落とさない。
 7. 30 秒ごと（`LOG_INTERVAL_SECONDS`）に送信数・破棄数・キュー破棄数・エラー数・現在の fps をログに出す。
 
+- 接続時は、`CLOUD_TOKEN_KID` と `CLOUD_TOKEN_SECRET` があれば `Authorization: Bearer v1.<kid>.<exp>.<sig>`（5分期限）を送り、期限の1分前を切った再接続では作り直します。未設定なら旧方式の `X-API-Key` を送ります。
 - 映像の保存・録画はしません。受信フレームはメモリ上で JPEG に変換して送るだけです。
 - WebSocket の受信メッセージは使いません（認識結果は認識サービスから backend へ送られます）。
 - 1 プロセス 1 接続です。同じカメラを複数プロセスで読まないでください。
@@ -23,14 +24,16 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 
 ## 設定
 
-`.env.example` を参考に環境変数を設定します。`CLOUD_API_KEY` は認識サービスと同じ値にしてください。**未設定なら起動しません**（終了コード 2）。
+`.env.example` を参考に環境変数を設定します。認証は HMAC トークン（`CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET`）か、旧方式の `CLOUD_API_KEY` のどちらかが必要です。**どちらも未設定なら起動しません**（終了コード 2）。
 
 | 変数 | 既定 | 説明 |
 |---|---|---|
 | `CAMERA_URL` | （必須） | ESP32 の MJPEG URL。`http` / `https` |
 | `CLOUD_WS_URL` | （必須） | 認識サービスの WebSocket URL。`wss`（`ws` は localhost / 127.0.0.1 / ::1 のみ） |
 | `CLOUD_ALLOW_INSECURE_WS` | なし | ローカル compose の通し試験だけで使う上書き。`true` のとき非 localhost の `ws://` も許可する。本番では設定しない |
-| `CLOUD_API_KEY` | （必須） | 認証ヘッダー `X-API-Key` の値 |
+| `CLOUD_API_KEY` | トークン未設定時は必須 | 旧方式（段階1）の認証ヘッダー `X-API-Key` の値。トークン設定時は不要 |
+| `CLOUD_TOKEN_KID` | なし | HMAC トークンの kid（`[a-z0-9]{1,16}`）。`CLOUD_TOKEN_SECRET` と両方設定する |
+| `CLOUD_TOKEN_SECRET` | なし | HMAC トークンの署名秘密。値はコミットしない |
 | `TARGET_FPS` | `15` | 1 秒あたりに送る最大フレーム数（0.1〜30）。認識側と揃える（窓 30 フレームで約 2 秒） |
 | `MIN_FPS` | `1` | 回線が遅いときに自動で下げる下限（0.1〜`TARGET_FPS`） |
 | `SEND_QUEUE_SIZE` | `1` | 送信待ちに保持するフレーム数（1〜10）。超えたら古い順に捨てる |
@@ -147,14 +150,15 @@ pytest
 認識サービスの入力 issue（#189）と合わせる想定の最小契約です。
 
 - URL: `CLOUD_WS_URL`（例: `wss://<recognition>/ws/frames`）
-- 認証: 接続時の `X-API-Key` ヘッダー。不一致は 401 で接続を閉じる（`docs/cloud-recognition.md` と同じ）
+- 認証: 接続時の `Authorization: Bearer v1.<kid>.<exp>.<sig>`（5分期限、HMAC-SHA256）。旧方式として `X-API-Key` も受理（段階1）。不一致・期限切れは 401 で接続を閉じる
 - 本文: バイナリメッセージ 1 つ = JPEG 1 枚。テキスト・複数フレームの同梱はしない
 - サーバーからのメッセージは無視してよい（ack は不要）
 - 1 接続のみ。サーバーが閉じたらクライアントがバックオフして再接続する
 
 ## 注意
 
-- 秘密（`CLOUD_API_KEY`・カメラのパスワード）はコミットしないでください。`.env` は `.gitignore` 済みです。
+- 秘密（`CLOUD_API_KEY`・`CLOUD_TOKEN_SECRET`・カメラのパスワード）はコミットしないでください。`.env` は `.gitignore` 済みです。
+- トークンは URL・ログ・例外メッセージに出しません。`CLOUD_TOKEN_KID` は鍵の識別子で、秘密ではありません。
 - 実機 ESP32 の URL・認証方式は機種によって異なります。`CAMERA_URL` はブラウザで MJPEG が開ける URL を指定してください。
 - `CLOUD_WS_URL` は `wss://` が必須。`ws://` は localhost / 127.0.0.1 / ::1 だけで許可され、それ以外は起動時に `ConfigurationError` になります（鍵が平文になるため）。
 - 実カメラ・実クラウド・会場の実測は未確認です。ESP32 の同時接続数と、クラウドの 1 接続制限に注意してください。
