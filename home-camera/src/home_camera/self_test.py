@@ -160,6 +160,10 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
     except ConfigurationError as exc:
         print(f"NG: {exc}")
         return 2
+    except ValueError:
+        # urlparse が投げる ValueError には入力が含まれ得るため表示しない。
+        print("NG: CLOUD_WS_URL の形式が正しくありません")
+        return 2
     parts = _url_parts(settings.cloud_ws_url)
     if parts is None:
         print("NG: CLOUD_WS_URL の形式が正しくありません（ポート番号を確認）")

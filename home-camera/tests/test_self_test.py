@@ -258,6 +258,35 @@ def test_run_self_test_rejects_invalid_port_without_echo(monkeypatch, capsys) ->
     assert "not-a-port" not in text
 
 
+def test_run_self_test_rejects_unparseable_url_without_echo(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://[bad-self-test-secret/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "bad-self-test-secret" not in text
+
+
+def test_run_self_test_hides_settings_value_error(monkeypatch, capsys) -> None:
+    class BrokenSettings:
+        @classmethod
+        def from_env(cls, **kwargs):
+            raise ValueError("bad setting: self-test-secret")
+
+    monkeypatch.setattr(self_test, "Settings", BrokenSettings)
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "形式" in text
+    assert "self-test-secret" not in text
+
+
 def test_measure_computes_upload_and_rtt():
     sender = FakeSender()
     result = measure(
