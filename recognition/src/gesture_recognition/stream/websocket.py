@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
+import json
 import logging
+import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
 from typing import Any
@@ -29,8 +34,11 @@ DEFAULT_MAX_HEIGHT = 960
 DEFAULT_MAX_FPS = 20.0
 DEFAULT_IDLE_TIMEOUT_SECONDS = 10.0
 DEFAULT_SESSION_SECONDS = 30 * 60
+DEFAULT_KEY_CHECK_SECONDS = 60.0
 CLOSE_IDLE_TIMEOUT = 4408
 CLOSE_FRAME_REJECTED = 4413
+CLOSE_AUTH_REVOKED = 4401
+_KID_RE = re.compile(r"[a-z0-9]{1,16}")
 # process_request で枠を取ったままハンドシェイクが失敗した場合に、枠を戻すまでの猶予。
 # ハンドシェイクを予約したまま接続が来ない場合に、予約を解放するまでの猶予。
 _DEFAULT_HANDSHAKE_TIMEOUT_SECONDS = 10.0
@@ -99,6 +107,8 @@ class WebSocketFrameSource:
         host: str = "0.0.0.0",
         port: int = 8090,
         api_key: str = "",
+        keys_file: str = "",
+        key_check_seconds: float = DEFAULT_KEY_CHECK_SECONDS,
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
         max_width: int = DEFAULT_MAX_WIDTH,
         max_height: int = DEFAULT_MAX_HEIGHT,
@@ -114,6 +124,8 @@ class WebSocketFrameSource:
             raise ValueError("port must be between 0 and 65535")
         if max_frame_bytes <= 0:
             raise ValueError("max_frame_bytes must be positive")
+        if key_check_seconds <= 0:
+            raise ValueError("key_check_seconds must be positive")
         if max_width <= 0 or max_height <= 0:
             raise ValueError("max_width and max_height must be positive")
         if max_fps <= 0:
@@ -129,6 +141,8 @@ class WebSocketFrameSource:
         self._host = host
         self._port = port
         self._api_key = api_key
+        self._keys_file = keys_file
+        self._key_check_seconds = key_check_seconds
         self._max_frame_bytes = max_frame_bytes
         self._max_width = max_width
         self._max_height = max_height
@@ -150,6 +164,7 @@ class WebSocketFrameSource:
         self._holder_connected = False
         self._next_holder = 0
         self._handshake_slots: dict[int, int] = {}
+        self._auth_kids: dict[int, str] = {}
         self._state = "stopped"
         self._bound_port = port
         self._frames_received = 0
@@ -261,10 +276,9 @@ class WebSocketFrameSource:
         if path != FRAMES_PATH:
             return _http_response(404, "Not Found", b"not found")
 
-        if self._api_key:
-            provided = request.headers.get("X-API-Key", "")
-            if not hmac.compare_digest(provided, self._api_key):
-                return _http_response(401, "Unauthorized", b"invalid API key")
+        allowed, auth_kid = self._authenticate(request)
+        if not allowed:
+            return _http_response(401, "Unauthorized", b"invalid credentials")
 
         now = monotonic()
         with self._conn_lock:
@@ -287,12 +301,14 @@ class WebSocketFrameSource:
             self._holder_since = now
             self._holder_connected = False
             self._handshake_slots[id(connection)] = token
+            self._auth_kids[id(connection)] = auth_kid
         return None
 
     async def _handle_connection(self, websocket: Any) -> None:
         peer = getattr(websocket, "remote_address", None)
         with self._conn_lock:
             token = self._handshake_slots.pop(id(websocket), None)
+            auth_kid = self._auth_kids.pop(id(websocket), None)
             owns_slot = token is not None and token == self._holder
             if owns_slot:
                 self._holder_connected = True
@@ -302,7 +318,7 @@ class WebSocketFrameSource:
             return
         logger.info("websocket frame client connected peer=%s", peer)
         self._last_frame_monotonic = monotonic()
-        watchdog = asyncio.create_task(self._watch_connection(websocket))
+        watchdog = asyncio.create_task(self._watch_connection(websocket, auth_kid))
         try:
             async for message in websocket:
                 rejected = self._record_frame(message)
@@ -321,9 +337,10 @@ class WebSocketFrameSource:
                     self._holder_connected = False
             logger.info("websocket frame client disconnected peer=%s", peer)
 
-    async def _watch_connection(self, websocket: Any) -> None:
-        """無通信（idle）とセッションの最長を監視して閉じる。"""
+    async def _watch_connection(self, websocket: Any, auth_kid: str | None) -> None:
+        """無通信（idle）・セッション最長・60秒ごとの鍵の失効を監視して閉じる。"""
         started = monotonic()
+        last_key_check = started
         try:
             while True:
                 await asyncio.sleep(0.2)
@@ -335,10 +352,90 @@ class WebSocketFrameSource:
                     self._last_error = "no frames (idle timeout)"
                     await websocket.close(code=CLOSE_IDLE_TIMEOUT, reason="idle timeout")
                     return
+                if (
+                    auth_kid is not None
+                    and now - last_key_check >= self._key_check_seconds
+                ):
+                    last_key_check = now
+                    if auth_kid not in self._load_keys():
+                        self._last_error = "token revoked or key list unavailable"
+                        await websocket.close(
+                            code=CLOSE_AUTH_REVOKED, reason="token no longer valid"
+                        )
+                        return
         except asyncio.CancelledError:
             return
         except Exception:  # noqa: BLE001 - 切断済みなら何もしない
             return
+
+    def _authenticate(self, request: Any) -> tuple[bool, str | None]:
+        """Bearer の HMAC トークンか、段階1の旧 X-API-Key を受け付ける。"""
+        authorization = request.headers.get("Authorization", "")
+        if authorization:
+            kid = self._verify_bearer(authorization)
+            if kid is not None:
+                return True, kid
+            # v1 が無効でも、段階1として旧鍵が一致すれば受け付ける（#④ で廃止）。
+        if self._api_key:
+            provided = request.headers.get("X-API-Key", "")
+            if hmac.compare_digest(provided, self._api_key):
+                return True, None
+            return False, None
+        if self._keys_file:
+            # 鍵ファイルを使う構成では、ヘッダーなしの接続を通さない（fail closed）。
+            return False, None
+        if authorization:
+            return False, None
+        return True, None
+
+    def _load_keys(self) -> dict[str, str]:
+        """鍵一覧 {kid: secret} を毎回ファイルから読む。異常時は 0 件（fail closed）。"""
+        if not self._keys_file:
+            return {}
+        try:
+            raw = Path(self._keys_file).read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            logger.error("recognition key list unavailable; failing closed")
+            return {}
+        if not isinstance(data, dict):
+            logger.error("recognition key list is not an object; failing closed")
+            return {}
+        keys: dict[str, str] = {}
+        for kid, secret in data.items():
+            if (
+                isinstance(kid, str)
+                and _KID_RE.fullmatch(kid)
+                and isinstance(secret, str)
+                and secret
+            ):
+                keys[kid] = secret
+        return keys
+
+    def _verify_bearer(self, authorization: str) -> str | None:
+        """v1.<kid>.<exp>.<sig> を検証し、kid を返す。無効なら None。"""
+        if not authorization.startswith("Bearer "):
+            return None
+        parts = authorization[len("Bearer ") :].strip().split(".")
+        if len(parts) != 4 or parts[0] != "v1":
+            return None
+        kid, exp_text, signature = parts[1], parts[2], parts[3]
+        if not _KID_RE.fullmatch(kid) or not exp_text.isdigit():
+            return None
+        secret = self._load_keys().get(kid)
+        if not secret:
+            return None
+        signed = f"v1.{kid}.{exp_text}".encode("ascii")
+        expected = hmac.new(
+            secret.encode("utf-8"), signed, hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature.lower()):
+            return None
+        exp = int(exp_text)
+        now = int(time.time())
+        if exp < now - 60 or exp > now + 300 + 60:
+            return None
+        return kid
 
     def _rate_limited(self, now: float) -> bool:
         if now - self._rate_window_start >= 1.0:

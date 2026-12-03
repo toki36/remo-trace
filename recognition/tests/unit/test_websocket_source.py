@@ -80,7 +80,8 @@ def test_auth_is_disabled_when_key_is_empty(source: WebSocketFrameSource) -> Non
 
 def test_second_connection_is_rejected(source: WebSocketFrameSource) -> None:
     with connect(_url(source), open_timeout=3) as first:
-        assert source.get_status().connections == 1
+        # ハンドラが接続枠を立てるまで待つ（接続直後は 0 のことがある）。
+        assert _wait_until(lambda: source.get_status().connections == 1)
         with pytest.raises(InvalidStatus) as rejected:
             with connect(_url(source), open_timeout=3):
                 pass
