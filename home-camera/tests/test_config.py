@@ -18,6 +18,8 @@ def test_loads_required_values_and_defaults(monkeypatch):
     assert settings.cloud_ws_url == "wss://recognition.example/ws/frames"
     assert settings.cloud_api_key == "secret-key"
     assert settings.target_fps == 15.0
+    assert settings.min_fps == 1.0
+    assert settings.send_queue_size == 1
     assert (settings.max_width, settings.max_height) == (640, 480)
     assert settings.jpeg_quality == 70
     assert settings.camera_username is None
@@ -101,6 +103,10 @@ def test_non_local_ws_is_allowed_only_with_explicit_local_test_flag(monkeypatch)
         ("BACKOFF_MAX_SECONDS", "0.5", "BACKOFF_MAX_SECONDS"),
         ("LOG_INTERVAL_SECONDS", "0", "LOG_INTERVAL_SECONDS"),
         ("TARGET_FPS", "abc", "TARGET_FPS"),
+        ("MIN_FPS", "0", "MIN_FPS"),
+        ("MIN_FPS", "16", "MIN_FPS"),
+        ("SEND_QUEUE_SIZE", "0", "SEND_QUEUE_SIZE"),
+        ("SEND_QUEUE_SIZE", "11", "SEND_QUEUE_SIZE"),
     ],
 )
 def test_rejects_invalid_numbers(monkeypatch, name, value, message):
@@ -126,3 +132,21 @@ def test_camera_credentials_are_loaded(monkeypatch):
 
     settings = Settings.from_env()
     assert (settings.camera_username, settings.camera_password) == ("user", "pass")
+
+
+def test_self_test_mode_does_not_require_camera(monkeypatch):
+    monkeypatch.delenv("CAMERA_URL", raising=False)
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://127.0.0.1:9/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "secret-key")
+
+    settings = Settings.from_env(require_camera=False)
+    assert settings.camera_url == ""
+
+
+def test_low_target_fps_does_not_require_min_fps(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.setenv("TARGET_FPS", "0.5")
+
+    settings = Settings.from_env()
+    assert settings.target_fps == 0.5
+    assert settings.min_fps == 0.5

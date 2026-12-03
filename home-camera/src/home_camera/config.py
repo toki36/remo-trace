@@ -17,6 +17,8 @@ class Settings:
     cloud_ws_url: str
     cloud_api_key: str
     target_fps: float = 15.0
+    min_fps: float = 1.0
+    send_queue_size: int = 1
     max_width: int = 640
     max_height: int = 480
     jpeg_quality: int = 70
@@ -29,21 +31,26 @@ class Settings:
     camera_api_key: str | None = None
 
     @classmethod
-    def from_env(cls) -> "Settings":
-        camera_url = _required("CAMERA_URL")
+    def from_env(cls, *, require_camera: bool = True) -> "Settings":
+        camera_url = _required("CAMERA_URL") if require_camera else (os.getenv("CAMERA_URL") or "").strip()
         cloud_ws_url = _required("CLOUD_WS_URL")
         cloud_api_key = _required("CLOUD_API_KEY")
 
-        _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
+        if camera_url:
+            _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
         _check_cloud_ws_url(
             cloud_ws_url, allow_insecure=_flag("CLOUD_ALLOW_INSECURE_WS")
         )
 
+        target_fps = _number("TARGET_FPS", 15.0)
         settings = cls(
             camera_url=camera_url,
             cloud_ws_url=cloud_ws_url,
             cloud_api_key=cloud_api_key,
-            target_fps=_number("TARGET_FPS", 15.0),
+            target_fps=target_fps,
+            # A low TARGET_FPS must still be valid when MIN_FPS is omitted.
+            min_fps=_number("MIN_FPS", min(1.0, target_fps)),
+            send_queue_size=_integer("SEND_QUEUE_SIZE", 1),
             max_width=_integer("MAX_WIDTH", 640),
             max_height=_integer("MAX_HEIGHT", 480),
             jpeg_quality=_integer("JPEG_QUALITY", 70),
@@ -62,6 +69,10 @@ class Settings:
     def _validate(self) -> None:
         if not 0.1 <= self.target_fps <= 30:
             raise ConfigurationError("TARGET_FPS must be between 0.1 and 30")
+        if not 0.1 <= self.min_fps <= self.target_fps:
+            raise ConfigurationError("MIN_FPS must be between 0.1 and TARGET_FPS")
+        if not 1 <= self.send_queue_size <= 10:
+            raise ConfigurationError("SEND_QUEUE_SIZE must be between 1 and 10")
         if self.max_width < 16 or self.max_height < 16:
             raise ConfigurationError("MAX_WIDTH and MAX_HEIGHT must be at least 16")
         if not 1 <= self.jpeg_quality <= 95:
