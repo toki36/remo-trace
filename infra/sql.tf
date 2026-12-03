@@ -9,6 +9,9 @@ resource "google_sql_database_instance" "main" {
   depends_on = [google_service_networking_connection.private_services]
 
   settings {
+    # 新規インスタンスの既定は ENTERPRISE_PLUS で、db-f1-micro は使えない。
+    # 設計・費用（docs/cloud-architecture.md §4.2/§8）に合わせて ENTERPRISE を明示する。
+    edition           = "ENTERPRISE"
     tier              = var.database_tier
     disk_size         = var.database_disk_size_gb
     disk_type         = "PD_SSD"
