@@ -416,8 +416,10 @@ recognition_camera_id              = "cloud-camera"
 
 Cloud Run の作成にはイメージが必要なため、`recognition_enabled = true` で apply する前に push する（#196・#200 が main に入っている状態でビルドする）。
 
+リポジトリのルートで実行する（Terraform は `infra/` にあるため `-chdir` を使う）。
+
 ```bash
-REPO="$(terraform output -raw artifact_repository)"
+REPO="$(terraform -chdir=infra output -raw artifact_repository)"
 TAG="$(git rev-parse --short HEAD)"     # 任意。Terraform の image_tag と合わせる
 docker build -t "${REPO}/recognition:${TAG}" ./recognition
 docker push "${REPO}/recognition:${TAG}"
@@ -472,13 +474,14 @@ export CLOUD_API_KEY="<recognition-ingest-secret と同じ値>"
 # export TARGET_FPS=15
 # export MAX_WIDTH=640 MAX_HEIGHT=480 JPEG_QUALITY=70
 
-# home-camera の README の手順で起動する（例: python -m home_camera）
+# README のとおり cd home-camera → venv → pip install -e '.[dev]' の後で起動する
+home-camera
 ```
 
 - 起動ログで「接続」「送信フレーム数」「切断時の再接続」を確認する。
 - 同時接続は 1 本だけ。2 本目は 429 になるので、同じ鍵で二重に起動しない。
 - 接続すると Cloud Run が 0 台から起動する。初回はモデルの読み込みで数十秒かかることがある（**未確認**）。
-- `home-camera` の常駐化は `home-camera/README.md` の手順に従う（`docs/HOME-RUNTIME.md` は家の認識・赤外線の中継向けで、カメラ中継は対象外）。
+- `home-camera` の起動手順は [`home-camera/README.md`](../home-camera/README.md) を参照する。常駐化（systemd など）の手順はまだ整備していない（`docs/HOME-RUNTIME.md` は家の認識・赤外線の中継向けで、カメラ中継は対象外）。
 
 ### 6.5 起動と停止
 
