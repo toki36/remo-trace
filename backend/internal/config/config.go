@@ -133,10 +133,13 @@ func Load() (Config, error) {
 			LearningTimeout: time.Duration(irLearningTimeoutSeconds) * time.Second,
 		},
 		Auth: AuthConfig{
-			Password:       os.Getenv("ADMIN_PASSWORD"),
-			SessionSecret:  os.Getenv("SESSION_SECRET"),
+			// パスワードは前後の空白も意味を持つため trim しない。
+			Password: os.Getenv("ADMIN_PASSWORD"),
+			// Secret Manager の値に付いた末尾の改行・空白を落とす（HTTP ヘッダーや
+			// 署名鍵としてそのまま使うと一致しなくなるため）。
+			SessionSecret:  strings.TrimSpace(os.Getenv("SESSION_SECRET")),
 			SessionTTL:     time.Duration(sessionTTLHours) * time.Hour,
-			InternalAPIKey: os.Getenv("INTERNAL_API_KEY"),
+			InternalAPIKey: strings.TrimSpace(os.Getenv("INTERNAL_API_KEY")),
 			RelayToken:     strings.TrimSpace(os.Getenv("RELAY_TOKEN")),
 			Required:       authRequired,
 		},
