@@ -20,6 +20,9 @@ func TestLoadDryRunDefaults(t *testing.T) {
 	if cfg.Cooldown != 5*time.Second {
 		t.Fatalf("Cooldown = %v, want 5s", cfg.Cooldown)
 	}
+	if cfg.ActionLogRetentionDays != 0 {
+		t.Fatalf("ActionLogRetentionDays = %d, want 0 (disabled)", cfg.ActionLogRetentionDays)
+	}
 	if cfg.IR.ControllerID != "main-ir" || cfg.IR.RequestTimeout != 3*time.Second || cfg.IR.LearningTimeout != 30*time.Second {
 		t.Fatalf("unexpected IR defaults: %+v", cfg.IR)
 	}
@@ -248,5 +251,30 @@ func TestLoadTrimsSecretNewlinesButKeepsPassword(t *testing.T) {
 	}
 	if cfg.Auth.Password != " pass with spaces " {
 		t.Fatalf("Password = %q, want unchanged", cfg.Auth.Password)
+	}
+}
+
+func TestLoadActionLogRetentionDays(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("ACTION_LOG_RETENTION_DAYS", "30")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ActionLogRetentionDays != 30 {
+		t.Fatalf("ActionLogRetentionDays = %d, want 30", cfg.ActionLogRetentionDays)
+	}
+}
+
+func TestLoadRejectsNegativeActionLogRetentionDays(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("ACTION_LOG_RETENTION_DAYS", "-1")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "ACTION_LOG_RETENTION_DAYS") {
+		t.Fatalf("Load() error = %v, want negative retention error", err)
 	}
 }

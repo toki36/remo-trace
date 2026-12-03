@@ -415,3 +415,107 @@ func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
 		t.Fatalf("CompleteIRCommand() unknown id error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestMemoryDeleteLogsBefore(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	repository := NewMemory(DefaultSeed(now))
+	ctx := context.Background()
+	ids := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		item, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-retention-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+			DetectedAt: now,
+		})
+		if err != nil {
+			t.Fatalf("AppendLog(%d) error = %v", i, err)
+		}
+		ids = append(ids, item.ID)
+	}
+	// AppendLog prepends, so ids[0] is the oldest entry.
+	repository.logCreatedAt[ids[0]] = now.Add(-10 * 24 * time.Hour)
+	repository.logCreatedAt[ids[1]] = now.Add(-8 * 24 * time.Hour)
+	repository.logCreatedAt[ids[2]] = now.Add(-1 * 24 * time.Hour)
+
+	deleted, err := repository.DeleteLogsBefore(ctx, now.Add(-7*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("DeleteLogsBefore() error = %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+	logs, err := repository.ListLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	if len(logs) != 1 || logs[0].ID != ids[2] {
+		t.Fatalf("remaining logs = %+v, want only %q", logs, ids[2])
+	}
+	if _, ok := repository.logCreatedAt[ids[1]]; ok {
+		t.Fatalf("created_at for deleted log %q still exists", ids[1])
+	}
+}
+
+func TestMemoryDeleteLogsBeforeHonorsLimitOldestFirst(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	repository := NewMemory(DefaultSeed(now))
+	ctx := context.Background()
+	ids := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		item, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-limit-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+			DetectedAt: now,
+		})
+		if err != nil {
+			t.Fatalf("AppendLog(%d) error = %v", i, err)
+		}
+		ids = append(ids, item.ID)
+	}
+	repository.logCreatedAt[ids[0]] = now.Add(-10 * 24 * time.Hour)
+	repository.logCreatedAt[ids[1]] = now.Add(-9 * 24 * time.Hour)
+	repository.logCreatedAt[ids[2]] = now.Add(-1 * 24 * time.Hour)
+
+	deleted, err := repository.DeleteLogsBefore(ctx, now.Add(-7*24*time.Hour), 1)
+	if err != nil {
+		t.Fatalf("DeleteLogsBefore() error = %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", deleted)
+	}
+	logs, err := repository.ListLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	if len(logs) != 2 || logs[0].ID != ids[2] || logs[1].ID != ids[1] {
+		t.Fatalf("remaining logs = %+v, want %q and %q", logs, ids[2], ids[1])
+	}
+}
+
+func TestMemoryDeleteLogsBeforeZeroKeepsEverything(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	repository := NewMemory(DefaultSeed(now))
+	ctx := context.Background()
+	if _, err := repository.AppendLog(ctx, domain.ActionLog{
+		EventID: "event-keep", CameraID: "demo-camera-1", MotionCode: "POSE_RIGHT_HAND_UP",
+		Status: domain.LogSuccess, DetectedAt: now.Add(-365 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatalf("AppendLog() error = %v", err)
+	}
+
+	deleted, err := repository.DeleteLogsBefore(ctx, now, 0)
+	if err != nil {
+		t.Fatalf("DeleteLogsBefore() error = %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted = %d, want 0", deleted)
+	}
+	logs, err := repository.ListLogs(ctx, 10)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("ListLogs() = %+v, error = %v, want one log", logs, err)
+	}
+}

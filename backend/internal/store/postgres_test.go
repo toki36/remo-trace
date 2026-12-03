@@ -296,3 +296,92 @@ func TestPostgresPrunesProcessedEventsOlderThanRetention(t *testing.T) {
 		t.Fatalf("re-claim after retention = %+v, want not duplicate", reclaimed)
 	}
 }
+
+func TestPostgresDeleteLogsBefore(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	ids := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		item, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-retention-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+			DetectedAt: now,
+		})
+		if err != nil {
+			t.Fatalf("AppendLog(%d) error = %v", i, err)
+		}
+		ids = append(ids, item.ID)
+	}
+	if _, err := repository.pool.Exec(ctx,
+		`UPDATE action_logs SET created_at = $1 WHERE id = $2`,
+		now.Add(-10*24*time.Hour), ids[0],
+	); err != nil {
+		t.Fatalf("age log 0: %v", err)
+	}
+	if _, err := repository.pool.Exec(ctx,
+		`UPDATE action_logs SET created_at = $1 WHERE id = $2`,
+		now.Add(-8*24*time.Hour), ids[1],
+	); err != nil {
+		t.Fatalf("age log 1: %v", err)
+	}
+
+	deleted, err := repository.DeleteLogsBefore(ctx, now.Add(-7*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("DeleteLogsBefore() error = %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+	logs, err := repository.ListLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	if len(logs) != 1 || logs[0].ID != ids[2] {
+		t.Fatalf("remaining logs = %+v, want only %q", logs, ids[2])
+	}
+}
+
+func TestPostgresDeleteLogsBeforeHonorsLimit(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	ids := make([]string, 0, 2)
+	for i := 0; i < 2; i++ {
+		item, err := repository.AppendLog(ctx, domain.ActionLog{
+			EventID:    fmt.Sprintf("event-limit-%d", i),
+			CameraID:   "demo-camera-1",
+			MotionCode: "POSE_RIGHT_HAND_UP",
+			Status:     domain.LogSuccess,
+			DetectedAt: now,
+		})
+		if err != nil {
+			t.Fatalf("AppendLog(%d) error = %v", i, err)
+		}
+		ids = append(ids, item.ID)
+		if _, err := repository.pool.Exec(ctx,
+			`UPDATE action_logs SET created_at = $1 WHERE id = $2`,
+			now.Add(-time.Duration(10+i)*24*time.Hour), item.ID,
+		); err != nil {
+			t.Fatalf("age log %d: %v", i, err)
+		}
+	}
+
+	deleted, err := repository.DeleteLogsBefore(ctx, now.Add(-7*24*time.Hour), 1)
+	if err != nil {
+		t.Fatalf("DeleteLogsBefore() error = %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", deleted)
+	}
+	logs, err := repository.ListLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	// ids[1] is older (10+i days), so it must be the one deleted.
+	if len(logs) != 1 || logs[0].ID != ids[0] {
+		t.Fatalf("remaining logs = %+v, want only %q", logs, ids[0])
+	}
+}
