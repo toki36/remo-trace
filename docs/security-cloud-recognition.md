@@ -62,7 +62,7 @@ flowchart LR
 - **読めない・壊れている場合は、閉じる側（fail closed）**: ファイルが無い、読めない、JSON として壊れている、`kid` が空の場合は、**有効な鍵が 0 件**として扱う。**新しい接続は拒否**（401。内部エラーとしてログに記録し、秘密は出さない）。**既存の接続は、次の 60 秒の再確認で閉じる**（4401）。一時的な読み込みの失敗でも、この動作とする（安全を優先し、復旧後は、家の PC が自動で再接続する）。
 - **未確認**: Cloud Run のボリュームとしてマウントした秘密が、新しい版に切り替わるまでの時間。環境変数は、インスタンスの起動時に解決されるため、新しい版は、新しいリビジョン（インスタンス）まで反映されない（公式文書）。**反映の遅延は、実測して §10 に記録する**。実測の前は、「失効後 N 秒以内」と約束しない。遅い場合は、§6.3 のフォールバックを使う。
 
-**現行の `X-API-Key` からの切り替え**（事実: 現在の `recognition/.../stream/websocket.py` と `home-camera/.../uploader.py` は、静的な `X-API-Key` を使う）
+**旧 `X-API-Key` からの切り替え**（事実: 実装済み。`recognition/.../stream/websocket.py` は HMAC v1 トークン（`v1.<kid>.<exp>.<sig>`）で認証し、旧 `X-API-Key` は `RECOGNITION_ALLOW_LEGACY_KEY=true` の移行期間だけ受け付ける。`home-camera/.../uploader.py` が5分トークンを発行する（#230〜#232）。実クラウドでの通し試験は未実施）
 | 段階 | 認識（サーバー） | home-camera（クライアント） | 条件 |
 |---|---|---|---|
 | 1 | Bearer v1 と、`X-API-Key`（旧）の**両方**を受理（`RECOGNITION_ALLOW_LEGACY_KEY=true`） | 旧のまま | 実装と試験が揃うまで。クラウドには公開しない |
@@ -71,8 +71,8 @@ flowchart LR
 
 ### 2.2 カメラの鍵（`CAMERA_API_KEY`）
 
-- **事実**: ESP32 のファームウェア（`micon/src/main.cpp`）は、`CAMERA_API_KEY` を設定すると、`/stream`・`/snapshot`・`/health` で `X-API-Key` ヘッダーを要求する。一方、`home-camera/src/home_camera/mjpeg.py` が現在対応するのは **Basic 認証だけ**で、`X-API-Key` を送らない。
-- **設計**: home-camera に、環境変数 `CAMERA_API_KEY`（任意）を足し、設定されていれば、カメラへのすべての要求（MJPEG、`/health`）に **`X-API-Key` ヘッダー**で送る。鍵を URL に入れない。Basic 認証は、他の種類のカメラのために残す（どちらか1つだけ設定できる）。
+- **事実**: ESP32 のファームウェア（`micon/src/main.cpp`）は、`CAMERA_API_KEY` を設定すると、`/stream`・`/snapshot`・`/health` で `X-API-Key` ヘッダーを要求する。`home-camera/src/home_camera/mjpeg.py` は、`CAMERA_API_KEY` が設定されていれば `X-API-Key` を送る（実装済み、#218）。Basic 認証との併用は、起動時の設定エラーにする（`home-camera/.../config.py`）。
+- **設計（実装済み）**: home-camera に、環境変数 `CAMERA_API_KEY`（任意）を足し、設定されていれば、カメラへのすべての要求（MJPEG、`/health`）に **`X-API-Key` ヘッダー**で送る。鍵を URL に入れない。Basic 認証は、他の種類のカメラのために残す（どちらか1つだけ設定できる）。
 - **移行の条件**: カメラに鍵を設定する前に、home-camera の対応が入っていること。入るまでは、カメラの鍵を空にする（従来の開放のまま、LAN は WPA2 以上で守る）。
 - **確認**: 鍵付きのカメラ（模擬カメラで `X-API-Key` を要求する）に、home-camera が接続できる。鍵なし・不一致は、401 と判別でき、「到達不能」と区別される（`--self-test` と会場の確認スクリプト）。
 
