@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -16,6 +17,8 @@ class Settings:
     camera_url: str
     cloud_ws_url: str
     cloud_api_key: str
+    cloud_token_kid: str | None = None
+    cloud_token_secret: str | None = None
     target_fps: float = 15.0
     min_fps: float = 1.0
     send_queue_size: int = 1
@@ -34,7 +37,9 @@ class Settings:
     def from_env(cls, *, require_camera: bool = True) -> "Settings":
         camera_url = _required("CAMERA_URL") if require_camera else (os.getenv("CAMERA_URL") or "").strip()
         cloud_ws_url = _required("CLOUD_WS_URL")
-        cloud_api_key = _required("CLOUD_API_KEY")
+        cloud_api_key = (os.getenv("CLOUD_API_KEY") or "").strip()
+        cloud_token_kid = (os.getenv("CLOUD_TOKEN_KID") or "").strip() or None
+        cloud_token_secret = (os.getenv("CLOUD_TOKEN_SECRET") or "").strip() or None
 
         if camera_url:
             _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
@@ -47,6 +52,8 @@ class Settings:
             camera_url=camera_url,
             cloud_ws_url=cloud_ws_url,
             cloud_api_key=cloud_api_key,
+            cloud_token_kid=cloud_token_kid,
+            cloud_token_secret=cloud_token_secret,
             target_fps=target_fps,
             # A low TARGET_FPS must still be valid when MIN_FPS is omitted.
             min_fps=_number("MIN_FPS", min(1.0, target_fps)),
@@ -85,6 +92,18 @@ class Settings:
             raise ConfigurationError("BACKOFF_MAX_SECONDS must be >= BACKOFF_INITIAL_SECONDS")
         if self.log_interval_seconds <= 0:
             raise ConfigurationError("LOG_INTERVAL_SECONDS must be positive")
+        if (self.cloud_token_kid is None) != (self.cloud_token_secret is None):
+            raise ConfigurationError(
+                "set both CLOUD_TOKEN_KID and CLOUD_TOKEN_SECRET, or neither"
+            )
+        if self.cloud_token_kid and not re.fullmatch(
+            r"[a-z0-9]{1,16}", self.cloud_token_kid
+        ):
+            raise ConfigurationError("CLOUD_TOKEN_KID must match [a-z0-9]{1,16}")
+        if not self.cloud_api_key and self.cloud_token_kid is None:
+            raise ConfigurationError(
+                "CLOUD_API_KEY or CLOUD_TOKEN_KID/CLOUD_TOKEN_SECRET is required"
+            )
         if (self.camera_username is None) != (self.camera_password is None):
             raise ConfigurationError("set both CAMERA_USERNAME and CAMERA_PASSWORD, or neither")
         if self.camera_api_key and self.camera_username is not None:

@@ -106,6 +106,8 @@ class CameraRelay:
         self._sender = sender or WebSocketSender(
             settings.cloud_ws_url,
             settings.cloud_api_key,
+            token_kid=settings.cloud_token_kid,
+            token_secret=settings.cloud_token_secret,
         )
         self._stop = stop
         self._clock = clock

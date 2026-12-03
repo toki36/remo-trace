@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import time
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
@@ -10,6 +12,10 @@ from websockets.sync.client import ClientConnection, connect
 
 class CloudError(Exception):
     """The cloud recognition connection failed."""
+
+
+def _now() -> float:
+    return time.time()
 
 
 class WebSocketSender:
@@ -22,22 +28,52 @@ class WebSocketSender:
     def __init__(
         self,
         url: str,
-        api_key: str,
+        api_key: str = "",
         *,
+        token_kid: str | None = None,
+        token_secret: str | None = None,
         open_timeout_seconds: float = 5.0,
         close_timeout_seconds: float = 3.0,
     ) -> None:
         self._url = url
         self._api_key = api_key
+        self._token_kid = token_kid
+        self._token_secret = token_secret
+        self._token_value: str | None = None
+        self._token_exp = 0
         self._open_timeout = open_timeout_seconds
         self._close_timeout = close_timeout_seconds
         self._connection: ClientConnection | None = None
 
+    def _authorization(self) -> str | None:
+        """5分期限の HMAC トークンを返す。期限の1分前を切ったら作り直す。"""
+        if not self._token_kid:
+            return None
+        now = int(_now())
+        if self._token_value is not None and self._token_exp - now > 60:
+            return f"Bearer {self._token_value}"
+        exp = now + 300
+        signed = f"v1.{self._token_kid}.{exp}".encode("ascii")
+        signature = hmac.new(
+            (self._token_secret or "").encode("utf-8"),
+            signed,
+            hashlib.sha256,
+        ).hexdigest()
+        self._token_exp = exp
+        self._token_value = f"v1.{self._token_kid}.{exp}.{signature}"
+        return f"Bearer {self._token_value}"
+
     def connect(self) -> None:
+        headers: dict[str, str] = {}
+        authorization = self._authorization()
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        else:
+            headers["X-API-Key"] = self._api_key
         try:
             self._connection = connect(
                 self._url,
-                additional_headers={"X-API-Key": self._api_key},
+                additional_headers=headers,
                 open_timeout=self._open_timeout,
                 close_timeout=self._close_timeout,
                 ping_interval=20,
