@@ -1,0 +1,40 @@
+# Docker で家側を常駐させる場合の compose 例（任意）。
+# systemd を使う場合はこのファイルは不要（docs/HOME-RUNTIME.md を参照）。
+#
+#   docker compose -f deploy/home/docker-compose.home.yml up -d
+#
+# 注意:
+# - network_mode: host は、LAN のカメラ・赤外線コントローラーへ届かせるため。
+# - USB カメラを使う場合は devices の /dev/video0 を有効にする（使い捨ての権限に注意）。
+# - 秘密は env_file に置き、リポジトリへコミットしない。
+services:
+  recognition:
+    build:
+      context: ../../recognition
+    network_mode: host
+    # USB カメラを使う場合だけ有効にする。
+    # devices:
+    #   - /dev/video0:/dev/video0
+    # 値が無い環境でも `docker compose config` が通るよう required: false にする。
+    env_file:
+      - path: /etc/remo-trace/recognition.env
+        required: false
+    restart: unless-stopped
+    logging:
+      driver: journald
+
+  home-relay:
+    # home-relay には Dockerfile が無いため、Python イメージにソースを mount して起動する例。
+    # 常用するなら専用の Dockerfile を作るのが望ましい。
+    image: python:3.12-slim
+    network_mode: host
+    working_dir: /app
+    volumes:
+      - ../../home-relay:/app
+    command: ["sh", "-c", "pip install --no-cache-dir -e /app && home-relay"]
+    env_file:
+      - path: /etc/remo-trace/home-relay.env
+        required: false
+    restart: unless-stopped
+    logging:
+      driver: journald

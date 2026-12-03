@@ -1,0 +1,27 @@
+# systemd ユニットの例。`/etc/systemd/system/` に置いて使う。
+# 配置先やユーザー名は環境に合わせて変える（手順は docs/HOME-RUNTIME.md）。
+[Unit]
+Description=Remo-Trace recognition worker
+Documentation=file:/opt/remo-trace/docs/HOME-RUNTIME.md
+After=network-online.target
+Wants=network-online.target
+# 落ち続ける場合に再起動を繰り返さない（5 分間に 5 回まで）。
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=remo
+Group=remo
+WorkingDirectory=/opt/remo-trace/recognition
+# 秘密を含む環境変数。値はファイルに置き、パーミッションを絞る。
+EnvironmentFile=/etc/remo-trace/recognition.env
+ExecStart=/opt/remo-trace/recognition/.venv/bin/python -m gesture_recognition.main
+Restart=on-failure
+RestartSec=5
+# ログは journald に出す（既定）。確認は journalctl -u remo-recognition -f。
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
