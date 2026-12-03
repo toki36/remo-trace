@@ -320,7 +320,7 @@ deploy は次を行う。
 
 ### 5.1 手動 stop
 
-Actions → **Stop app** → Run workflow → `action: stop` → `production` の承認。
+Actions → **Start / Stop app** → Run workflow → `action: stop` → `production` の承認。
 
 - Cloud SQL を停止する（`activationPolicy=NEVER`）。
 - Cloud Run を最小 0 にする（サービスは残す）。認識サービスも対象（無い場合は skip）。
@@ -328,12 +328,12 @@ Actions → **Stop app** → Run workflow → `action: stop` → `production` �
 
 ### 5.2 夜間の自動停止
 
-毎日 **23:00 JST**（cron は UTC で `0 14 * * *`）に `production-nightly`（承認なし）で停止する。止めない日は workflow を無効化する。
+毎日 **23:00 JST**（cron は UTC で `0 14 * * *`）に `production-nightly`（承認なし）で停止する。夜間停止を止める場合は、この workflow の schedule を外す（手動の start / stop は残す）。**朝の自動起動は無い。** 夜間停止のあとは、軍曹が `start` を押す（または Deploy app を実行する）まで DB は止まったままになる。
 
 ### 5.3 再開
 
-1. Actions → **Stop app** → `action: start`（DB だけ起動）。
-2. **Deploy app** を実行（停止したままでも deploy が DB を起動して待つ）。
+1. Actions → **Start / Stop app** → Run workflow → `action: start`（DB だけ起動）。
+2. 必要なら **Deploy app** を実行（停止したままでも deploy が DB を起動して待つ）。
 
 ### 5.4 公開時の認証確認（#123 / #141 / #142 は解決済み）
 
@@ -496,7 +496,7 @@ home-camera
 
 - 接続が無いときは min 0。家のカメラ中継が接続したときだけ起動する。
 - WebSocket は Cloud Run のリクエスト上限（最大 60 分）で切れる。30 分で区切る処理は未実装。切れたら中継が自動で再接続する。
-- **Stop app** は認識も min 0 にする。ただし WebSocket が開いている間はインスタンスが残り課金されるため、**止めるときは家のカメラ中継も止める**。
+- **Start / Stop app** の `stop` は認識も min 0 にする。ただし WebSocket が開いている間はインスタンスが残り課金されるため、**止めるときは家のカメラ中継も止める**。
 - 完全に止める場合は Cloud Run サービスを削除する（deploy で再作成）。`deletion_protection` に注意。
 
 ### 6.6 費用
@@ -545,7 +545,7 @@ home-camera
 
 ## 7. 費用の注意
 
-- **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間の自動処理は 23:00 JST の停止だけで、次の起動は手動の start または deploy に依存する。停止時間は運用次第で、「半分になる」とは限らない（朝の自動起動は #144 を参照）。
+- **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間の自動処理は 23:00 JST の停止だけで、**朝の自動起動は無い**。次の起動は軍曹の手動 start（Start / Stop app）または Deploy app に依存する。停止時間は運用次第で、「半分になる」とは限らない。
 - **Cloud Run**: 最小インスタンス 0 なので待機中の課金はない。リクエスト数と実行時間で課金。
 - **Cloud Run（認識）**: WebSocket が開いている間はインスタンス課金（CPU・メモリ）。2 vCPU / 4 GiB で約 $0.16/時、無料枠（240,000 vCPU 秒・450,000 GiB 秒/月）を超えた分だけ。詳細は `docs/cloud-recognition.md` §4。
 - **パブリック IPv4 は付けない**（待機中の IPv4 課金を避ける）。
@@ -569,7 +569,7 @@ backend も同様。
 
 ### 8.2 止める
 
-- 一時停止: **Stop app** の `stop`（DB のデータは残る）。
+- 一時停止: **Start / Stop app** の `stop`（DB のデータは残る）。
 - 完全に消す: Cloud SQL / Cloud Run の削除は破壊的で、`deletion_protection` が有効。必要な場合だけ軍曹が手動で行う（この文書では手順にしない）。
 
 ## 9. よくある失敗

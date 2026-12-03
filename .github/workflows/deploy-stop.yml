@@ -1,8 +1,9 @@
-# 停止（手動）と夜間の自動停止・朝の自動起動。
+# 手動の停止・起動と、夜間の自動停止。
 # #120 の停止方法: Cloud SQL を停止（activation policy = NEVER）し、
 # Cloud Run は最小インスタンス 0 にする（サービスは残す）。
-# 夜間は 23:00 JST に停止し、07:00 JST に Cloud SQL を起動する（8 時間停止）。
-# 実行は軍曹（または夜間の schedule）が行う。この workflow 自体は実行しない。
+# 夜間は 23:00 JST に停止する。朝の自動起動は行わず、使うときに
+# 手動の start（Deploy app でも可）を実行する。
+# 実行は軍曹が行う。この workflow 自体は実行しない。
 #
 # 前提:
 # - environment "production"（手動・承認あり）と
@@ -12,7 +13,7 @@
 #   BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME,
 #   STOP_WIF_PROVIDER, STOP_SERVICE_ACCOUNT（停止用の認証主体。配備権限は持たない）
 # - deploy 用サービスアカウントに roles/cloudsql.admin が必要（infra 側で付与）。
-name: Stop app
+name: Start / Stop app
 
 on:
   workflow_dispatch:
@@ -27,17 +28,15 @@ on:
           - start
   schedule:
     # 23:00 JST（14:00 UTC）に停止。GitHub Actions の cron は UTC。
+    # 朝の自動起動は行わない（使うときに手動で start する）。
     - cron: "0 14 * * *"
-    # 07:00 JST（22:00 UTC）に起動（8 時間停止）。
-    - cron: "0 22 * * *"
 
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  # 配備・停止・起動を直列化しつつ、待機中の定時起動を後続の手動操作で
-  # 取り消さないよう、待ち行列を大きくする（cancel-in-progress とは併用不可）。
+  # 配備・停止・起動を直列化する（cancel-in-progress とは併用不可）。
   group: deploy-remo-trace
   queue: max
 
@@ -127,67 +126,6 @@ jobs:
             if output="$(gcloud run services describe "${service}" \
               --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
-              gcloud run services update "${service}" \
-                --region "${REGION}" \
-                --min-instances=0 \
-                --quiet
-            elif echo "${output}" | grep -qE "Cannot find service|NOT_FOUND|not found|404"; then
-              echo "skip (not found): ${service}"
-            else
-              echo "::error::failed to describe ${service}: ${output}"
-              exit 1
-            fi
-          done
-
-  start-nightly:
-    name: start (nightly, 07:00 JST)
-    if: github.event_name == 'schedule' && github.event.schedule == '0 22 * * *'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: production-nightly
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Authenticate to Google Cloud (Workload Identity Federation)
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.STOP_WIF_PROVIDER }}
-          service_account: ${{ vars.STOP_SERVICE_ACCOUNT }}
-
-      - name: Set up gcloud
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Start Cloud SQL and wait until RUNNABLE
-        run: |
-          set -euo pipefail
-          echo "starting Cloud SQL: ${CLOUD_SQL_INSTANCE}"
-          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
-            --activation-policy=ALWAYS \
-            --quiet
-          for attempt in $(seq 1 60); do
-            values="$(gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
-              --format='value(settings.activationPolicy,state)')"
-            policy="$(echo "${values}" | awk '{print $1}')"
-            state="$(echo "${values}" | awk '{print $2}')"
-            if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
-              echo "Cloud SQL is ready (policy=${policy} state=${state})"
-              exit 0
-            fi
-            echo "waiting for Cloud SQL (policy=${policy} state=${state}) ${attempt}/60"
-            sleep 10
-          done
-          echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE in 10 minutes"
-          exit 1
-
-      - name: Keep Cloud Run at min instances 0
-        run: |
-          set -euo pipefail
-          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
-            if output="$(gcloud run services describe "${service}" \
-              --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
-              echo "set min instances 0: ${service}"
               gcloud run services update "${service}" \
                 --region "${REGION}" \
                 --min-instances=0 \
