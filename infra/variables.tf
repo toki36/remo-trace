@@ -50,10 +50,16 @@ variable "backend_service_name" {
   description = "Cloud Run の backend サービス名。"
 }
 
-variable "cloud_run_allow_unauthenticated" {
+variable "front_allow_unauthenticated" {
   type        = bool
   default     = false
-  description = "Cloud Run を未認証で呼べるようにするか。認証（#123）が入るまでは既定で閉じる。デモ公開時だけ true。"
+  description = "front を未認証（allUsers）で呼べるようにするか。ブラウザから開くときだけ true。"
+}
+
+variable "backend_allow_unauthenticated" {
+  type        = bool
+  default     = false
+  description = "backend を未認証（allUsers）で呼べるようにするか。家の recognition・中継役は IAM トークンを持たないため、true にする場合もアプリ認証（セッション・X-API-Key・X-Relay-Token）を必須にする。"
 }
 
 variable "allowed_origins" {

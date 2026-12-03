@@ -20,7 +20,22 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend の `DATABASE_URL` は Secret Manager の `database-url`（`latest`）を参照する。値はプライベート IP への TCP 接続（後述）。
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
-- 既定では Cloud Run を未認証公開しない（`cloud_run_allow_unauthenticated = false`）。認証（#123）が入るまでのデモ公開は明示的に `true` にする。
+- 公開設定は front / backend で別の変数に分かれている（既定は両方 `false`）。
+  - `front_allow_unauthenticated`: ブラウザから開くときだけ `true`。
+  - `backend_allow_unauthenticated`: 家の recognition・中継役が直接呼ぶときだけ `true`。`true` にする場合も、アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）を必須にする。
+
+### Terraform と GitHub Actions の公開設定
+
+公開設定は Terraform（IAM）と deploy workflow（Cloud Run の更新）の両方にあり、**同じサービスで同じ値に揃える**。片方だけ変えると、`apply` と deploy のどちらが後かで公開状態が入れ替わる。
+
+| サービス | Terraform 変数 | GitHub Actions の vars | 意味 |
+|---|---|---|---|
+| front | `front_allow_unauthenticated` | `FRONT_ALLOW_UNAUTHENTICATED` | ブラウザから開けるようにする |
+| backend | `backend_allow_unauthenticated` | `BACKEND_ALLOW_UNAUTHENTICATED` | 家の recognition・中継役が呼べるようにする |
+
+- 既定はどちらも `false`。認証（#123）と秘密（#141）が入るまでは `true` にしない。
+- 変更するときは Terraform の値を変えて `apply` し、同じ値を GitHub の vars にも設定して deploy する（またはその逆）。片方だけ `true` にしない。
+- backend を `false` にする場合は、front の実行用 SA に `roles/run.invoker` が必要（現状の Terraform では未定義）。家側のクライアントは IAM トークンを持たないため、現行構成では backend に直接届かない。
 
 ## 秘密名と環境変数の対応
 
@@ -159,7 +174,7 @@ terraform apply
 - 夜間・手動停止用 SA（`github-stop`）: Cloud SQL の get/update と Cloud Run の get/update だけの custom role。配備権限は持たない。
 - WIF は deploy 用と stop 用で**プールごと分け**、provider の信頼条件は `workflow_ref`（main の deploy-app.yml / deploy-stop.yml）と ref・environment（deploy は production、stop は production または production-nightly）まで限定する。同じプールだと principalSet が同じになり、停止用 SA を配備から impersonate できてしまうため。
 - 実行用 SA: `cloudsql.client`、`secretmanager.secretAccessor`、`logging.logWriter`。
-- 認証（#123）で backend を非公開にする場合、`cloud_run_allow_unauthenticated = false` のまま呼び出し元の権限を設定する。
+- backend を非公開にする場合（`backend_allow_unauthenticated = false`）は、front の実行用 SA に `roles/run.invoker` を付ける必要がある（現状の Terraform では未定義）。家の recognition・中継役は IAM トークンを持たないため、現行クライアントでは直接届かない。
 
 ## 注意・未確認
 
