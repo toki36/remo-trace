@@ -110,7 +110,7 @@ JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2
 ### 3.1 カメラ中継 → 認識
 
 - Cloud Run は**公開**（`--allow-unauthenticated`）にする。家の PC にサービスアカウント鍵を置かずに済むため。守りはアプリ層の HMAC トークンで行う。
-- 有効な kid の一覧 `{kid: secret}` を Secret Manager `recognition-ingest-keys` に置き、認識サービスには**ファイル**としてマウントする（`WS_KEYS_FILE`、例 `/etc/recognition-keys/keys.json`）。値は軍曹が入れる。
+- 有効な kid の一覧 `{kid: secret}` を Secret Manager `recognition-ingest-keys` に置き、認識サービスには**ファイル**としてマウントする（環境変数 `RECOGNITION_INGEST_KEYS_FILE`、旧名 `WS_KEYS_FILE` も許容。例 `/etc/recognition-keys/keys.json`）。値は軍曹が入れる。
 - 中継は、環境変数 `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` から **5 分期限のトークン**を作る。
 
   ```text
@@ -123,8 +123,7 @@ JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2
   - サーバーは `exp < now - 60` と `exp > now + 360` を拒否する（時計ずれ ±60 秒を許容）。
 - 認識は鍵一覧を**接続のたびと 60 秒ごと**にファイルから読み直す。kid が一覧から消えると、既存の接続も 60 秒以内に 4401 で閉じる。ファイルが無い・壊れている・kid が不正なら **fail closed**（新しい接続を拒否）。
 - 鍵の切り替えは kid を追加 → 中継を切り替え → 旧 kid を削除、の順で止めずに行える（`docs/DEPLOY.md` §6.7）。
-- 旧 `X-API-Key` は**移行中の互換**。現実装では `WS_API_KEY` を設定したときだけ受理し、設計の `RECOGNITION_ALLOW_LEGACY_KEY` フラグはまだ実装されていない（#232 の判断で初回配備は HMAC 専用）。**本番では `WS_API_KEY` を設定しない**（設定しなければ旧鍵は拒否される）。
-- 注意: Terraform / deploy-app が設定する環境変数名は現在 `RECOGNITION_INGEST_KEYS_FILE` で、認識コードが読む `WS_KEYS_FILE` と一致していない（#256）。配備前に #256 の修正が必要。
+- 旧 `X-API-Key` は **`RECOGNITION_ALLOW_LEGACY_KEY=true` の非公開移行中だけ**受理する。既定 `false` では旧鍵を拒否し、deploy-app は `false` のとき `WS_API_KEY` を外す。旧鍵の併用と公開（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）は同時に使わない（workflow がエラーにする）。
 - 接続は 1 本だけ許可する。2 本目は 429 で拒否し、中継はバックオフして再試行する。
 
 ### 3.2 認識 → backend
