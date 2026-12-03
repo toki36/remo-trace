@@ -1,11 +1,12 @@
 import io
+import time
 from threading import Event
 
 from PIL import Image
 
 from home_camera.config import Settings
 from home_camera.mjpeg import CameraError
-from home_camera.relay import CameraRelay
+from home_camera.relay import CameraRelay, LatestFrameQueue
 from home_camera.uploader import CloudError
 
 
@@ -273,3 +274,107 @@ def test_backoff_still_grows_without_a_successful_frame():
     relay.run()
 
     assert delays == [1.0, 2.0, 4.0], delays
+
+
+def test_latest_frame_queue_drops_the_oldest_frame():
+    frames = LatestFrameQueue(maxsize=1)
+
+    assert frames.put(b"first") is False
+    assert frames.put(b"second") is True
+
+    assert frames.dropped == 1
+    assert frames.get(timeout=0.1) == b"second"
+    assert frames.get(timeout=0.1) is None
+
+
+def test_latest_frame_queue_can_keep_two_frames():
+    frames = LatestFrameQueue(maxsize=2)
+    frames.put(b"one")
+    frames.put(b"two")
+
+    # Still full: the oldest is dropped for the newest.
+    assert frames.put(b"three") is True
+    assert frames.get(timeout=0.1) == b"two"
+    assert frames.get(timeout=0.1) == b"three"
+
+
+class SlowSender:
+    def __init__(self, stop: Event, stop_after: int) -> None:
+        self._stop = stop
+        self._stop_after = stop_after
+        self.sent: list[bytes] = []
+
+    def connect(self) -> None:
+        pass
+
+    def send(self, payload: bytes) -> None:
+        time.sleep(0.05)
+        self.sent.append(payload)
+        if len(self.sent) >= self._stop_after:
+            self._stop.set()
+
+    def close(self) -> None:
+        pass
+
+
+def test_slow_sender_causes_queue_drops_and_adaptive_fps_drop():
+    stop = Event()
+    sender = SlowSender(stop, stop_after=4)
+    relay = CameraRelay(
+        settings(send_queue_size=1, target_fps=15, min_fps=1),
+        camera=FakeCamera([jpeg_bytes()]),
+        sender=sender,
+        stop=stop,
+        clock=SteppingClock(),
+    )
+
+    relay.run()
+
+    assert relay.stats.sent == 4
+    assert relay.stats.queue_dropped > 0
+    assert relay._adaptive.current_fps < 15
+
+
+class FailingConnectSender:
+    def __init__(self, stop: Event) -> None:
+        self._stop = stop
+
+    def connect(self) -> None:
+        raise CloudError("offline")
+
+    def send(self, payload: bytes) -> None:
+        raise AssertionError("send must not be called")
+
+    def close(self) -> None:
+        pass
+
+
+class BoundedCamera:
+    def __init__(self, frames: int, stop: Event) -> None:
+        self._left = frames
+        self._stop = stop
+        self.read = 0
+
+    def frames(self):
+        while self._left > 0:
+            self._left -= 1
+            self.read += 1
+            yield jpeg_bytes()
+        self._stop.set()
+
+
+def test_cloud_failure_does_not_stop_camera_loop():
+    stop = Event()
+    camera = BoundedCamera(frames=3, stop=stop)
+    relay = CameraRelay(
+        settings(backoff_initial_seconds=0.001),
+        camera=camera,
+        sender=FailingConnectSender(stop),
+        stop=stop,
+        clock=SteppingClock(),
+    )
+
+    relay.run()
+
+    assert camera.read == 3
+    assert relay.stats.cloud_errors >= 1

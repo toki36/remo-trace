@@ -24,7 +24,7 @@ flowchart LR
   end
 
   cam -->|LAN HTTP MJPEG| relay
-  relay -->|WSS /ws/frames<br/>JPEG + HMAC トークン| rec
+  relay -->|WSS /ws/frames<br/>JPEG + X-API-Key| rec
   rec -->|HTTPS /internal/detections<br/>X-API-Key| backend
   backend --> sql
   front -->|/api/* 中継| backend
@@ -34,8 +34,8 @@ flowchart LR
 | コンポーネント | 役割 | 状態 |
 |---|---|---|
 | ESP32 カメラ | MJPEG を配信（既存） | 事実（`micon/`） |
-| カメラ中継（新規 `home-camera/`） | カメラの MJPEG を取り込み、fps・解像度を落として JPEG をクラウドへ送る。再接続する | 未実装（#3） |
-| `remo-trace-recognition`（新規 Cloud Run） | WebSocket でフレームを受け取り、MediaPipe で認識し、検出だけを backend へ送る | 未実装（#2・#6） |
+| カメラ中継（`home-camera/`） | カメラの MJPEG を取り込み、fps・解像度を落として JPEG をクラウドへ送る。キュー・帯域適応・再接続・自己診断（#205） | 実装済み（#190）。会場の実測は未確認 |
+| `remo-trace-recognition`（Cloud Run） | WebSocket でフレームを受け取り、MediaPipe で認識し、検出だけを backend へ送る | 実装済み（#196/#193）。実機・実測は未確認 |
 | backend | `/internal/detections` で受け取り、既存どおり操作・ログ | 事実（v2） |
 | front / DB | 変更なし | 事実 |
 
@@ -84,19 +84,29 @@ JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2
 
 ### 2.4 フレーム落とし
 
-- 中継: 前のフレームを送信中のときは新しいフレームを 1 枚だけ保持し、送信が終わったら最新を送る（キューを溜めない）。
+- 中継（`home-camera`）: 送信キューは既定 1 枚。送信が遅いと**古いフレームを捨てて最新だけ**を送る（遅延を溜めない）。キュー破棄が続く、または1回の送信が現在のフレーム間隔を超えると、`MIN_FPS` まで自動で fps を半減し、速くなると 1 fps ずつ戻す。
 - 認識: 受信が処理より速いときは、読めている最新フレームだけを処理する（古いフレームを捨てる）。`recognition_reset_gap_seconds`（既定 1.5 秒）を超える空白があれば時系列ウィンドウをリセットする（現行実装と同じ）。
 - これにより、遅い回線・遅い CPU でも遅延が蓄積しない。
+
+### 2.5 会場（展示）の回線前提
+
+- 会場は**有線 LAN なし・会場 Wi-Fi のみ**。PC-A が Wi-Fi に接続し、LAN ポートから ESP32 の独自ネットワーク（カメラ・赤外線）を共有する。家電操作は Tuya クラウド経由。
+- 回線の帯域・遅延は会場でしか分からない。**展示前日と当日**に `home-camera --self-test --duration 20` で上り帯域と RTT を測る。
+- 自己診断の推奨（30 KB/フレーム、約25%の余裕を見た目安）:
+  - 4.8 Mbps 以上: 15 fps・640×480・品質 70
+  - 2.4〜4.8: 10 fps・640×480・品質 60（15 fps の窓が崩れるため精度は要確認）
+  - 1.2〜2.4: 8 fps・480×360・品質 60
+  - 0.6〜1.2: 5 fps・320×240・品質 50
+  - 0.6 未満: 2 fps・320×240・品質 40。**クラウド認識は使わず、PC-B のローカル認識へ切り替える**
+- 中継は遅い回線に合わせて自動で fps を下げるが、**15 fps 未満では認識の窓（30 フレーム）が 2 秒でなくなる**。手本・精度への影響は #4 の測定まで未確認。会場では 15 fps を目標にし、足りなければローカル認識を選ぶ。
 
 ## 3. 認証
 
 ### 3.1 カメラ中継 → 認識
 
-- Cloud Run は**公開**（`--allow-unauthenticated`）にする。家の PC にサービスアカウント鍵を置かずに済むため。守りはアプリ層のトークンで行う。
-- 共有秘密 `recognition-ingest-secret` を Secret Manager に置く（値は軍曹が入れる）。
-- トークン: `exp`（Unix 秒）と `HMAC-SHA256(secret, exp)` を連結したもの。`Authorization: Bearer <exp>.<hex>` で送る。
-  - 有効期限は **5 分**。中継は期限の 1 分前に更新する。サーバーは ±60 秒の時計ずれを許す。
-  - 使い回し（リプレイ）は、短い期限と「同時 1 接続」で実質的に防ぐ。厳密なワンタイム性は持たない（必要なら nonce を追加）。
+- Cloud Run は**公開**（`--allow-unauthenticated`）にする。家の PC にサービスアカウント鍵を置かずに済むため。守りはアプリ層の共有鍵で行う。
+- 共有秘密 `recognition-ingest-secret` を Secret Manager に置く（値は軍曹が入れる）。認識サービスの `WS_API_KEY` と、カメラ中継の `CLOUD_API_KEY` に同じ値を渡す。
+- 認証: 接続時の **`X-API-Key` ヘッダー**。`WS_API_KEY` が設定されていれば必須で、不一致は 401。空ならローカル用に無効（本番では必ず設定する）。
 - 接続は 1 本だけ許可する。2 本目は 429 で拒否し、中継はバックオフして再試行する。
 
 ### 3.2 認識 → backend
@@ -108,11 +118,13 @@ JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2
 
 | 状況 | 動作 |
 |---|---|
-| トークン期限切れ・401 | 中継がトークンを作り直して再接続 |
+| `X-API-Key` 不一致・401 | 中継の `CLOUD_API_KEY` と認識の `WS_API_KEY` が同じか確認する（改行混入にも注意） |
 | 429（同時接続） | 指数バックオフ（例: 1 秒 → 最大 30 秒）で再試行 |
 | WebSocket が 60 分で切れる | サーバーは 30 分で正常終了し、中継が新しいトークンで再接続 |
 | 認識の 1 フレームがタイムアウト | そのフレームを捨て、次のフレームへ。連続して失敗する場合はセッションを切り、中継が再接続 |
 | backend が 5xx / 停止中 | 検出の送信を既存の再試行（3 回）で行い、失敗はログに残す。セッションは維持 |
+| 会場 Wi-Fi が切れる | 中継は指数バックオフで再接続し、切断中のフレームは捨てる。プロセスは落とさない |
+| 会場 Wi-Fi が遅い | 送信キューは最新1枚、古いフレームを捨て、fps を自動で下げる。15 fps を保てない場合は PC-B のローカル認識へ切り替える |
 
 ## 4. 費用の概算
 
@@ -171,7 +183,7 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 |---|---|---|
 | 入力 | 家の MJPEG / Webcam を recognition が直接読む | 家の中継が WebSocket で JPEG を送る（#2・#3） |
 | 実行場所 | 家の PC | Cloud Run `remo-trace-recognition`（#6） |
-| 認証（入力） | カメラの API キー（`CAMERA_API_KEY`） | `recognition-ingest-secret` の HMAC トークン（5 分） |
+| 認証（入力） | カメラの API キー（`CAMERA_API_KEY`） | `recognition-ingest-secret` を共有し、`X-API-Key` で送る |
 | 送信先 | `GO_API_URL` + `GO_API_KEY`（backend） | 変えない（`GO_API_URL` + `GO_API_KEY` のまま。backend の URL と鍵） |
 | スケール | 常駐 | min 0・max 1・concurrency 1、30 分セッション |
 | 停止 | プロセスを止める | 中継停止 + min 0（またはサービス削除） |
@@ -185,6 +197,40 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 - MediaPipe の 1 フレーム処理時間（CPU・メモリをいくつ積めば 15 fps を安定して出せるか）。#4 で測る。
 - Cloud Run の WebSocket とインスタンス課金の実請求（公式ドキュメントの記載どおりか）。
 - 東京リージョンの単価、無料枠の適用、egress の費用。
-- 家の PC の時計ずれ（トークンの有効期限に影響）。NTP 同期を前提にする。
+- 家の PC の時計ずれ（ログやセッションの時刻に影響）。NTP 同期を前提にする。
+- 会場 Wi-Fi の実帯域・遅延・安定性。`--self-test` は目安で、展示中の変動は測れない。15 fps を保てない場合の認識精度は未確認。
 - 同時接続 1 のため、2 台目のカメラや複数人での利用はできない（必要になったら別サービス・別接続に分ける）。
 - 映像を保存しないため、誤検出の原因調査はログ（検出イベント）だけになる。
+
+
+## 9. 会場（展示）での運用
+
+### 9.1 起動と停止
+
+- 起動順: クラウド（DB → backend → front → 認識）→ PC-A の `home-relay` → `home-camera`。
+- 停止順: `home-camera` → `home-relay` → 認識を min 0 / 停止 → Cloud SQL を停止。
+- `home-camera` が接続している間は認識のインスタンスが残り課金される。**止め忘れ防止**のため、停止後に `gcloud run services list` と `gcloud sql instances describe` で、認識が 0 台・DB が `NEVER` を確認する。
+- 当日の詳細は [HOME-RUNTIME.md の「展示当日のチェックリスト」](./HOME-RUNTIME.md#8-展示当日のチェックリスト)。
+
+### 9.2 会場での切り替え（PC-B のローカル認識）
+
+会場 Wi-Fi が細い・不安定なときは、クラウド認識を止め、PC-B の `recognition` がカメラを直接読む。PC-B は PC-A と同じ LAN（ESP32 の共有ネットワーク）に置く。
+
+1. PC-A の `home-camera` を止める（同じカメラを二重に読まない）。
+2. PC-B で `recognition` を起動する。カメラは `CAMERA_SOURCE`、送信先は `GO_API_URL`。
+
+```bash
+cd recognition
+CAMERA_SOURCE=http://192.168.1.50/stream \
+GO_API_URL=https://<backend>/internal/detections \
+GO_API_KEY=<internal-api-key> \
+python -m gesture_recognition.main
+```
+
+3. PC-B のログで検出が出て、画面の操作ログに反映されることを確認する。
+4. クラウド認識を使わない間は、`gcloud run services update remo-trace-recognition --min-instances=0` などで止める（課金を止める）。
+5. クラウドに戻すときは、PC-B の `recognition` を止め、`home-camera` を再起動する。
+
+- `GO_API_URL` は backend の `/internal/detections` を指す。クラウド backend が不安定でローカル backend を使う場合だけ、`http://127.0.0.1:8080/internal/detections` などへ向け直す。
+- `GO_API_KEY` は backend の `INTERNAL_API_KEY` と同じ値。値は文書・リポジトリに書かない。
+- 認識の判定・しきい値は変えない（入力元だけを切り替える）。

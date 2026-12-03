@@ -148,7 +148,98 @@ sudo docker compose -f deploy/home/docker-compose.home.yml down
 
 止めると、ジェスチャー検出と赤外線操作も止まる。クラウド側の DB を止める場合は `docs/DEPLOY.md` の stop を使う。
 
-## 6. 注意・未確認
+## 6. Windows（Docker なし）で動かす
+
+PC-A の OS が Windows でも、Python の venv だけで `home-camera` と `home-relay` を動かせる。Docker は不要。以下は PowerShell の例。
+
+### 6.1 準備
+
+1. [python.org](https://www.python.org/downloads/windows/) から Python 3.11 以上を入れ、「Add python.exe to PATH」を有効にする。
+2. リポジトリを `C:\remo-trace` などに clone またはコピーする。
+3. 実行ポリシーで venv の有効化が止められる場合は、その PowerShell だけ許可する。
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+```
+
+### 6.2 home-camera
+
+```powershell
+cd C:\remo-trace\home-camera
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e .
+
+$env:CAMERA_URL = "http://192.168.1.50:81/stream"
+$env:CLOUD_WS_URL = "wss://<recognition>/ws/frames"
+$env:CLOUD_API_KEY = "<recognition-ingest-secret と同じ値>"
+home-camera
+```
+
+### 6.3 home-relay
+
+別の PowerShell ウィンドウで:
+
+```powershell
+cd C:\remo-trace\home-relay
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e .
+
+$env:CLOUD_API_URL = "https://<backend>"
+$env:RELAY_TOKEN = "<relay-token と同じ値>"
+$env:IR_CONTROLLER_URL = "http://192.168.1.60"
+$env:IR_CONTROLLER_API_KEY = "<IR の鍵>"
+home-relay
+```
+
+### 6.4 Windows の注意
+
+- **ファイアウォール**: 初回起動で Python の通信許可を聞かれたら、「プライベート ネットワーク」だけ許可する。会場 Wi-Fi を「パブリック」にしたままにすると、ESP32 への接続が遮断されることがある。
+- **カメラ到達確認**: `Test-NetConnection 192.168.1.50 -Port 81` が `TcpTestSucceeded : True` になり、ブラウザで `CAMERA_URL` の MJPEG が開けること。
+- **PC-A の共有**: 会場 Wi-Fi 側のアダプターのプロパティ →「共有」で、ESP32 側の LAN アダプターへの共有を有効にする（Windows のインターネット共有）。ESP32 側は `192.168.137.x` になる例が多い。IP は環境で確認する。
+- **常駐化**: 当日は PowerShell 2 枚で起動したままにする。再起動後も自動で動かすならタスク スケジューラで「ログオン時」に `home-camera` / `home-relay` を起動する（`Start in` に各ディレクトリ、環境変数はユーザー環境変数に設定）。
+- **時刻**: ログやセッションの時刻ずれを避けるため、Windows の時刻同期（`w32tm /resync`）を有効にする。
+- **停止**: 各ウィンドウで `Ctrl-C`。閉じるだけでプロセスが残っていないか、タスク マネージャーで `python.exe` を確認する。
+
+## 7. PC-B のローカル認識へ切り替える（会場の保険）
+
+会場 Wi-Fi が細い・不安定なときは、クラウド認識を止め、PC-B の `recognition` でカメラを直接読む。手順と `GO_API_URL` の向き先は [cloud-recognition.md の「会場での切り替え」](./cloud-recognition.md) を参照する。切り替え時は **PC-A の home-camera を止める**（同じカメラを二重に読まない）。
+
+## 8. 展示当日のチェックリスト
+
+### 前日
+
+- [ ] PC-A / PC-B の充電・電源、Windows Update の再起動を済ませる
+- [ ] Python と依存（`home-camera` / `home-relay`）を入れ、`pytest` が通る
+- [ ] クラウドの deploy / smoke が成功している（`docs/DEPLOY.md`）
+- [ ] `home-camera --self-test --duration 20` を会場と同じ回線で実行し、推奨値を `.env` / 環境変数に反映する
+- [ ] 画面ログイン、赤外線のテスト（Tuya 経由）を確認する
+- [ ] PC-B のローカル認識（モデル・カメラ）も起動できることを確認する
+
+### 当日（起動）
+
+- [ ] 会場 Wi-Fi に接続し、PC-A のインターネット共有で ESP32 の LAN へ届く
+- [ ] ブラウザでカメラの MJPEG が開く。`Test-NetConnection` でポートも確認
+- [ ] 時刻を同期する（NTP）
+- [ ] 回線測定をもう一度実行し、前日と大きく変わったら fps / 解像度を下げる
+- [ ] 起動順: クラウド（DB → backend → front → 認識）→ PC-A の `home-relay` → `home-camera`
+- [ ] `home-camera` のログで `cloud connected`、`first frame sent`、`stats ... queue_dropped=0` を確認
+- [ ] ジェスチャーを試し、画面に検出と操作ログが出る
+- [ ] 不安定なら PC-B のローカル認識へ切り替える（§7）
+
+### 当日（停止）
+
+- [ ] `home-camera` を `Ctrl-C`（クラウド認識の接続を閉じる）
+- [ ] `home-relay` を `Ctrl-C`
+- [ ] 認識サービスを min 0 / 停止する（`deploy-stop` または `gcloud run services update ... --min-instances=0`）
+- [ ] Cloud SQL を停止する（`deploy-stop` の `stop`）。**停止忘れが一番高い**
+- [ ] `gcloud run services list` と `gcloud sql instances describe` で、認識が 0 台・DB が `NEVER` を確認
+- [ ] 画面・Actions の実行履歴に残っている実行が無いことを確認
+
+## 9. 注意・未確認
 
 - systemd のユニットは、`systemd-analyze verify` で構文として解釈されることまで確認済み（配置先の実行ファイルが無いため「not executable」の警告のみ）。実機での起動・再起動テストは未確認（実機を操作しないため）。
 - カメラのデバイス名（`/dev/video0`）・赤外線コントローラーの IP・クラウド URL は環境ごとに変わる。
