@@ -241,9 +241,13 @@ pip install -e .
 
 $env:CAMERA_URL = "http://192.168.1.50:81/stream"
 $env:CLOUD_WS_URL = "wss://<recognition>/ws/frames"
-$env:CLOUD_API_KEY = "<recognition-ingest-secret と同じ値>"
+$env:CLOUD_TOKEN_KID = "<kid>"
+$env:CLOUD_TOKEN_SECRET = "<HMAC の秘密>"
 home-camera
 ```
+
+- 認識は HMAC トークン（`v1.<kid>.<exp>.<sig>`、5分期限）を接続時の認証に使う。期限は既存の接続を切らない。再接続時に残りが60秒以下なら、トークンを作り直す。
+- 旧 `CLOUD_API_KEY`（`X-API-Key`）は移行中だけ使う。初回配備の HMAC 専用構成では不要（`RECOGNITION_ALLOW_LEGACY_KEY=false`）。
 
 ### 6.3 home-relay
 
@@ -313,16 +317,34 @@ home-relay
 
 確認スクリプト（`scripts/venue/check_network.py`、#215）を使うと、3〜5・7・8 をまとめて確認できる。表で OK / NG / 未確認 を表示し、終了コード 0（NG なし）/ 1（NG あり）を返す。鍵は環境変数で渡し、表示・ログに出さない。
 
+WSS の HMAC トークンは、次のどちらか一方で渡す（両方は設定しない）。
+
+方法1: 発行済みのトークン（`v1.<kid>.<exp>.<sig>`）を使う。
+
+```powershell
+$env:VENUE_WS_TOKEN = "..."
+```
+
+方法2: kid と秘密から、スクリプトが実行時に5分トークンを作る。
+
+```powershell
+$env:VENUE_WS_KID = "..."
+$env:VENUE_WS_SECRET = "..."
+```
+
+カメラ・赤外線の鍵と合わせて実行する。
+
 ```powershell
 $env:VENUE_CAMERA_API_KEY = "..."
 $env:VENUE_IR_API_KEY = "..."
-$env:VENUE_WS_API_KEY = "..."
 python scripts/venue/check_network.py `
   --camera-url http://192.168.10.106 `
   --ir-url http://192.168.10.60 `
   --ws-url wss://<recognition>/ws/frames
 ```
 
+- `VENUE_WS_TOKEN` と `VENUE_WS_KID`/`VENUE_WS_SECRET` を両方設定した場合は、`VENUE_WS_TOKEN` が優先され、kid/secret からは生成しない。
+- 旧 `VENUE_WS_API_KEY` / `CLOUD_API_KEY`（`X-API-Key`）は移行中だけ使う。
 - URL を指定しない項目は「未確認」になり、合否には含まれない。鍵が不要なカメラ・赤外線は鍵の環境変数を空にする。
 - スクリプトはネットワークを変更しない（確認だけ）。
 
