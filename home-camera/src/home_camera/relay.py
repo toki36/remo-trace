@@ -101,6 +101,7 @@ class CameraRelay:
             timeout_seconds=settings.camera_timeout_seconds,
             username=settings.camera_username,
             password=settings.camera_password,
+            api_key=settings.camera_api_key,
         )
         self._sender = sender or WebSocketSender(
             settings.cloud_ws_url,

@@ -6,8 +6,8 @@ import base64
 import http.client
 from collections.abc import Iterator
 from typing import BinaryIO
-from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 class MjpegError(Exception):
@@ -16,6 +16,28 @@ class MjpegError(Exception):
 
 class CameraError(Exception):
     """The camera connection failed or the stream ended."""
+
+
+class CameraAuthError(CameraError):
+    """The camera rejected the credentials (HTTP 401/403)."""
+
+
+class CameraUnreachableError(CameraError):
+    """The camera host could not be reached (DNS, refused, timeout)."""
+
+
+class CameraRedirectError(CameraError):
+    """The camera tried to redirect; credentials are never forwarded."""
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Refuse redirects so X-API-Key/Basic credentials never go to another URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = build_opener(_NoRedirectHandler)
 
 
 class _Reader:
@@ -153,14 +175,18 @@ class MjpegCamera:
         timeout_seconds: float = 5.0,
         username: str | None = None,
         password: str | None = None,
+        api_key: str | None = None,
     ) -> None:
         self._url = url
         self._timeout = timeout_seconds
         self._username = username
         self._password = password
+        self._api_key = api_key
 
     def _request(self) -> Request:
         request = Request(self._url, headers={"Accept": "multipart/x-mixed-replace"})
+        if self._api_key:
+            request.add_header("X-API-Key", self._api_key)
         if self._username is not None and self._password is not None:
             token = base64.b64encode(f"{self._username}:{self._password}".encode()).decode("ascii")
             request.add_header("Authorization", f"Basic {token}")
@@ -168,7 +194,7 @@ class MjpegCamera:
 
     def frames(self) -> Iterator[bytes]:
         try:
-            with urlopen(self._request(), timeout=self._timeout) as response:
+            with _opener.open(self._request(), timeout=self._timeout) as response:
                 content_type = response.headers.get("Content-Type", "")
                 if "multipart/x-mixed-replace" not in content_type.lower():
                     raise CameraError(f"unexpected Content-Type: {content_type!r}")
@@ -178,5 +204,11 @@ class MjpegCamera:
                 yield from iter_jpeg_frames(response, boundary)
         except CameraError:
             raise
+        except HTTPError as exc:
+            if exc.code in (401, 403):
+                raise CameraAuthError(f"camera rejected credentials (HTTP {exc.code})") from exc
+            if 300 <= exc.code < 400:
+                raise CameraRedirectError(f"camera redirect refused (HTTP {exc.code})") from exc
+            raise CameraError(f"camera returned HTTP {exc.code}") from exc
         except (MjpegError, URLError, OSError, http.client.HTTPException, EOFError) as exc:
-            raise CameraError(str(exc)) from exc
+            raise CameraUnreachableError(str(exc)) from exc

@@ -28,6 +28,7 @@ class Settings:
     log_interval_seconds: float = 30.0
     camera_username: str | None = None
     camera_password: str | None = None
+    camera_api_key: str | None = None
 
     @classmethod
     def from_env(cls, *, require_camera: bool = True) -> "Settings":
@@ -57,6 +58,8 @@ class Settings:
             log_interval_seconds=_number("LOG_INTERVAL_SECONDS", 30.0),
             camera_username=os.getenv("CAMERA_USERNAME") or None,
             camera_password=os.getenv("CAMERA_PASSWORD") or None,
+            # カメラが X-API-Key を使う場合の鍵。Secret Manager 由来の末尾改行を落とす。
+            camera_api_key=os.getenv("CAMERA_API_KEY", "").strip() or None,
         )
         settings._validate()
         return settings
@@ -82,6 +85,11 @@ class Settings:
             raise ConfigurationError("LOG_INTERVAL_SECONDS must be positive")
         if (self.camera_username is None) != (self.camera_password is None):
             raise ConfigurationError("set both CAMERA_USERNAME and CAMERA_PASSWORD, or neither")
+        if self.camera_api_key and self.camera_username is not None:
+            # 設計 §2.2: カメラの認証は X-API-Key か Basic のどちらか一方だけ。
+            raise ConfigurationError(
+                "set either CAMERA_API_KEY or CAMERA_USERNAME/CAMERA_PASSWORD, not both"
+            )
 
 
 def _required(name: str) -> str:

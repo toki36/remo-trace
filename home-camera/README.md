@@ -40,6 +40,9 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 | `BACKOFF_MAX_SECONDS` | `30` | 再接続待ちの上限 |
 | `LOG_INTERVAL_SECONDS` | `30` | 統計ログの間隔 |
 | `CAMERA_USERNAME` / `CAMERA_PASSWORD` | なし | カメラが Basic 認証を使う場合だけ両方設定 |
+| `CAMERA_API_KEY` | なし | カメラが `X-API-Key` 認証を使う場合に設定（`micon` の `CAMERA_API_KEY` と同じ値）。Basic 認証とはどちらか一方だけ |
+
+カメラが `X-API-Key` を要求する場合は `CAMERA_API_KEY` を設定する（ESP32 の `CAMERA_API_KEY` と同じ値）。値はコミットしない。Basic 認証とはどちらか一方だけ設定できる（両方設定すると起動エラー）。
 
 ## 起動・停止
 
