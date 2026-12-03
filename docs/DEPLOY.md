@@ -233,7 +233,7 @@ curl -fsS -H "Authorization: Bearer ${TOKEN}" "<URL>/healthz"
 1. GitHub の Actions → **Deploy app** → Run workflow。
 2. `image_tag` は空でよい（この実行のコミット SHA がタグになる）。タグは「今回ビルドしたイメージの名前」で、過去のイメージを指すものではない（旧版へ戻すのは §7.1 のリビジョン切り替え）。
 3. `production` の承認を押す。
-4. 完了後、Actions の Summary に front / backend の URL が出る。`/healthz` と画面は §3.8 と同じ認証付きの方法（プロキシまたは ID トークン）で確認する。
+4. 完了後、Actions の Summary に front / backend の URL が出る。現在は両方公開（`FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED` = `true`）なので、`/healthz` はその URL へ直接 `curl` し、画面は front の URL を開いてログインで確認する（§3.8）。フラグを `false` にした構成だけ、§3.8 のプロキシか ID トークンを使う。
 
 deploy は次を行う。
 
@@ -274,9 +274,23 @@ Actions → **Stop app** → Run workflow → `action: stop` → `production` �
 
 - [ ] front の URL を開くとログイン画面。ログイン後にダッシュボードと操作ログが表示される
 - [ ] 未ログインで `front/api/cameras` が 401（front の proxy 経由）
-- [ ] `/internal/detections` が鍵なしで 401、`X-API-Key` 一致で 200
-- [ ] `/api/relay/ir/commands/claim` がトークンなしで 401、`X-Relay-Token` 一致で 200
+- [ ] `POST /internal/detections` が鍵なしで 401、`X-API-Key` 一致で 200
+- [ ] `POST /api/relay/ir/commands/claim`（本文 `{"controllerId":"main-ir"}`）がトークンなしで 401、`X-Relay-Token` 一致で 200
 - [ ] 家の recognition と中継役が、backend の URL とそれぞれの鍵で動く
+
+この2つの API は `POST` と `Content-Type: application/json` が必要（本文なし・空 JSON は 400、鍵違いは 401）。確認例（`BACKEND_URL` は backend の URL）:
+
+```bash
+curl -fsS -X POST "${BACKEND_URL}/internal/detections" \
+  -H "Content-Type: application/json" -H "X-API-Key: ${INTERNAL_API_KEY}" \
+  -d '{"event_id":"deploy-check-1","camera_id":"smoke-test-camera","motion_code":"SMOKE_TEST_UNBOUND","confidence":0.5,"detected_at":"2026-01-01T00:00:00Z"}'
+
+curl -fsS -X POST "${BACKEND_URL}/api/relay/ir/commands/claim" \
+  -H "Content-Type: application/json" -H "X-Relay-Token: ${RELAY_TOKEN}" \
+  -d '{"controllerId":"main-ir"}'
+```
+
+検出の例は未登録のカメラ・モーションなので実機は動かず、操作ログに FAILED が1行残る。
 
 スモークテスト（§5.5）で、ログイン・401・検出と記録をまとめて確認できます。
 
@@ -351,4 +365,4 @@ backend も同様。
 - WIF の `environment` クレームの実値と信頼条件の一致。
 - Cloud Run（Direct VPC egress）から TLS 必須の Cloud SQL への実接続。
 - 予算通知の到達、東京リージョンの実費用。
-- 認証（#123）の追加後の画面ログインと環境変数名（変わる可能性がある）。
+- 実際の Cloud Run（両方公開・アプリ鍵）での画面ログイン、`X-API-Key` / `X-Relay-Token` の一致、front の proxy 経由の 401。§5.5 のスモークテストも実環境では未実行。環境変数名と秘密の配線は #123・#141/#142・#149・#161/#162 で確定済み。
