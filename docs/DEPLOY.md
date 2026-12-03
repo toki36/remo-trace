@@ -140,11 +140,7 @@ printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key
 RELAY_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
 
-# クラウド認識を使う場合だけ（§6）。旧方式（静的 X-API-Key）で、移行中だけ使う
-RECOGNITION_INGEST_KEY="$(openssl rand -hex 32)"
-printf '%s' "${RECOGNITION_INGEST_KEY}" | gcloud secrets versions add recognition-ingest-secret --data-file=-
-
-# HMAC の kid 一覧（security §2.1）。{[kid]: [secret]} の JSON。値は画面に出さない。
+# HMAC の kid 一覧（security §2.1）。{"kid": "secret"} の JSON。値は画面に出さない。
 # 複数 kid を持つので、初期は1件でも、ローテーション時は既存の JSON に追記する（§6.7）。
 read -rsp "kid (例 k1): " RECOGNITION_KID; echo
 RECOGNITION_KID_SECRET="$(openssl rand -hex 32)"
@@ -175,10 +171,18 @@ gcloud secrets versions access latest --secret=internal-api-key | wc -c
 ```
 
 - `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
-- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合の旧方式（静的 `X-API-Key`）で、`RECOGNITION_ALLOW_LEGACY_KEY=true` の移行中だけ使う（認識側 `WS_API_KEY`）。
 - `recognition-ingest-keys` は、HMAC トークンの有効な kid の一覧（`{kid: secret}` の JSON、改行なし）。認識サービスには**ファイル** `/etc/recognition-keys/keys.json` としてマウントし、`RECOGNITION_INGEST_KEYS_FILE` で場所を渡す。失効は一覧から kid を外す（§6.7）。
 - `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
 - 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
+
+#### 旧 X-API-Key（既存の非公開環境の移行用。初回配備では不要）
+
+初回配備は HMAC 専用のため、`recognition-ingest-secret` は登録しない。既存の非公開環境を旧 `X-API-Key` から移行する場合だけ、次を実行する。
+
+```bash
+RECOGNITION_INGEST_KEY="$(openssl rand -hex 32)"
+printf '%s' "${RECOGNITION_INGEST_KEY}" | gcloud secrets versions add recognition-ingest-secret --data-file=-
+```
 
 #### 既存の値を入れ直す（新しい版の追加）
 
@@ -482,9 +486,10 @@ gcloud run services logs read remo-trace-recognition \
 export CAMERA_URL="http://<ESP32 カメラ>/stream"
 export CLOUD_WS_URL="wss://<認識の URL>/ws/frames"
 # HMAC トークン。kid と secret は recognition-ingest-keys の1組と同じにする。
-# 値はコマンド履歴・画面・文書に残さない。
+# secret はコマンドラインに書かない（履歴に残る）。read -rsp で入力して export する。
 export CLOUD_TOKEN_KID="<kid>"
-export CLOUD_TOKEN_SECRET="<secret>"
+read -rsp "CLOUD_TOKEN_SECRET: " CLOUD_TOKEN_SECRET; echo
+export CLOUD_TOKEN_SECRET
 # 既定のまま始める（15 fps・640x480・q70）。fps は下げない:
 # 現行の手本・TARGET_FPS=15・WINDOW_FRAMES=30 に合わせているため
 # export TARGET_FPS=15
@@ -573,7 +578,8 @@ home-camera
   2. `gcloud run services get-iam-policy remo-trace-recognition --region <region>` で `allUsers` が無いことを確認する。
   3. `gcloud run services update-traffic ...` で旧鍵を受理する版へ traffic を戻す。
   4. 非公開のまま `gcloud run services proxy` など運用者の経路で動作を確認する。家の中継は接続できない。
-  5. 公開に戻すときは、HMAC 専用の版（`RECOGNITION_ALLOW_LEGACY_KEY=false`）で `--allow-unauthenticated` にする。公開のまま旧鍵受理の版へは戻さない。
+  5. 非公開のまま HMAC 専用版（`RECOGNITION_ALLOW_LEGACY_KEY=false`）を deploy する。**旧版へ traffic を固定した状態では、deploy だけでは振り分けは戻らない**ため、`gcloud run services update-traffic remo-trace-recognition --region <region> --to-revisions=<HMAC版>=100`（または `--to-latest`）で全 traffic を HMAC 版へ向ける。
+  6. `gcloud run services describe remo-trace-recognition --region <region> --format='value(status.traffic)'` で、旧版への配分が 0% であることを確認する。旧版への公開経路が残らないことを確認してから `--allow-unauthenticated` で公開する。公開のまま旧鍵受理の版へは戻さない。
   Terraform で IAM を管理している場合は `recognition_allow_unauthenticated=false` と一致させる（apply で `allUsers` が戻らないようにする）。
 - 旧鍵の版を無効化済みなら、新しい値を `recognition-ingest-secret` に追加し、家の `CLOUD_API_KEY` を同じ値へ更新する。ただし公開＋旧鍵は不可なので、HMAC の復旧を優先する。
 - traffic を戻すと Secret の参照も旧リビジョンのものに戻る。新しいリビジョンで外した `WS_API_KEY` は、ロールバック中だけ復活する。
