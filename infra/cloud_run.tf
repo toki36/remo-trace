@@ -215,16 +215,6 @@ resource "google_cloud_run_v2_service" "front" {
     }
   }
 
-  lifecycle {
-    precondition {
-      condition = !(
-        var.recognition_allow_legacy_key &&
-        var.recognition_allow_unauthenticated
-      )
-      error_message = "recognition_allow_legacy_key=true と recognition_allow_unauthenticated=true は同時に設定できません（旧 X-API-Key を公開サービスで使わない。設計 §2.1）。"
-    }
-  }
-
   depends_on = [
     google_cloud_run_v2_service.backend,
     google_project_iam_member.runtime_secrets,

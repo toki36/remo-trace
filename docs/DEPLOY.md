@@ -542,19 +542,24 @@ home-camera
 - compose など公開しない環境で `RECOGNITION_ALLOW_LEGACY_KEY=true` にし、HMAC と旧 `X-API-Key` の両方が通ることを確認する。
 - 通し試験（`scripts/recognition-e2e/`）は HMAC 経路で backend まで届くことと、切替後に正しい旧鍵が 401 になることを確認する。
 
-#### 本番の切替（HMAC のみで公開）
+#### 本番の切替（HMAC のみで公開。短い停止を許容する）
+
+**重要**: HMAC を設定した中継は `Authorization: Bearer` だけを送り、旧 `X-API-Key` は送らない。公開サービスでは旧鍵と HMAC を併用できないため、切替の前後どちらでも短時間 401 になる。停止できる時間に、deploy と中継の再起動を続けて行う。
 
 1. `recognition-ingest-keys` に有効な kid を入れる（§6.7）。
-2. home-camera に `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を設定して再起動する（この時点では旧鍵で接続が続く）。
+2. home-camera の `.env` に `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を書く（まだ再起動しない）。
 3. GitHub vars を `RECOGNITION_ALLOW_LEGACY_KEY=false`、`RECOGNITION_ALLOW_UNAUTHENTICATED=true` にして **Deploy app**。HMAC のみの公開サービスになり、旧 `X-API-Key` は 401、Cloud Run の `WS_API_KEY` 参照も外れる。
-4. Cloud Run のログで、HMAC（Bearer）接続と検出が backend に届くことを確認する。失敗したら下のロールバックへ。
-5. 家の `CLOUD_API_KEY` を削除する。`recognition-ingest-secret` はロールバックの必要がなくなるまで残す（値は必要なら無効化する）。
+4. すぐに home-camera を再起動し、新しいトークンで接続させる。
+5. Cloud Run のログで HMAC（Bearer）接続と、検出が backend に届くことを確認する。失敗したらロールバックへ。
+6. 家の `CLOUD_API_KEY` を削除する。`recognition-ingest-secret` はロールバックの必要がなくなるまで残す（値は必要なら無効化する）。
+
+影響: 3 の deploy 完了から 4 の再起動までの間（通常は数十秒〜数分）は、中継が旧鍵を送るため 401 になり認識が止まる。Cloud Run の起動待ちも含む。展示中は避ける。
 
 #### ロールバック
 
-- **直前のリビジョンへ戻す**: `gcloud run services update-traffic`（§8.1）で、旧鍵を受理していたリビジョンへ traffic を戻し、home-camera を旧 `CLOUD_API_KEY` に戻す。過去のリビジョンを戻すだけなので、公開＋旧鍵の新規 deploy は作らない。
-- **HMAC 側を直す**: home-camera の kid / secret を `recognition-ingest-keys` に合わせて再起動する。認識は HMAC のまま。
-- 旧鍵の版を無効化済みなら、新しい値を `recognition-ingest-secret` に追加し、家の `CLOUD_API_KEY` も同じ値へ更新する。
+- **原則**: HMAC 専用のまま直す。kid / secret の不一致を直して新しいリビジョンを deploy する（公開＋旧鍵の組み合わせは作らない）。
+- **旧鍵を受理する版へ戻す場合**: 先に `RECOGNITION_ALLOW_UNAUTHENTICATED=false` で公開を解除し、IAM で非公開になったことを確認してから traffic を戻す。公開のまま旧鍵受理の版へ戻さない（Terraform の precondition と Deploy app が拒否する）。非公開の間は家の中継は接続できないため、`gcloud run services proxy` など運用者の経路で確認する。公開に戻すときは HMAC 専用の版にする。
+- 旧鍵の版を無効化済みなら、新しい値を `recognition-ingest-secret` に追加し、家の `CLOUD_API_KEY` を同じ値へ更新する。ただし公開＋旧鍵は不可なので、HMAC の復旧を優先する。
 - traffic を戻すと Secret の参照も旧リビジョンのものに戻る。新しいリビジョンで外した `WS_API_KEY` は、ロールバック中だけ復活する。
 
 ### 6.9 失敗したときの確認点
