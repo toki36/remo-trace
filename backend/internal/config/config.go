@@ -18,9 +18,12 @@ type Config struct {
 	AllowedOrigins []string
 	DatabaseURL    string
 	Cooldown       time.Duration
-	Tuya           TuyaConfig
-	IR             IRConfig
-	Auth           AuthConfig
+	// ActionLogRetentionDays is how long action_logs are kept. 0 disables
+	// deletion and preserves all logs (the default).
+	ActionLogRetentionDays int
+	Tuya                   TuyaConfig
+	IR                     IRConfig
+	Auth                   AuthConfig
 }
 
 // AuthConfig は画面ログインと検出イベントの共有鍵の設定。
@@ -68,6 +71,13 @@ func Load() (Config, error) {
 	if cooldownSeconds < 0 {
 		return Config{}, errors.New("ACTION_COOLDOWN_SECONDS must not be negative")
 	}
+	actionLogRetentionDays, err := intValue("ACTION_LOG_RETENTION_DAYS", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	if actionLogRetentionDays < 0 {
+		return Config{}, errors.New("ACTION_LOG_RETENTION_DAYS must not be negative")
+	}
 	irRequestTimeoutMS, err := intValue("IR_REQUEST_TIMEOUT_MS", 3000)
 	if err != nil {
 		return Config{}, err
@@ -110,9 +120,10 @@ func Load() (Config, error) {
 	cfg := Config{
 		Port: strconv.Itoa(port),
 		// front は 127.0.0.1 でも開けるため、localhost と 127.0.0.1 の両方を既定で許可する。
-		AllowedOrigins: csvValue("ALLOWED_ORIGINS", []string{"http://localhost:5173", "http://127.0.0.1:5173"}),
-		DatabaseURL:    strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		Cooldown:       time.Duration(cooldownSeconds) * time.Second,
+		AllowedOrigins:         csvValue("ALLOWED_ORIGINS", []string{"http://localhost:5173", "http://127.0.0.1:5173"}),
+		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		Cooldown:               time.Duration(cooldownSeconds) * time.Second,
+		ActionLogRetentionDays: actionLogRetentionDays,
 		Tuya: TuyaConfig{
 			AccessID:  strings.TrimSpace(os.Getenv("TUYA_ACCESS_ID")),
 			SecretKey: strings.TrimSpace(os.Getenv("TUYA_SECRET_KEY")),

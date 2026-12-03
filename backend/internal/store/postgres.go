@@ -576,6 +576,27 @@ func (p *Postgres) AppendLog(ctx context.Context, input domain.ActionLog) (domai
 	return appendLogTx(ctx, p.pool, input)
 }
 
+// DeleteLogsBefore deletes at most limit rows older than cutoff. The inner
+// SELECT uses action_logs_created_at_idx and the batch keeps a single DELETE
+// from holding a long lock on a large table.
+func (p *Postgres) DeleteLogsBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	tag, err := p.pool.Exec(ctx, `
+		DELETE FROM action_logs
+		WHERE id IN (
+			SELECT id FROM action_logs
+			WHERE created_at < $1
+			ORDER BY created_at
+			LIMIT $2
+		)`, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 type queryExecer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }

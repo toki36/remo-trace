@@ -18,6 +18,7 @@ type Memory struct {
 	actions      map[string]domain.Action
 	bindings     map[string]domain.MotionBinding
 	logs         []domain.ActionLog
+	logCreatedAt map[string]time.Time
 	processed    map[string]time.Time
 	lastExecuted map[string]time.Time
 	irCommands   map[string]domain.IRCommand
@@ -30,6 +31,7 @@ func NewMemory(seed SeedData) *Memory {
 		appliances:   make(map[string]domain.Appliance),
 		actions:      make(map[string]domain.Action),
 		bindings:     make(map[string]domain.MotionBinding),
+		logCreatedAt: make(map[string]time.Time),
 		processed:    make(map[string]time.Time),
 		lastExecuted: make(map[string]time.Time),
 		irCommands:   make(map[string]domain.IRCommand),
@@ -461,5 +463,39 @@ func (m *Memory) appendLogLocked(input domain.ActionLog) (domain.ActionLog, erro
 	}
 	input.ID = id
 	m.logs = append([]domain.ActionLog{input}, m.logs...)
+	m.logCreatedAt[id] = time.Now()
 	return input, nil
+}
+
+// DeleteLogsBefore removes the oldest logs older than cutoff, up to limit.
+// The memory store keeps insertion time separately so it matches the
+// postgres created_at semantics without exposing it in the API model.
+func (m *Memory) DeleteLogsBefore(_ context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := make([]domain.ActionLog, 0, len(m.logs))
+	var deleted int64
+	// m.logs is newest first, so walk from the end to delete the oldest first.
+	for i := len(m.logs) - 1; i >= 0; i-- {
+		item := m.logs[i]
+		createdAt, ok := m.logCreatedAt[item.ID]
+		if !ok {
+			createdAt = item.DetectedAt
+		}
+		if deleted < int64(limit) && createdAt.Before(cutoff) {
+			delete(m.logCreatedAt, item.ID)
+			deleted++
+			continue
+		}
+		kept = append(kept, item)
+	}
+	// kept was built oldest first; restore newest-first order.
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	m.logs = kept
+	return deleted, nil
 }

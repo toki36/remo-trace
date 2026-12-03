@@ -44,6 +44,10 @@ type Store interface {
 
 	ClaimDetection(context.Context, domain.DetectionEvent, time.Duration, time.Time) (domain.DetectionClaim, error)
 	AppendLog(context.Context, domain.ActionLog) (domain.ActionLog, error)
+	// DeleteLogsBefore deletes up to limit action logs older than cutoff
+	// (oldest first) and returns the number of deleted rows. It never deletes
+	// logs at or after cutoff. limit <= 0 deletes nothing.
+	DeleteLogsBefore(context.Context, time.Time, int) (int64, error)
 
 	// IR command queue for the home relay. Claims are leased so one relay
 	// executes a command at a time; expired leases become claimable again.

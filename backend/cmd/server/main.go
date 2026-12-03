@@ -65,6 +65,21 @@ func run(logger *slog.Logger) error {
 	}
 	defer repository.Close()
 
+	if cfg.ActionLogRetentionDays > 0 {
+		logger.Info("action log retention enabled", "retention_days", cfg.ActionLogRetentionDays)
+		retentionCtx, stopRetention := context.WithCancel(context.Background())
+		retentionDone := make(chan struct{})
+		go func() {
+			defer close(retentionDone)
+			runActionLogRetention(retentionCtx, repository, cfg.ActionLogRetentionDays, logger)
+		}()
+		// Stop and wait before repository.Close (defers run LIFO).
+		defer func() {
+			stopRetention()
+			<-retentionDone
+		}()
+	}
+
 	tuyaExecutor, err := executor.NewTuya(cfg.Tuya, logger)
 	if err != nil {
 		return err
