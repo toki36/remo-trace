@@ -24,7 +24,8 @@ FRAMES_PATH = "/ws/frames"
 HEALTH_PATH = "/healthz"
 DEFAULT_MAX_FRAME_BYTES = 2 * 1024 * 1024
 # process_request で枠を取ったままハンドシェイクが失敗した場合に、枠を戻すまでの猶予。
-_ACTIVE_GRACE_SECONDS = 10.0
+# ハンドシェイクを予約したまま接続が来ない場合に、予約を解放するまでの猶予。
+_DEFAULT_HANDSHAKE_TIMEOUT_SECONDS = 10.0
 _STOP_POLL_SECONDS = 0.1
 
 
@@ -90,6 +91,7 @@ class WebSocketFrameSource:
         api_key: str = "",
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
         stale_after_seconds: float = 3.0,
+        handshake_timeout_seconds: float = _DEFAULT_HANDSHAKE_TIMEOUT_SECONDS,
     ) -> None:
         if not host:
             raise ValueError("host must not be empty")
@@ -99,19 +101,27 @@ class WebSocketFrameSource:
             raise ValueError("max_frame_bytes must be positive")
         if stale_after_seconds <= 0:
             raise ValueError("stale_after_seconds must be positive")
+        if handshake_timeout_seconds <= 0:
+            raise ValueError("handshake_timeout_seconds must be positive")
         self._host = host
         self._port = port
         self._api_key = api_key
         self._max_frame_bytes = max_frame_bytes
         self._stale_after_seconds = stale_after_seconds
+        self._handshake_timeout_seconds = handshake_timeout_seconds
         self._store = LatestFrameStore()
         self._ready = Event()
         self._stop = Event()
         self._thread: Thread | None = None
         self._start_error: BaseException | None = None
         self._conn_lock = Lock()
-        self._active = False
-        self._active_since = 0.0
+        # 同時接続の枠。_holder は予約または接続中の 1 本だけを指す。
+        # 予約（ハンドシェイク中）と接続済みを分け、解放は枠の持ち主だけが行う。
+        self._holder: int | None = None
+        self._holder_since = 0.0
+        self._holder_connected = False
+        self._next_holder = 0
+        self._handshake_slots: dict[int, int] = {}
         self._state = "stopped"
         self._bound_port = port
         self._frames_received = 0
@@ -153,12 +163,12 @@ class WebSocketFrameSource:
         if self._last_frame_at is not None:
             age = (now - self._last_frame_at).total_seconds()
         with self._conn_lock:
-            active = self._active
+            connected = self._holder_connected
         return WebSocketSourceStatus(
             state=self._state,
             host=self._host,
             port=self._bound_port,
-            connections=1 if active else 0,
+            connections=1 if connected else 0,
             frames_received=self._frames_received,
             rejected_connections=self._rejected_connections,
             last_frame_at=self._last_frame_at,
@@ -204,10 +214,11 @@ class WebSocketFrameSource:
                     await asyncio.sleep(_STOP_POLL_SECONDS)
         finally:
             with self._conn_lock:
-                self._active = False
+                self._holder = None
+                self._holder_connected = False
+                self._handshake_slots.clear()
 
     def _process_request(self, connection: Any, request: Any) -> Response | None:
-        del connection
         path = request.path.split("?", 1)[0]
         if path == HEALTH_PATH:
             return _http_response(200, "OK", b"ok")
@@ -221,14 +232,38 @@ class WebSocketFrameSource:
 
         now = monotonic()
         with self._conn_lock:
-            if self._active and now - self._active_since < _ACTIVE_GRACE_SECONDS:
-                return _http_response(429, "Too Many Requests", b"only one connection is allowed")
-            self._active = True
-            self._active_since = now
+            if self._holder is not None:
+                if self._holder_connected:
+                    # 接続中の枠は、経過時間にかかわらず占有したままにする。
+                    return _http_response(
+                        429, "Too Many Requests", b"only one connection is allowed"
+                    )
+                if now - self._holder_since < self._handshake_timeout_seconds:
+                    # ハンドシェイク中の予約。完了するまで 2 本目を通さない。
+                    return _http_response(
+                        429, "Too Many Requests", b"only one connection is allowed"
+                    )
+                # 予約したままハンドシェイクが来なかった。枠を回収する。
+                self._holder = None
+            self._next_holder += 1
+            token = self._next_holder
+            self._holder = token
+            self._holder_since = now
+            self._holder_connected = False
+            self._handshake_slots[id(connection)] = token
         return None
 
     async def _handle_connection(self, websocket: Any) -> None:
         peer = getattr(websocket, "remote_address", None)
+        with self._conn_lock:
+            token = self._handshake_slots.pop(id(websocket), None)
+            owns_slot = token is not None and token == self._holder
+            if owns_slot:
+                self._holder_connected = True
+        if not owns_slot:
+            # 枠を取れていない接続（または上書きされた予約）は受け付けない。
+            await websocket.close(code=1013, reason="another connection is active")
+            return
         logger.info("websocket frame client connected peer=%s", peer)
         try:
             async for message in websocket:
@@ -238,7 +273,10 @@ class WebSocketFrameSource:
             logger.warning("websocket frame client error peer=%s error=%s", peer, exc)
         finally:
             with self._conn_lock:
-                self._active = False
+                # 自分の枠だけを解放する（別の接続の枠を消さない）。
+                if token is not None and token == self._holder:
+                    self._holder = None
+                    self._holder_connected = False
             logger.info("websocket frame client disconnected peer=%s", peer)
 
     def _record_frame(self, message: Any) -> None:

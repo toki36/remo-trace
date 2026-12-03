@@ -100,3 +100,30 @@ def test_invalid_frames_are_ignored(source: WebSocketFrameSource) -> None:
     status = source.get_status()
     assert status.frames_received >= 1
     assert status.to_payload()["source_type"] == "websocket"
+
+
+def test_connection_survives_after_handshake_timeout() -> None:
+    """接続済みの枠は時間が経っても解放されず、2 本目・3 本目を拒否し続ける。"""
+    item = WebSocketFrameSource(
+        host="127.0.0.1", port=0, handshake_timeout_seconds=0.5
+    )
+    item.start()
+    try:
+        with connect(_url(item), open_timeout=3) as first:
+            time.sleep(0.9)
+            with pytest.raises(InvalidStatus) as rejected:
+                with connect(_url(item), open_timeout=3):
+                    pass
+            assert rejected.value.response.status_code == 429
+
+            # 拒否された接続が、1 本目の枠を消していないこと。
+            first.send(JPEG)
+            assert _wait_until(lambda: item.read_latest() is not None)
+            assert item.get_status().connections == 1
+
+            with pytest.raises(InvalidStatus) as third:
+                with connect(_url(item), open_timeout=3):
+                    pass
+            assert third.value.response.status_code == 429
+    finally:
+        item.stop()
