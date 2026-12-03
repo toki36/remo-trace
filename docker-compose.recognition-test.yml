@@ -56,6 +56,8 @@ services:
     environment:
       CAMERA_URL: http://mock-camera:8080/stream
       CLOUD_WS_URL: ws://recognition:8080/ws/frames
+      # compose のサービス名は localhost ではないため、試験に限り明示的に許可する。
+      CLOUD_ALLOW_INSECURE_WS: "true"
       CLOUD_API_KEY: e2e-ingest-key
       TARGET_FPS: "15"
     depends_on:
