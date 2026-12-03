@@ -1,0 +1,107 @@
+# 家の中継役の通し試験用の上書きファイル。
+#   docker compose -f docker-compose.yml -f docker-compose.relay-test.yml up -d db backend mock-ir ...
+# scripts/relay-e2e/run.py が起動・確認・後片付けまで行う。
+#
+# - backend の IR_CONTROLLER_URL を届かない先（ir-down）にして、実行時に
+#   コマンドが中継役のキューへ積まれるようにする。
+# - mock-ir は成功経路、failing-ir は 5xx（failed の確認）に使う。
+# - flaky-proxy は最初の result 報告だけ 500 を返し、結果返却の再試行を確認する。
+services:
+  backend:
+    environment:
+      RELAY_TOKEN: local-relay-token
+      IR_CONTROLLER_ID: main-ir
+      IR_CONTROLLER_URL: http://ir-down:8080
+      IR_CONTROLLER_API_KEY: dev-mock-ir-key
+
+  # 届かない IR コントローラー（起動するだけで待ち受けない）。
+  ir-down:
+    image: alpine:3.20
+    command: ["sleep", "3600"]
+    networks:
+      - remo-trace
+
+  # 常に 500 を返す IR コントローラー。
+  failing-ir:
+    image: python:3.12-slim
+    command: ["python", "/srv/failing_ir.py"]
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./scripts/relay-e2e/failing_ir.py:/srv/failing_ir.py:ro
+    ports:
+      - "127.0.0.1:${FAILING_IR_PORT:-28991}:8080"
+    networks:
+      - remo-trace
+
+  # 最初の result 報告だけ 500 を返すプロキシ（それ以外は backend へ転送）。
+  flaky-proxy:
+    image: python:3.12-slim
+    command: ["python", "/srv/flaky_proxy.py"]
+    environment:
+      PORT: "8090"
+      UPSTREAM: http://backend:8080
+      FAIL_RESULT_ONCE: "1"
+    volumes:
+      - ./scripts/relay-e2e/flaky_proxy.py:/srv/flaky_proxy.py:ro
+    ports:
+      - "127.0.0.1:${PROXY_PORT:-28990}:8090"
+    networks:
+      - remo-trace
+
+  relay-success:
+    image: python:3.12-slim
+    working_dir: /app
+    command: ["sh", "-c", "pip install -q -e . && home-relay --once"]
+    environment:
+      CLOUD_API_URL: http://backend:8080
+      RELAY_TOKEN: local-relay-token
+      CONTROLLER_ID: main-ir
+      IR_CONTROLLER_URL: http://mock-ir:8080
+      IR_CONTROLLER_API_KEY: dev-mock-ir-key
+      REQUEST_TIMEOUT_SECONDS: "5"
+    volumes:
+      - ./home-relay:/app
+    depends_on:
+      - backend
+      - mock-ir
+    networks:
+      - remo-trace
+
+  relay-failure:
+    image: python:3.12-slim
+    working_dir: /app
+    command: ["sh", "-c", "pip install -q -e . && home-relay --once"]
+    environment:
+      CLOUD_API_URL: http://backend:8080
+      RELAY_TOKEN: local-relay-token
+      CONTROLLER_ID: main-ir
+      IR_CONTROLLER_URL: http://failing-ir:8080
+      REQUEST_TIMEOUT_SECONDS: "5"
+    volumes:
+      - ./home-relay:/app
+    depends_on:
+      - backend
+    networks:
+      - remo-trace
+
+  # 結果返却の再試行を確認するため、常駐で動かす（スクリプトが止める）。
+  relay-retry:
+    image: python:3.12-slim
+    working_dir: /app
+    command: ["sh", "-c", "pip install -q -e . && home-relay"]
+    environment:
+      CLOUD_API_URL: http://flaky-proxy:8090
+      RELAY_TOKEN: local-relay-token
+      CONTROLLER_ID: main-ir
+      IR_CONTROLLER_URL: http://mock-ir:8080
+      IR_CONTROLLER_API_KEY: dev-mock-ir-key
+      POLL_INTERVAL_SECONDS: "1"
+      REQUEST_TIMEOUT_SECONDS: "5"
+    volumes:
+      - ./home-relay:/app
+    depends_on:
+      - backend
+      - mock-ir
+    networks:
+      - remo-trace
