@@ -12,14 +12,14 @@
 
 | 場所 | 資源 |
 |---|---|
-| Cloud Run | `remo-trace-front`（React Router の SSR）、`remo-trace-backend`（Go API） |
+| Cloud Run | `remo-trace-front`（React Router の SSR）、`remo-trace-backend`（Go API）、`remo-trace-recognition`（認識。任意・`recognition_enabled`） |
 | Cloud SQL | PostgreSQL 16（インスタンス `remo-trace-db`、DB `remo_trace`） |
-| Artifact Registry | Docker リポジトリ `remo-trace`（イメージは `front` / `backend`） |
-| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`tuya-access-id`、`tuya-secret-key` |
+| Artifact Registry | Docker リポジトリ `remo-trace`（イメージは `front` / `backend` / `recognition`） |
+| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`recognition-ingest-secret`、`tuya-access-id`、`tuya-secret-key` |
 | Workload Identity Federation | 配備用 `github` プール / `github-oidc`、停止用 `github-stop` プール / `github-oidc-stop` |
 | サービスアカウント | 配備 `github-deploy`、停止 `github-stop`、実行 `remo-trace-runtime` |
 
-認識・カメラ・赤外線は家に残る（クラウドから家へ接続しない）。画面と API は Cloud Run、DB は Cloud SQL、イメージは Artifact Registry、秘密は Secret Manager に置く。
+カメラ・赤外線は家に残る（クラウドから家へ接続しない）。認識は家（従来）でも、クラウドの `remo-trace-recognition`（§6、任意）でも動かせる。クラウドの場合は家のカメラ中継が JPEG を WebSocket で送り、認識は検出だけを backend へ送る。画面と API は Cloud Run、DB は Cloud SQL、イメージは Artifact Registry、秘密は Secret Manager に置く。
 
 ## 2. 軍曹が用意するもの
 
@@ -66,6 +66,11 @@
    | `TUYA_DRY_RUN` | `true`（実機を使うときだけ `false`） |
    | `FRONT_ALLOW_UNAUTHENTICATED` | `false`（front は非公開のまま。確認は §3.8 の `gcloud run services proxy` で行う。一般公開する場合だけ `true` にするが、ログインは必須） |
    | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（**必須**。家の recognition・中継役は Cloud Run の IAM トークンを持たないため、backend を公開し、セッション・`X-API-Key`・`X-Relay-Token` で守る） |
+   | `RECOGNITION_ENABLED` | `false`（認識をクラウドで動かすときだけ `true`。§6） |
+   | `RECOGNITION_SERVICE_NAME` | `remo-trace-recognition` |
+   | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`） |
+   | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。`WS_API_KEY` は必須） |
+   | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -135,6 +140,10 @@ printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key
 RELAY_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
 
+# クラウド認識を使う場合だけ（§6）。家のカメラ中継の WS_API_KEY と同じ値にする
+RECOGNITION_INGEST_KEY="$(openssl rand -hex 32)"
+printf '%s' "${RECOGNITION_INGEST_KEY}" | gcloud secrets versions add recognition-ingest-secret --data-file=-
+
 SESSION_SECRET="$(openssl rand -hex 32)"
 printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
 
@@ -158,6 +167,7 @@ gcloud secrets versions access latest --secret=internal-api-key | wc -c
 ```
 
 - `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
+- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合に家のカメラ中継の `WS_API_KEY` と同じ値を設定する。
 - `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
 - 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
 
@@ -285,16 +295,17 @@ curl -fsS -H "Authorization: Bearer ${TOKEN}" "<URL>/api/healthz"
 ## 4. 日常の deploy
 
 1. GitHub の Actions → **Deploy app** → Run workflow。
-2. `image_tag` は空でよい（この実行のコミット SHA がタグになる）。タグは「今回ビルドしたイメージの名前」で、過去のイメージを指すものではない（旧版へ戻すのは §7.1 のリビジョン切り替え）。
+2. `image_tag` は空でよい（この実行のコミット SHA がタグになる）。タグは「今回ビルドしたイメージの名前」で、過去のイメージを指すものではない（旧版へ戻すのは §8.1 のリビジョン切り替え）。
 3. `production` の承認を押す。
 4. 完了後、Actions の Summary に front / backend の URL が出る。backend は公開なので、`<backend の URL>/api/healthz` を直接 `curl` できる。front は非公開のままなので、`gcloud run services proxy` で `http://127.0.0.1:18080/api/healthz` と画面のログインを確認する（§3.8）。front を一般公開した構成だけ、front の URL を直接開いて確認する。
 
 deploy は次を行う。
 
-- backend / front のイメージをビルドして Artifact Registry へ push。
+- backend / front（と、認識が有効なら recognition）のイメージをビルドして Artifact Registry へ push。
 - Cloud SQL が停止中（`settings.activationPolicy=NEVER`）なら起動し、`RUNNABLE` になるまで待つ。
 - backend を更新（DB URL は Secret、CORS は front の URL）。front を更新（API の URL は実行時の環境変数）。
 - 最後に backend の `ALLOWED_ORIGINS` を front の URL に合わせる。
+- 認識は `RECOGNITION_ENABLED=true` のときだけ、**front の後**に配備する（認識の失敗で front の配備が止まらないようにする）。min 0 で、家のカメラ中継が接続したときだけ起動する。
 
 ## 5. 停止と再開
 
@@ -303,7 +314,8 @@ deploy は次を行う。
 Actions → **Stop app** → Run workflow → `action: stop` → `production` の承認。
 
 - Cloud SQL を停止する（`activationPolicy=NEVER`）。
-- Cloud Run を最小 0 にする（サービスは残す）。
+- Cloud Run を最小 0 にする（サービスは残す）。認識サービスも対象（無い場合は skip）。
+- 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
 
 ### 5.2 夜間の自動停止
 
@@ -374,18 +386,110 @@ python3 scripts/smoke/smoke_test.py \
 - `--stop-start` を付けた場合だけ、Cloud SQL の停止→起動と healthz の復帰も確認します。**DB が一時停止し課金・利用に影響する**ため、軍曹が明示した場合だけ実行してください（担当は実行しません）。停止は `activation-policy=NEVER`（Cloud SQL は停止しても `RUNNABLE` を返すため `settings.activationPolicy` で判定）、起動は `ALWAYS` です。停止中に backend の healthz が 503 かつ本文が `storage is unavailable` になることも確認します（通信断・401・汎用の 503 は停止の証拠にしません）。失敗時は元の設定へ戻し、戻せない場合は手動対応を表示します。
 - 秘密の実値・ID トークンは保存しません。
 
-## 6. 費用の注意
+## 6. 認識のクラウド化（任意）
+
+設計と費用の根拠は `docs/cloud-recognition.md`。使うときだけ有効にする。
+
+### 6.1 有効にする条件
+
+- 認識の WebSocket 入力（#196）と GL ライブラリ（#200）が `main` に入っている。
+- `recognition-ingest-secret` の版を Secret Manager に入れた（§3.3）。
+- 家のカメラ中継（`home-camera`）を起動できる（#3 / #190）。カメラは家の LAN から届くこと。
+- 実機での動作・処理速度は、配備後の測定（#4）まで**未確認**。
+
+### 6.2 Terraform と GitHub の設定
+
+`infra/terraform.tfvars`:
+
+```hcl
+recognition_enabled                = true
+# 家のカメラ中継は IAM トークンを持たないため、公開して WS_API_KEY で守る
+recognition_allow_unauthenticated  = true
+recognition_cpu                    = "2"     # GitHub の RECOGNITION_CPU と同じ値
+recognition_memory                 = "4Gi"   # GitHub の RECOGNITION_MEMORY と同じ値
+recognition_timeout_seconds        = 3600
+recognition_camera_id              = "cloud-camera"
+```
+
+`terraform apply` の後、`terraform output recognition_url` で URL を確認する。
+
+GitHub の vars（§2.6）:
+
+- `RECOGNITION_ENABLED=true`（false の間は deploy が認識を作らない）
+- `RECOGNITION_ALLOW_UNAUTHENTICATED=true`（家のカメラ中継から接続する場合）
+- `RECOGNITION_SERVICE_NAME`・`RECOGNITION_CAMERA_ID`・`RECOGNITION_CPU`・`RECOGNITION_MEMORY`
+
+秘密は deploy が Secret Manager から参照する（値は GitHub に置かない）。
+
+### 6.3 deploy と確認
+
+**Deploy app** を実行する。認識は backend・front の後に配備され、min 0 で待機する。
+
+```bash
+URL="$(gcloud run services describe remo-trace-recognition \
+  --region asia-northeast1 --format='value(status.url)')"
+curl -fsS "${URL}/healthz"        # ok（認識を公開した場合）
+# 非公開の場合は proxy で確認する
+gcloud run services proxy remo-trace-recognition --region asia-northeast1 --port 8083
+curl -fsS http://127.0.0.1:8083/healthz
+```
+
+家のカメラ中継の送信先は **`wss://<認識の URL>/ws/frames`**。Cloud Run の URL は `https://` なので、WebSocket は `wss://` に読み替える。
+
+### 6.4 家のカメラ中継
+
+家の PC で `home-camera`（#3 / #190）を起動する。設定の例（変数名は実装に合わせる）:
+
+```bash
+CLOUD_WS_URL="wss://<認識の URL>/ws/frames"
+WS_API_KEY="<recognition-ingest-secret と同じ値>"
+CAMERA_SOURCE="http://<ESP32 カメラ>/stream"
+# fps・解像度・JPEG 品質は実装の変数に合わせて下げる（設計は 15 fps・640x480・q70）
+```
+
+- 起動ログで「接続」「送信フレーム数」「切断時の再接続」を確認する。
+- 同時接続は 1 本だけ。2 本目は 429 になるので、同じ鍵で二重に起動しない。
+- 接続すると Cloud Run が 0 台から起動する。初回はモデルの読み込みで数十秒かかることがある（**未確認**）。
+- 中継の常駐化は `docs/HOME-RUNTIME.md` を参照する。
+
+### 6.5 起動と停止
+
+- 接続が無いときは min 0。家のカメラ中継が接続したときだけ起動する。
+- WebSocket は Cloud Run のリクエスト上限（最大 60 分）で切れる。サーバーは 30 分で区切る設計で、中継が自動で再接続する。
+- **Stop app** は認識も min 0 にする。ただし WebSocket が開いている間はインスタンスが残り課金されるため、**止めるときは家のカメラ中継も止める**。
+- 完全に止める場合は Cloud Run サービスを削除する（deploy で再作成）。`deletion_protection` に注意。
+
+### 6.6 費用
+
+- WebSocket が開いている間はインスタンス課金。2 vCPU / 4 GiB で約 **$0.16/時**。
+- 無料枠（240,000 vCPU 秒・450,000 GiB 秒/月）を超えた分だけ。月 31 時間程度までは無料枠内（他の Cloud Run 利用と合算）。
+- 詳細と計算は `docs/cloud-recognition.md` §4。
+
+### 6.7 失敗したときの確認点
+
+| 症状 | 確認点 |
+|---|---|
+| 中継が 401（invalid API key） | 中継の `WS_API_KEY` と Secret `recognition-ingest-secret` の値が同じか。改行が混ざっていないか（§3.3） |
+| 中継が 429 | 既に別の中継が接続していないか（同時 1 接続）。前のプロセスが残っていないか |
+| 接続できない・タイムアウト | `RECOGNITION_ENABLED=true` か、`recognition_allow_unauthenticated` / `RECOGNITION_ALLOW_UNAUTHENTICATED` が true か、URL が `wss://` か。0 台からの起動待ちの可能性 |
+| `/healthz` が 404 | URL とパス（`/healthz`）を確認。サービスが認識のものか |
+| 接続するが検出が出ない | 中継の fps・解像度、Cloud Run のログ（フレーム受信・モデル読み込み）、backend の `/internal/detections` が 401 でないか（`GO_API_KEY`）、`CAMERA_ID` とモーションの紐付け |
+| しばらくすると切れる | 60 分のリクエスト上限。中継の再接続ログを確認（30 分で区切る設計） |
+| 認識が再起動を繰り返す | Cloud Run のログで OOM・起動プローブ・モデル読み込みを確認。CPU / メモリを上げる（`recognition_cpu` / `recognition_memory`） |
+
+## 7. 費用の注意
 
 - **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間の自動処理は 23:00 JST の停止だけで、次の起動は手動の start または deploy に依存する。停止時間は運用次第で、「半分になる」とは限らない（朝の自動起動は #144 を参照）。
 - **Cloud Run**: 最小インスタンス 0 なので待機中の課金はない。リクエスト数と実行時間で課金。
+- **Cloud Run（認識）**: WebSocket が開いている間はインスタンス課金（CPU・メモリ）。2 vCPU / 4 GiB で約 $0.16/時、無料枠（240,000 vCPU 秒・450,000 GiB 秒/月）を超えた分だけ。詳細は `docs/cloud-recognition.md` §4。
 - **パブリック IPv4 は付けない**（待機中の IPv4 課金を避ける）。
 - **Artifact Registry**: 0.5 GiB まで無料。直近 5 世代を保持し、30 日を超えた古い世代は削除する。
 - **予算通知**: 月額（既定 20）と 50% / 90% / 100% で通知。通貨は請求アカウントの通貨に合わせる（USD 以外なら `budget_currency_code` を変える）。
 - 概算は `docs/cloud-architecture.md` §8。東京リージョンの実単価・egress は未確認。
 
-## 7. 戻し方
+## 8. 戻し方
 
-### 7.1 直前のリビジョンへ戻す
+### 8.1 直前のリビジョンへ戻す
 
 ```bash
 gcloud run revisions list --service remo-trace-front --region asia-northeast1
@@ -397,12 +501,12 @@ backend も同様。
 
 **Deploy app はチェックアウトしたソースから常にビルドするため、古い `image_tag` を指定しても過去のイメージには戻らない**（同じタグ名で新しい内容を push する）。旧版へ戻す場合は、上のリビジョンの traffic 切り替えを使う。
 
-### 7.2 止める
+### 8.2 止める
 
 - 一時停止: **Stop app** の `stop`（DB のデータは残る）。
 - 完全に消す: Cloud SQL / Cloud Run の削除は破壊的で、`deletion_protection` が有効。必要な場合だけ軍曹が手動で行う（この文書では手順にしない）。
 
-## 8. よくある失敗
+## 9. よくある失敗
 
 | 症状 | 確認点 |
 |---|---|
@@ -414,11 +518,14 @@ backend も同様。
 | DB に接続できない | 停止中（`activationPolicy=NEVER`）でないか。プライベート IP・Direct VPC egress。`sslmode=require` と Cloud SQL の `ENCRYPTED_ONLY`。deploy は停止中なら自動で起動する |
 | 画面は出るが API で CORS エラー | backend の `ALLOWED_ORIGINS` が front の URL と一致するか（`localhost` と `127.0.0.1` は別）。deploy が最後に更新する |
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
+| クラウド認識に接続できない | §6.7（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
+| 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
 
-## 9. 未確認
+## 10. 未確認
 
 - 実際の `terraform apply`、deploy / stop / start の実行。
 - WIF の `environment` クレームの実値と信頼条件の一致。
 - Cloud Run（Direct VPC egress）から TLS 必須の Cloud SQL への実接続。
 - 予算通知の到達、東京リージョンの実費用。
 - 実際の Cloud Run（backend 公開・front 非公開、アプリ鍵）での画面ログイン、`X-API-Key` / `X-Relay-Token` の一致、front の proxy 経由の 401。§5.5 のスモークテストも実環境では未実行。環境変数名と秘密の配線は #123・#141/#142・#149・#161/#162 で確定済み。
+- 認識のクラウド化（§6）の実配備・WebSocket 接続・家のカメラ中継との通し・処理速度。実クラウドでは未実行。
