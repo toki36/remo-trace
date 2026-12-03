@@ -12,6 +12,15 @@
 #
 # 秘密の値（家の CLOUD_TOKEN_SECRET に設定する値）は、画面に出さず、
 # 権限 600 のファイルに書く。家へ渡したら、そのファイルを削除する。
+#
+# 並行実行の条件（重要）:
+#   Secret Manager には、版の追加に「読んだ版から変わっていないこと」を条件にする機能がない。
+#   このスクリプトのロックは、同じ端末・同じ HOME の同時実行だけを防ぐ。次は、同じプロジェクトで
+#   並行して行わない: 別の端末、別の Cloud Shell、別の HOME、手動の版の追加・更新、他のスクリプト。
+#   登録直後の確認は、「その時点の最新の版」に今の鍵があるかを見るだけで、その後に別の登録が
+#   古い一覧で上書きした場合は検出できない。複数の kid を続けて登録した後は、最後に
+#   `gcloud secrets versions access latest --secret=recognition-ingest-keys` の kid の一覧で、
+#   期待する kid がすべて残っているかを、1回確認する。
 # bash -x / set -x で起動されても、秘密をトレースに出さない
 set +x
 set -euo pipefail
@@ -27,7 +36,7 @@ while [ $# -gt 0 ]; do
     --kid) KID="${2:-}"; shift 2 ;;
     --project) PROJECT="${2:-}"; shift 2 ;;
     --add) ADD="true"; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "不明な引数: $1" >&2; exit 2 ;;
   esac
 done
@@ -124,9 +133,16 @@ PY
 gc secrets versions add "${SECRET_NAME}" --data-file="${tmp_dir}/keys.json" >/dev/null
 registered="true"
 
-# 登録後の確認: 最新の版に、今の kid と秘密が入っているか（競合で消えていないか）
-if ! latest="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null)" \
-  || ! LATEST_JSON="${latest}" NEW_KID="${KID}" NEW_SECRET="${new_secret}" python3 -c 'import json,os,sys; d=json.loads(os.environ["LATEST_JSON"]); sys.exit(0 if d.get(os.environ["NEW_KID"])==os.environ["NEW_SECRET"] else 1)' 2>/dev/null; then
+# 登録後の確認: 最新の版に、今の kid と秘密が入っているか。
+# 「読み取れない」と「鍵が違う」を区別する（読み取れないだけなら、鍵は有効かもしれない）
+verify_cmd="gcloud secrets versions access latest --secret=${SECRET_NAME} | python3 -c 'import json,sys; print(list(json.load(sys.stdin)))'"
+if ! latest="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null)"; then
+  echo "登録は成功しましたが、直後の読み取りに失敗し、確認できていません。" >&2
+  echo "${secret_file} は削除せず、保持してください。次で、kid=${KID} が一覧にあることを確認してください:" >&2
+  echo "  ${verify_cmd}" >&2
+  exit 1
+fi
+if ! LATEST_JSON="${latest}" NEW_KID="${KID}" NEW_SECRET="${new_secret}" python3 -c 'import json,os,sys; d=json.loads(os.environ["LATEST_JSON"]); sys.exit(0 if d.get(os.environ["NEW_KID"])==os.environ["NEW_SECRET"] else 1)' 2>/dev/null; then
   echo "警告: 登録後の最新の版に、kid=${KID} の鍵が確認できません。別の登録と競合した可能性があります。" >&2
   echo "${secret_file} の鍵は使わないでください。削除し、別の kid で、もう一度実行してください。" >&2
   exit 1
