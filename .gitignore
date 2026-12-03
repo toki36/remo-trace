@@ -9,6 +9,7 @@ infra/crash.log
 infra/*.tfvars
 infra/*.tfvars.json
 infra/override.tf
+infra/backend.hcl
 infra/override.tf.json
 !infra/terraform.tfvars.example
 
