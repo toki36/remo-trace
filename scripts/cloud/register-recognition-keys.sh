@@ -12,6 +12,8 @@
 #
 # 秘密の値（家の CLOUD_TOKEN_SECRET に設定する値）は、画面に出さず、
 # 権限 600 のファイルに書く。家へ渡したら、そのファイルを削除する。
+# bash -x / set -x で起動されても、秘密をトレースに出さない
+set +x
 set -euo pipefail
 umask 077
 
@@ -48,10 +50,22 @@ if ! gc secrets describe "${SECRET_NAME}" >/dev/null 2>&1; then
   exit 1
 fi
 
-# 既存の版（有効なもの）があるか
+# 既存の版（有効なもの）があるか。取得の失敗と「版なし」を区別する
+if ! versions_out="$(gc secrets versions list "${SECRET_NAME}" --filter="state=ENABLED" --limit=1 --format="value(name)" 2>/dev/null)"; then
+  echo "${SECRET_NAME} の版の一覧を取得できませんでした。権限と通信を確認してください。何も変更していません。" >&2
+  exit 1
+fi
 existing=""
-if gc secrets versions list "${SECRET_NAME}" --filter="state=ENABLED" --limit=1 --format="value(name)" 2>/dev/null | grep -q .; then
-  existing="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null || true)"
+if [ -n "${versions_out}" ]; then
+  # 版がある: 読めて、JSON のオブジェクトであることを確認できたときだけ続ける
+  if ! existing="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null)"; then
+    echo "${SECRET_NAME} の最新の版を読めませんでした。何も変更していません。" >&2
+    exit 1
+  fi
+  if ! printf '%s' "${existing}" | python3 -c 'import json,sys; sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)' 2>/dev/null; then
+    echo "${SECRET_NAME} の最新の版が、JSON のオブジェクトではありません。何も変更していません。" >&2
+    exit 1
+  fi
 fi
 
 if [ -n "${existing}" ] && [ "${ADD}" != "true" ]; then
@@ -60,10 +74,24 @@ if [ -n "${existing}" ] && [ "${ADD}" != "true" ]; then
   exit 3
 fi
 
-tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${tmp_dir}"' EXIT
-new_secret="$(openssl rand -hex 32)"
 secret_file="./recognition-token-secret-${KID}.txt"
+if [ -e "${secret_file}" ]; then
+  echo "${secret_file} が既にあります。上書きしません。中身を確認して、削除または移動してください。" >&2
+  exit 1
+fi
+tmp_dir="$(mktemp -d)"
+registered="false"
+cleanup() {
+  rm -rf "${tmp_dir}"
+  # 版を追加できなかったときは、使われない鍵ファイルを残さない
+  if [ "${registered}" != "true" ]; then rm -f "${secret_file}"; fi
+}
+trap cleanup EXIT
+new_secret="$(openssl rand -hex 32)"
+# 版を追加する前に、鍵ファイルを新規・権限 600 で確保して書く（既存は上書きしない）
+( set -C; : > "${secret_file}" ) 2>/dev/null || { echo "${secret_file} を作成できません。何も変更していません。" >&2; exit 1; }
+chmod 600 "${secret_file}"
+printf '%s' "${new_secret}" > "${secret_file}"
 
 # 既存の一覧に kid を足して、改行なしの JSON を作る。値は環境変数で渡し、引数に出さない
 EXISTING_JSON="${existing}" NEW_KID="${KID}" NEW_SECRET="${new_secret}" python3 - "${tmp_dir}/keys.json" <<'PY'
@@ -81,9 +109,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 PY
 
 gc secrets versions add "${SECRET_NAME}" --data-file="${tmp_dir}/keys.json" >/dev/null
-
-printf '%s' "${new_secret}" > "${secret_file}"
-chmod 600 "${secret_file}"
+registered="true"
 
 count="$(wc -c < "${tmp_dir}/keys.json" | tr -d ' ')"
 echo "登録しました: ${SECRET_NAME}（kid=${KID}、JSON ${count} バイト）"
