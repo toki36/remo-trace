@@ -21,9 +21,9 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
 - recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
-- 公開設定は front / backend / recognition で別の変数に分かれている（既定はすべて `false`）。
-  - `front_allow_unauthenticated`: ブラウザから開くときだけ `true`。
-  - `backend_allow_unauthenticated`: 家の recognition・中継役が直接呼ぶときだけ `true`。`true` にする場合も、アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）を必須にする。
+- 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
+  - `front_allow_unauthenticated`: `false`（非公開）が既定。確認は `gcloud run services proxy` で行い、一般公開するときだけ `true` にする（ログインは必須）。
+  - `backend_allow_unauthenticated`: **`true`（必須）**。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵だけで backend を呼ぶ。公開したうえで、セッション・`X-API-Key`・`X-Relay-Token` で守る。
   - `recognition_allow_unauthenticated`: 家のカメラ中継から接続するときだけ `true`。`true` にする場合も `WS_API_KEY` を必須にする。
 
 ### Terraform と GitHub Actions の公開設定
@@ -32,13 +32,14 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 
 | サービス | Terraform 変数 | GitHub Actions の vars | 意味 |
 |---|---|---|---|
-| front | `front_allow_unauthenticated` | `FRONT_ALLOW_UNAUTHENTICATED` | ブラウザから開けるようにする |
-| backend | `backend_allow_unauthenticated` | `BACKEND_ALLOW_UNAUTHENTICATED` | 家の recognition・中継役が呼べるようにする |
-| recognition | `recognition_allow_unauthenticated` | `RECOGNITION_ALLOW_UNAUTHENTICATED` | 家のカメラ中継から接続できるようにする（`WS_API_KEY` は必須） |
+| front | `front_allow_unauthenticated` | `FRONT_ALLOW_UNAUTHENTICATED` | 非公開が既定。確認は proxy。一般公開するときだけ `true` |
+| backend | `backend_allow_unauthenticated` | `BACKEND_ALLOW_UNAUTHENTICATED` | **必須（`true`）**。公開＋アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）で守る |
+| recognition | `recognition_allow_unauthenticated` | `RECOGNITION_ALLOW_UNAUTHENTICATED` | 家のカメラ中継から接続するときだけ `true`（`WS_API_KEY` 必須） |
 
-- 既定はすべて `false`。認証（#123）と秘密（#141）が入るまでは `true` にしない。
-- 変更するときは Terraform の値を変えて `apply` し、同じ値を GitHub の vars にも設定して deploy する（またはその逆）。片方だけ `true` にしない。
-- backend を `false` にする場合は、front の実行用 SA に `roles/run.invoker` が必要（現状の Terraform では未定義）。家側のクライアントは IAM トークンを持たないため、現行構成では backend に直接届かない。
+- 現在の運用は `front_allow_unauthenticated = false`（front は非公開のまま `gcloud run services proxy` で確認）、`backend_allow_unauthenticated = true`。認識を使う場合は `recognition_allow_unauthenticated = true`。
+- backend を公開する理由: 家の recognition・中継役は Cloud Run の IAM トークンを持たず、front の proxy も ID トークンに依存しない。backend を IAM で閉じると `/api/*` と家側の送信が 401 になる。公開しても、アプリの鍵（セッション・`X-API-Key`・`X-Relay-Token`）が無いリクエストは 401 になる。
+- 変更するときは Terraform の値を変えて `apply` し、同じ値を GitHub の vars にも設定して deploy する（またはその逆）。サービスごとに独立しているが、IAM と deploy は同じ値に揃える。
+- backend を `false` にする場合は、front の実行用 SA に `roles/run.invoker` を付け、家側の recognition・中継役にも ID トークンを持たせる必要がある（現状は未実装）。
 
 ## 秘密名と環境変数の対応
 
@@ -91,7 +92,7 @@ Terraform は次を作らない（担当の禁止事項）。
    - 変数: `GCP_PROJECT_ID`、`GCP_REGION`、`ARTIFACT_REPOSITORY`（`terraform output artifact_repository`）
    - 変数: `WIF_PROVIDER`（`terraform output workload_identity_provider`）、`DEPLOY_SERVICE_ACCOUNT`（`terraform output deploy_service_account_email`）
    - 変数: `RUNTIME_SERVICE_ACCOUNT`、`CLOUD_SQL_INSTANCE`、`BACKEND_SERVICE_NAME`、`FRONT_SERVICE_NAME`、`TUYA_DRY_RUN`、`TUYA_REGION`
-   - 公開設定: `FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED`（Terraform の `front_allow_unauthenticated` / `backend_allow_unauthenticated` と同じ値にする。対応は上の「Terraform と GitHub Actions の公開設定」を参照）
+   - 公開設定: `FRONT_ALLOW_UNAUTHENTICATED=false` / `BACKEND_ALLOW_UNAUTHENTICATED=true`（Terraform の `front_allow_unauthenticated = false` / `backend_allow_unauthenticated = true` と同じ値にする。対応は上の「Terraform と GitHub Actions の公開設定」を参照）
    - 秘密は使わない（WIF）。
 
 ## 初回の手順（軍曹）
@@ -187,7 +188,7 @@ terraform apply
 - 夜間・手動停止用 SA（`github-stop`）: Cloud SQL の get/update と Cloud Run の get/update だけの custom role。配備権限は持たない。
 - WIF は deploy 用と stop 用で**プールごと分け**、provider の信頼条件は `workflow_ref`（main の deploy-app.yml / deploy-stop.yml）と ref・environment（deploy は production、stop は production または production-nightly）まで限定する。同じプールだと principalSet が同じになり、停止用 SA を配備から impersonate できてしまうため。
 - 実行用 SA: `cloudsql.client`、`secretmanager.secretAccessor`、`logging.logWriter`。
-- backend を非公開にする場合（`backend_allow_unauthenticated = false`）は、front の実行用 SA に `roles/run.invoker` を付ける必要がある（現状の Terraform では未定義）。家の recognition・中継役は IAM トークンを持たないため、現行クライアントでは直接届かない。
+- backend は**公開（`backend_allow_unauthenticated = true`）を前提**にする。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵（`X-API-Key` / `X-Relay-Token`）で守る。非公開にする場合は、front の実行用 SA に `roles/run.invoker` を付け、家側の 2 つにも ID トークンを持たせる必要がある（現状は未実装）。
 
 ## 注意・未確認
 

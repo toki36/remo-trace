@@ -64,8 +64,8 @@
    | `BACKEND_SERVICE_NAME` | `remo-trace-backend` |
    | `FRONT_SERVICE_NAME` | `remo-trace-front` |
    | `TUYA_DRY_RUN` | `true`（実機を使うときだけ `false`） |
-   | `FRONT_ALLOW_UNAUTHENTICATED` | `true`（画面を公開する。アプリのログインは必須） |
-   | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（家の recognition・中継役が IAM トークンを持たないため公開し、`X-API-Key` / `X-Relay-Token` / セッションで守る） |
+   | `FRONT_ALLOW_UNAUTHENTICATED` | `false`（front は非公開のまま。確認は §3.8 の `gcloud run services proxy` で行う。一般公開する場合だけ `true` にするが、ログインは必須） |
+   | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（**必須**。家の recognition・中継役は Cloud Run の IAM トークンを持たないため、backend を公開し、セッション・`X-API-Key`・`X-Relay-Token` で守る） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -106,11 +106,14 @@ terraform apply \
 terraform output -raw cloud_sql_private_ip
 ```
 
-DB ユーザーを作る（パスワードはチャット・リポジトリに書かない）。
+DB ユーザーを作る。パスワードは `database-url` にそのまま入るため、**記号を含まない hex** で生成する（記号を使う場合は URL エンコードする）。パスワードはチャット・リポジトリに書かない。同じシェルで続けて Secret に登録する。
 
 ```bash
-gcloud sql users create remo_trace --instance=remo-trace-db --password='...'
+DB_PASSWORD="$(openssl rand -hex 24)"
+gcloud sql users create remo_trace --instance=remo-trace-db --password="${DB_PASSWORD}"
 ```
+
+既に DB ユーザーがある環境でパスワードを作り直す場合は、`gcloud sql users set-password remo_trace --instance=remo-trace-db --password="${DB_PASSWORD}"` も実行する。
 
 Secret Manager に値を入れる前に、#149（issue-141）の変更と「1. 先行する資源だけを作る」の `-target` apply で秘密の「器」（`admin-password` を含む）が作成済みであること。`database-url` はプライベート IP への TCP 接続で、TLS を必須にする（Cloud SQL 側も `ENCRYPTED_ONLY`）。
 
@@ -118,18 +121,60 @@ Secret Manager に値を入れる前に、#149（issue-141）の変更と「1. �
 postgres://USER:PASSWORD@PRIVATE_IP:5432/remo_trace?sslmode=require
 ```
 
+Secret Manager には**末尾の改行を含めずに**登録する。改行が混ざると `INTERNAL_API_KEY` などの値が一致せず 401 になる（初回配備で発生）。`echo` や here-string（`<<<`）は改行を足すため使わず、`printf '%s'` で渡す。
+
 ```bash
-gcloud secrets versions add database-url --data-file=-
-gcloud secrets versions add internal-api-key --data-file=-
-gcloud secrets versions add relay-token --data-file=-
-gcloud secrets versions add admin-session-secret --data-file=-
-gcloud secrets versions add admin-password --data-file=-
+# DB 接続文字列（上で生成した DB_PASSWORD を同じシェルで使う。記号を含む場合は URL エンコードする）
+printf '%s' "postgres://remo_trace:${DB_PASSWORD}@PRIVATE_IP:5432/remo_trace?sslmode=require" \
+  | gcloud secrets versions add database-url --data-file=-
+
+# 32 バイトの hex（64 文字）を生成して登録する。家側に設定するときだけ値を使う
+INTERNAL_API_KEY="$(openssl rand -hex 32)"
+printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key --data-file=-
+
+RELAY_TOKEN="$(openssl rand -hex 32)"
+printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
+
+SESSION_SECRET="$(openssl rand -hex 32)"
+printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
+
+# 画面ログインのパスワード（16 文字以上を推奨。アプリは長さを強制しない）。末尾改行を入れない
+read -rsp "admin password: " ADMIN_PASSWORD; echo
+printf '%s' "${ADMIN_PASSWORD}" | gcloud secrets versions add admin-password --data-file=-
+
 # 実機の Tuya を使う場合だけ（TUYA_DRY_RUN=false）。dry-run では登録不要
-gcloud secrets versions add tuya-access-id --data-file=-
-gcloud secrets versions add tuya-secret-key --data-file=-
+read -rsp "Tuya access id: " TUYA_ACCESS_ID; echo
+printf '%s' "${TUYA_ACCESS_ID}" | gcloud secrets versions add tuya-access-id --data-file=-
+read -rsp "Tuya secret key: " TUYA_SECRET_KEY; echo
+printf '%s' "${TUYA_SECRET_KEY}" | gcloud secrets versions add tuya-secret-key --data-file=-
 ```
 
-確認: `gcloud secrets versions list database-url` に有効な版があること。
+確認:
+
+```bash
+gcloud secrets versions list database-url   # 有効な版があること
+gcloud secrets versions access latest --secret=internal-api-key | wc -c
+# 64 なら改行なし。65 なら末尾に改行が入っている（登録し直す）
+```
+
+- `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
+- `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
+- 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
+
+#### 既存の値を入れ直す（新しい版の追加）
+
+Secret Manager は版単位で、`versions add` は常に新しい版を追加する（既存の版は消えない）。改行付きの値だった、または値を変える場合は、上の `printf '%s'` で新しい版を追加する。
+
+```bash
+INTERNAL_API_KEY="$(openssl rand -hex 32)"
+printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key --data-file=-
+gcloud secrets versions list internal-api-key   # 新しい版が ENABLED で先頭に増える
+```
+
+- Cloud Run は `:latest` を**インスタンス起動時**に解決する。稼働中のインスタンスは再起動するまで古い値のまま。`min_instance_count=0` のため、`versions add` の後に deploy しなくても、次のリクエストで新しいインスタンスが起動すると新しい値になる（既存インスタンスが残っている間は混在し得る）。
+- **改行だけを直す場合は同じ値**の新しい版を追加するので、家側の設定は変えなくてよい。
+- 値を変える場合は、新しい版を追加した後に家側の `GO_API_KEY` / `RELAY_TOKEN` も同じ値へ更新する。切り替え中は一時的に 401 になり得るため、短時間で両方を更新する（認識・中継を止められる時間に行う）。
+- 古い版は、新しい値で `/internal/detections` やログインを確認してから無効化する（`gcloud secrets versions disable <版番号> --secret=<秘密名>`）。
 
 #### Secret 名 → 環境変数 → サービスの対応
 
@@ -203,7 +248,9 @@ gcloud run services describe remo-trace-front --region asia-northeast1 \
   --format='value(status.url)'
 ```
 
-`FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED` を `false` にしたサービスは、認証なしの `curl` では 403 になる。呼び出し権限のあるアカウントで、認証付きのプロキシか ID トークンを使う。現在の運用は両方 `true`（front は公開＋ログイン、backend は公開＋アプリ鍵）なので、通常は URL へ直接アクセスして確認できる。プロキシはフラグを `false` にしたときや、切り替え前の確認に使う。
+現在の運用は **backend を公開**（`BACKEND_ALLOW_UNAUTHENTICATED=true`）し、アプリの鍵（セッション・`X-API-Key`・`X-Relay-Token`）で守る。家の recognition・中継役は Cloud Run の IAM トークンを持たず、front の proxy も ID トークンに依存しない構成（初回配備では backend 非公開のため `/api/*` が 401）なので、backend を IAM で閉じると届かない。
+
+**front は非公開**（`FRONT_ALLOW_UNAUTHENTICATED=false`）のままにする。front の確認は下の `gcloud run services proxy` を使う。非公開の Cloud Run は認証なしの `curl` では 403 になるため、呼び出し権限のあるアカウントでプロキシか ID トークンを使う。
 
 端末を分けて、プロキシの起動と確認を順に行う。
 
@@ -220,8 +267,8 @@ gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080
 ```bash
 # 端末2: 端末1に「Listening on ...」が出たことを確認してから、
 # 1つずつ実行する。-f と --max-time により、503 や無応答は失敗（非0）になる。
-curl --max-time 10 -fsS http://127.0.0.1:18081/healthz
-curl --max-time 10 -fsS http://127.0.0.1:18080/healthz
+curl --max-time 10 -fsS http://127.0.0.1:18081/api/healthz
+curl --max-time 10 -fsS http://127.0.0.1:18080/api/healthz
 ```
 
 2つとも成功（`{"status":"ok"}`）するまで確認する。終わったら端末1のプロキシを Ctrl+C で止める。
@@ -230,17 +277,17 @@ curl --max-time 10 -fsS http://127.0.0.1:18080/healthz
 
 ```bash
 TOKEN="$(gcloud auth print-identity-token)"
-curl -fsS -H "Authorization: Bearer ${TOKEN}" "<URL>/healthz"
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "<URL>/api/healthz"
 ```
 
-画面の確認は、front の URL をブラウザで開き、管理画面のパスワードでログインする（未ログインでは管理 API が 401）。backend は公開だが、`/api/*` はセッション、`/internal/detections` は `X-API-Key`、`/api/relay/*` は `X-Relay-Token` が無いと 401 になる。IAM で閉じた構成に戻した場合だけ、`gcloud run services proxy` か ID トークンを使う。
+画面の確認は、front を一般公開しない場合は `gcloud run services proxy remo-trace-front --region asia-northeast1 --port 18080` を起動したまま、ブラウザで `http://127.0.0.1:18080` を開き、管理画面のパスワードでログインする（未ログインでは管理 API が 401）。backend は公開だが、`/api/*` はセッション、`/internal/detections` は `X-API-Key`、`/api/relay/*` は `X-Relay-Token` が無いと 401 になる。
 
 ## 4. 日常の deploy
 
 1. GitHub の Actions → **Deploy app** → Run workflow。
 2. `image_tag` は空でよい（この実行のコミット SHA がタグになる）。タグは「今回ビルドしたイメージの名前」で、過去のイメージを指すものではない（旧版へ戻すのは §7.1 のリビジョン切り替え）。
 3. `production` の承認を押す。
-4. 完了後、Actions の Summary に front / backend の URL が出る。現在は両方公開（`FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED` = `true`）なので、`/healthz` はその URL へ直接 `curl` し、画面は front の URL を開いてログインで確認する（§3.8）。フラグを `false` にした構成だけ、§3.8 のプロキシか ID トークンを使う。
+4. 完了後、Actions の Summary に front / backend の URL が出る。backend は公開なので、`<backend の URL>/api/healthz` を直接 `curl` できる。front は非公開のままなので、`gcloud run services proxy` で `http://127.0.0.1:18080/api/healthz` と画面のログインを確認する（§3.8）。front を一般公開した構成だけ、front の URL を直接開いて確認する。
 
 deploy は次を行う。
 
@@ -269,17 +316,19 @@ Actions → **Stop app** → Run workflow → `action: stop` → `production` �
 
 ### 5.4 公開時の認証確認（#123 / #141 / #142 は解決済み）
 
-現在の運用は、**front と backend の両方を Cloud Run で公開**し、backend はアプリの鍵で守る構成です（#161/#162 で公開フラグを front/backend に分離、#149 で認証用の秘密を配線済み）。front はログイン必須、backend はセッション・`X-API-Key`・`X-Relay-Token` で守ります。
+現在の運用は、**backend を Cloud Run で公開**してアプリの鍵で守り、**front は非公開**のまま `gcloud run services proxy` で確認する構成です（#161/#162 で公開フラグを front/backend に分離、#149 で認証用の秘密を配線済み）。
+
+backend を公開する理由: 家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵（`X-API-Key` / `X-Relay-Token`）だけで backend を呼ぶ。front の proxy は ID トークンに依存しない構成で、backend を IAM で閉じると `/api/*` が 401 になる（初回配備のスモークで確認）。backend はセッション（`/api/*`）・`X-API-Key`（`/internal/detections`）・`X-Relay-Token`（`/api/relay/*`）が無いリクエストを 401 にするので、公開してもアプリの中身は鍵で守られる。front はログイン画面を配るだけで、一般公開する必要はない。
 
 デプロイ前に確認する:
 
-- [ ] GitHub vars の `FRONT_ALLOW_UNAUTHENTICATED` と `BACKEND_ALLOW_UNAUTHENTICATED` が両方 `true`（Terraform は `front_allow_unauthenticated` / `backend_allow_unauthenticated`。片方だけ変えない）
+- [ ] GitHub vars の `BACKEND_ALLOW_UNAUTHENTICATED` が `true`、`FRONT_ALLOW_UNAUTHENTICATED` が `false`（Terraform は `backend_allow_unauthenticated = true` / `front_allow_unauthenticated = false`。サービスごとに独立している）
 - [ ] `admin-password` / `admin-session-secret` / `internal-api-key` / `relay-token` の版を Secret Manager に入れた（Tuya は実機モードだけ）
 - [ ] 画面ログインのパスワードを決め、`admin-password` に入れた
 
 デプロイ後に確認する:
 
-- [ ] front の URL を開くとログイン画面。ログイン後にダッシュボードと操作ログが表示される
+- [ ] front の proxy（`http://127.0.0.1:18080`）を開くとログイン画面。ログイン後にダッシュボードと操作ログが表示される
 - [ ] 未ログインで `front/api/cameras` が 401（front の proxy 経由）
 - [ ] `POST /internal/detections` が鍵なしで 401、`X-API-Key` 一致で 200
 - [ ] `POST /api/relay/ir/commands/claim`（本文 `{"controllerId":"main-ir"}`）がトークンなしで 401、`X-Relay-Token` 一致で 200
@@ -303,7 +352,7 @@ curl -fsS -X POST "${BACKEND_URL}/api/relay/ir/commands/claim" \
 
 ### 5.5 配備後のスモークテスト（1コマンド）
 
-配備直後に、front / backend の `/healthz`、front 経由のログイン・管理 API 401・操作ログ、操作を起こさない試験イベントの受理と記録をまとめて確認できます。結果は OK / NG / 未確認 の表で表示され、NG があれば終了コード 1 になります。使い方の詳細は `scripts/smoke/README.md`。
+配備直後に、front / backend の `/api/healthz`、front 経由のログイン・管理 API 401・操作ログ、操作を起こさない試験イベントの受理と記録をまとめて確認できます。結果は OK / NG / 未確認 の表で表示され、NG があれば終了コード 1 になります。使い方の詳細は `scripts/smoke/README.md`。
 
 ```bash
 # 端末1・端末2（Cloud Run を一般公開していない場合）。Listening を確認してから次へ
@@ -372,4 +421,4 @@ backend も同様。
 - WIF の `environment` クレームの実値と信頼条件の一致。
 - Cloud Run（Direct VPC egress）から TLS 必須の Cloud SQL への実接続。
 - 予算通知の到達、東京リージョンの実費用。
-- 実際の Cloud Run（両方公開・アプリ鍵）での画面ログイン、`X-API-Key` / `X-Relay-Token` の一致、front の proxy 経由の 401。§5.5 のスモークテストも実環境では未実行。環境変数名と秘密の配線は #123・#141/#142・#149・#161/#162 で確定済み。
+- 実際の Cloud Run（backend 公開・front 非公開、アプリ鍵）での画面ログイン、`X-API-Key` / `X-Relay-Token` の一致、front の proxy 経由の 401。§5.5 のスモークテストも実環境では未実行。環境変数名と秘密の配線は #123・#141/#142・#149・#161/#162 で確定済み。
