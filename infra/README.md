@@ -12,7 +12,7 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 | `network.tf` | Cloud SQL 用の VPC・サブネット・プライベートサービス接続（プライベート IP 用） |
 | `sql.tf` | Cloud SQL for PostgreSQL 16（Enterprise・`db-f1-micro`・SSD 10GB・単一ゾーン・自動バックアップ・プライベート IP のみ）とデータベース |
 | `secrets.tf` | Secret Manager の秘密の「器」（`database-url` など。値は入れない） |
-| `cloud_run.tf` | Cloud Run の front / backend、実行用サービスアカウント、起動プローブ（`/healthz`）、backend の Direct VPC egress、公開設定 |
+| `cloud_run.tf` | Cloud Run の front / backend / recognition、実行用サービスアカウント、起動プローブ（`/healthz`）、backend の Direct VPC egress、公開設定 |
 | `budget.tf` | 月額予算と通知（金額・通貨・しきい値は変数） |
 | `wif.tf` | GitHub Actions 用の Workload Identity Federation、deploy 用 SA と最小権限 |
 
@@ -20,9 +20,11 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend の `DATABASE_URL` は Secret Manager の `database-url`（`latest`）を参照する。値はプライベート IP への TCP 接続（後述）。
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
-- 公開設定は front / backend で別の変数に分かれている（既定は両方 `false`）。
+- recognition は WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
+- 公開設定は front / backend / recognition で別の変数に分かれている（既定はすべて `false`）。
   - `front_allow_unauthenticated`: ブラウザから開くときだけ `true`。
   - `backend_allow_unauthenticated`: 家の recognition・中継役が直接呼ぶときだけ `true`。`true` にする場合も、アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）を必須にする。
+  - `recognition_allow_unauthenticated`: 家のカメラ中継から接続するときだけ `true`。`true` にする場合も `WS_API_KEY` を必須にする。
 
 ### Terraform と GitHub Actions の公開設定
 
@@ -32,8 +34,9 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 |---|---|---|---|
 | front | `front_allow_unauthenticated` | `FRONT_ALLOW_UNAUTHENTICATED` | ブラウザから開けるようにする |
 | backend | `backend_allow_unauthenticated` | `BACKEND_ALLOW_UNAUTHENTICATED` | 家の recognition・中継役が呼べるようにする |
+| recognition | `recognition_allow_unauthenticated` | `RECOGNITION_ALLOW_UNAUTHENTICATED` | 家のカメラ中継から接続できるようにする（`WS_API_KEY` は必須） |
 
-- 既定はどちらも `false`。認証（#123）と秘密（#141）が入るまでは `true` にしない。
+- 既定はすべて `false`。認証（#123）と秘密（#141）が入るまでは `true` にしない。
 - 変更するときは Terraform の値を変えて `apply` し、同じ値を GitHub の vars にも設定して deploy する（またはその逆）。片方だけ `true` にしない。
 - backend を `false` にする場合は、front の実行用 SA に `roles/run.invoker` が必要（現状の Terraform では未定義）。家側のクライアントは IAM トークンを持たないため、現行構成では backend に直接届かない。
 
@@ -47,6 +50,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | `internal-api-key` | `INTERNAL_API_KEY`（backend・front） / `GO_API_KEY`（recognition） | backend・front・recognition | 検出イベントの共有鍵。front は中継する実クライアント IP が front 由来であることを示す署名にも同じ値を使う。recognition は家側で同じ値を `GO_API_KEY` に設定する |
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
+| `recognition-ingest-secret` | `WS_API_KEY` | recognition（家のカメラ中継と共有） | カメラ中継 → 認識の `X-API-Key`。公開する場合もこの鍵を必須にする |
 | `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
 | `tuya-access-id` | `TUYA_ACCESS_ID` | backend | 実機の Tuya を使う場合だけ。`TUYA_DRY_RUN=false` のときだけ参照する（#160） |
 | `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | 同上 |
@@ -54,7 +58,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 - 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
 - `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
 - front（Cloud Run）は `BACKEND_PUBLIC_URL`（通常の環境変数）に加え、`internal-api-key` を `INTERNAL_API_KEY` として読む。front が中継時に `X-Client-IP`（実ブラウザ IP）と `X-Proxy-Secret`（この鍵）を付け、backend は鍵が一致するときだけその IP をログイン制限のキーに使う。Cloud Run は backend の `X-Forwarded-For` 右端に front の送信元 IP を足すため、XFF だけでは全ブラウザが同じキーになるのを防ぐ。front はこの鍵をブラウザへ返さない。新しい秘密は増やさない。
-- recognition・home-relay は家側で動くため Secret Manager を直接読まない。同じ値をそれぞれの環境変数（`GO_API_KEY` / `RELAY_TOKEN`）に設定する。
+- クラウドの recognition は Secret Manager から `GO_API_KEY`・`WS_API_KEY` を読む。家のカメラ中継は `recognition-ingest-secret` と同じ値を `WS_API_KEY` に設定する。home-relay は家側で `RELAY_TOKEN` を設定する。
 - backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
 - dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、deploy が `--remove-secrets` で Tuya の参照を外す。
 - `TUYA_REGION` と `TUYA_DRY_RUN` は秘密ではなく通常の env で渡す。

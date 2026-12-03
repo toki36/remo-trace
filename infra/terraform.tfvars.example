@@ -12,12 +12,20 @@ budget_currency_code  = "USD"
 # backend を true にする場合も、アプリ認証（セッション・X-API-Key・X-Relay-Token）は必須。
 # front_allow_unauthenticated    = true
 # backend_allow_unauthenticated  = true
+# 認識サービスは家のカメラ中継から WebSocket で受けるため、使うときだけ true。
+# recognition_allow_unauthenticated = true
 
 # 任意。apply 後に front の URL を入れて CORS を許可する。
 # allowed_origins = "https://remo-trace-front-xxxxx.a.run.app"
 
 # deploy workflow が push するイメージタグ（コミット SHA を想定）。
 # image_tag = "0123456789abcdef"
+
+# 認識サービス（#193）。min 0 / max 1・同時接続 1 は固定。
+# recognition_cpu                    = "2"
+# recognition_memory                 = "4Gi"
+# recognition_timeout_seconds        = 3600
+# recognition_camera_id              = "cloud-camera"
 
 # イメージを Artifact Registry の外に置く場合だけ指定する。
 # front_image   = "..."

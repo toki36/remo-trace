@@ -53,12 +53,15 @@ env:
   REPOSITORY: ${{ vars.ARTIFACT_REPOSITORY }}
   BACKEND_SERVICE: ${{ vars.BACKEND_SERVICE_NAME || 'remo-trace-backend' }}
   FRONT_SERVICE: ${{ vars.FRONT_SERVICE_NAME || 'remo-trace-front' }}
+  RECOGNITION_SERVICE: ${{ vars.RECOGNITION_SERVICE_NAME || 'remo-trace-recognition' }}
+  RECOGNITION_CAMERA_ID: ${{ vars.RECOGNITION_CAMERA_ID || 'cloud-camera' }}
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
   TUYA_REGION: ${{ vars.TUYA_REGION || 'us' }}
   FRONT_ALLOW_UNAUTHENTICATED: ${{ vars.FRONT_ALLOW_UNAUTHENTICATED || 'false' }}
   BACKEND_ALLOW_UNAUTHENTICATED: ${{ vars.BACKEND_ALLOW_UNAUTHENTICATED || 'false' }}
+  RECOGNITION_ALLOW_UNAUTHENTICATED: ${{ vars.RECOGNITION_ALLOW_UNAUTHENTICATED || 'false' }}
   IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
 
 jobs:
@@ -90,6 +93,14 @@ jobs:
           image="${REPOSITORY}/backend:${IMAGE_TAG}"
           echo "backend image: ${image}"
           docker build --tag "${image}" ./backend
+          docker push "${image}"
+
+      - name: Build and push recognition image
+        run: |
+          set -euo pipefail
+          image="${REPOSITORY}/recognition:${IMAGE_TAG}"
+          echo "recognition image: ${image}"
+          docker build --tag "${image}" ./recognition
           docker push "${image}"
 
       - name: Build and push front image
@@ -202,6 +213,36 @@ jobs:
           echo "BACKEND_URL=${backend_url}" >> "${GITHUB_ENV}"
           echo "backend URL: ${backend_url}"
 
+      - name: Deploy recognition (Cloud Run)
+        run: |
+          set -euo pipefail
+          image="${REPOSITORY}/recognition:${IMAGE_TAG}"
+          # 家のカメラ中継から WebSocket で受ける。秘密は Secret Manager から。
+          env_vars="INPUT_MODE=websocket,WS_HOST=0.0.0.0,WS_PORT=8080"
+          env_vars="${env_vars},CAMERA_ID=${RECOGNITION_CAMERA_ID}"
+          env_vars="${env_vars},GO_API_URL=${BACKEND_URL}/internal/detections"
+          secret_vars="GO_API_KEY=internal-api-key:latest"
+          secret_vars="${secret_vars},WS_API_KEY=recognition-ingest-secret:latest"
+          auth_flag="--no-allow-unauthenticated"
+          if [ "${RECOGNITION_ALLOW_UNAUTHENTICATED}" = "true" ]; then
+            auth_flag="--allow-unauthenticated"
+          fi
+          echo "deploying ${RECOGNITION_SERVICE} (${image}) public=${RECOGNITION_ALLOW_UNAUTHENTICATED}"
+          gcloud run deploy "${RECOGNITION_SERVICE}" \
+            --image "${image}" \
+            --region "${REGION}" \
+            --platform managed \
+            --port 8080 \
+            --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
+            --update-secrets "${secret_vars}" \
+            --update-env-vars "${env_vars}" \
+            --timeout 3600 \
+            --concurrency 1 \
+            --min-instances 0 \
+            --max-instances 1 \
+            "${auth_flag}" \
+            --quiet
+
       - name: Deploy front (Cloud Run)
         run: |
           set -euo pipefail
@@ -243,6 +284,9 @@ jobs:
             echo "### Deploy 完了"
             echo "- front: ${front_url}"
             echo "- backend: ${BACKEND_URL}"
+            recognition_url="$(gcloud run services describe "${RECOGNITION_SERVICE}" \
+              --region "${REGION}" --format='value(status.url)')"
+            echo "- recognition: ${recognition_url}"
             echo "- image tag: ${IMAGE_TAG}"
             echo "- backend auth: AUTH_REQUIRED=true（秘密は Secret Manager）"
           } >> "${GITHUB_STEP_SUMMARY}"
