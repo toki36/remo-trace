@@ -328,3 +328,18 @@ jobs:
       - name: pytest
         working-directory: home-camera
         run: pytest
+
+  scripts:
+    name: scripts (venue / smoke tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: scripts/venue のテスト
+        # -v で各テスト名を出し、失敗箇所を特定できるようにする。
+        run: python -m unittest discover -s scripts/venue -p 'test_*.py' -v
+      - name: scripts/smoke のテスト
+        run: python -m unittest discover -s scripts/smoke -p 'test_*.py' -v
