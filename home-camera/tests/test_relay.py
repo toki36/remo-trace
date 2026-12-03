@@ -333,6 +333,8 @@ def test_slow_sender_causes_queue_drops_and_adaptive_fps_drop():
     assert relay.stats.sent == 4
     assert relay.stats.queue_dropped > 0
     assert relay._adaptive.current_fps < 15
+    # The throttle always reads the adaptive rate, so the two cannot diverge.
+    assert relay._throttle.current_fps == relay._adaptive.current_fps
 
 
 class FailingConnectSender:

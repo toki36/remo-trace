@@ -1,4 +1,5 @@
-from home_camera.self_test import make_test_payload, measure, recommend
+import home_camera.self_test as self_test
+from home_camera.self_test import Measurement, make_test_payload, measure, recommend
 
 
 class FakeClock:
@@ -62,3 +63,26 @@ def test_measure_computes_upload_and_rtt():
     assert result.upload_mbps > 0
     assert result.rtt_median_ms == 20.0
     assert result.rtt_samples == sender.pings
+
+
+def test_self_test_refuses_recommendation_without_ping(monkeypatch, capsys):
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://127.0.0.1:9/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "key")
+    monkeypatch.setattr(
+        self_test,
+        "measure",
+        lambda *args, **kwargs: Measurement(
+            elapsed_seconds=1.0,
+            bytes_sent=1_000_000,
+            upload_mbps=100.0,
+            rtt_median_ms=None,
+            rtt_samples=0,
+        ),
+    )
+
+    code = self_test.run_self_test(10, 30000)
+    output = capsys.readouterr().out
+
+    assert code == 1
+    assert "推奨:" not in output
+    assert "RTT" in output

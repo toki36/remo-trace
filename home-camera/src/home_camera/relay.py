@@ -110,10 +110,14 @@ class CameraRelay:
         self._clock = clock
         self._wait = wait or self._default_wait
         self._logger = logger or logging.getLogger("home_camera")
-        self._throttle = FrameThrottle(settings.target_fps, clock=clock)
         self._adaptive = AdaptiveFps(
             max_fps=settings.target_fps,
             min_fps=settings.min_fps,
+        )
+        self._throttle = FrameThrottle(
+            settings.target_fps,
+            clock=clock,
+            fps_provider=lambda: self._adaptive.current_fps,
         )
         self._queue = LatestFrameQueue(settings.send_queue_size)
         self._camera_backoff = ExponentialBackoff(
@@ -166,7 +170,6 @@ class CameraRelay:
     def _observe_send(self, elapsed: float) -> None:
         new_fps = self._adaptive.observe_send(elapsed)
         if new_fps is not None:
-            self._throttle.set_fps(new_fps)
             self._logger.info(
                 "adaptive fps changed to %.1f (send took %.3fs)",
                 new_fps,
@@ -182,7 +185,6 @@ class CameraRelay:
             )
         new_fps = self._adaptive.observe_queue_drop()
         if new_fps is not None:
-            self._throttle.set_fps(new_fps)
             self._logger.info("adaptive fps changed to %.1f (queue is full)", new_fps)
 
     def _sender_loop(self) -> None:

@@ -39,12 +39,14 @@ class Settings:
             _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
         _check_scheme("CLOUD_WS_URL", cloud_ws_url, {"ws", "wss"})
 
+        target_fps = _number("TARGET_FPS", 15.0)
         settings = cls(
             camera_url=camera_url,
             cloud_ws_url=cloud_ws_url,
             cloud_api_key=cloud_api_key,
-            target_fps=_number("TARGET_FPS", 15.0),
-            min_fps=_number("MIN_FPS", 1.0),
+            target_fps=target_fps,
+            # A low TARGET_FPS must still be valid when MIN_FPS is omitted.
+            min_fps=_number("MIN_FPS", min(1.0, target_fps)),
             send_queue_size=_integer("SEND_QUEUE_SIZE", 1),
             max_width=_integer("MAX_WIDTH", 640),
             max_height=_integer("MAX_HEIGHT", 480),

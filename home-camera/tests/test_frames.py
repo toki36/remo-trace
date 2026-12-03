@@ -132,3 +132,18 @@ def test_throttle_fps_can_be_changed():
     assert throttle.allow() is False
     clock.now = 1.6
     assert throttle.allow() is True
+
+
+def test_throttle_reads_the_provider_each_time():
+    clock = FakeClock()
+    rates = [4.0, 2.0]
+    throttle = FrameThrottle(
+        clock=clock,
+        fps_provider=lambda: rates[0],
+    )
+    assert throttle.current_fps == 4.0
+    assert throttle.allow() is True  # next 0.25
+    rates[0] = 2.0
+    assert throttle.current_fps == 2.0
+    clock.now = 0.5
+    assert throttle.allow() is True  # next 1.0 at the new rate

@@ -104,6 +104,7 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
     except ConfigurationError as exc:
         print(f"NG: {exc}")
         return 2
+    print("注意: 認識サービスは同時1接続。home-camera を動かしている場合は止めてから実行する")
     print(f"計測: {settings.cloud_ws_url} に {payload_size} バイトを {duration_seconds:.0f} 秒送ります")
     try:
         result = measure(
@@ -118,6 +119,10 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
 
     rtt = f"{result.rtt_median_ms:.0f} ms（{result.rtt_samples} 回）" if result.rtt_median_ms is not None else "未測定"
     print(f"結果: 上り {result.upload_mbps:.2f} Mbps / RTT {rtt} / 送信 {result.bytes_sent} バイト")
+    if result.rtt_samples == 0:
+        print("NG: ping に応答が無く RTT を測定できませんでした。URL・回線・同時接続を確認してください")
+        print("（RTT が分からないため、推奨プロファイルは出しません）")
+        return 1
     rec = recommend(result.upload_mbps)
     print(
         "推奨: "

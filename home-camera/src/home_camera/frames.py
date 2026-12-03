@@ -14,26 +14,47 @@ class FrameError(Exception):
 
 
 class FrameThrottle:
-    """Allows at most ``fps`` frames per second, dropping the rest."""
+    """Allows at most ``fps`` frames per second, dropping the rest.
 
-    def __init__(self, fps: float, clock=time.monotonic) -> None:
-        if fps <= 0:
+    ``fps_provider`` (used by the relay) makes the adaptive rate the single
+    source of truth: the throttle reads it on every frame, so a stale update
+    from another thread cannot overwrite a newer rate.
+    """
+
+    def __init__(
+        self,
+        fps: float | None = None,
+        clock=time.monotonic,
+        *,
+        fps_provider=None,
+    ) -> None:
+        if fps_provider is None and (fps is None or fps <= 0):
             raise ValueError("fps must be positive")
-        self._interval = 1.0 / fps
+        if fps is not None and fps <= 0:
+            raise ValueError("fps must be positive")
+        self._fps = fps
+        self._fps_provider = fps_provider
         self._clock = clock
         self._next_at: float | None = None
+
+    @property
+    def current_fps(self) -> float:
+        if self._fps_provider is not None:
+            return self._fps_provider()
+        assert self._fps is not None
+        return self._fps
 
     def set_fps(self, fps: float) -> None:
         if fps <= 0:
             raise ValueError("fps must be positive")
-        self._interval = 1.0 / fps
+        self._fps = fps
 
     def allow(self) -> bool:
         now = self._clock()
         if self._next_at is None or now >= self._next_at:
             # Schedule from now (not from the missed deadline) so a slow
             # consumer does not build up a burst of catch-up frames.
-            self._next_at = now + self._interval
+            self._next_at = now + 1.0 / self.current_fps
             return True
         return False
 

@@ -215,7 +215,7 @@ home-relay
 - [ ] PC-A / PC-B の充電・電源、Windows Update の再起動を済ませる
 - [ ] Python と依存（`home-camera` / `home-relay`）を入れ、`pytest` が通る
 - [ ] クラウドの deploy / smoke が成功している（`docs/DEPLOY.md`）
-- [ ] `home-camera --self-test --duration 20` を会場と同じ回線で実行し、推奨値を `.env` / 環境変数に反映する
+- [ ] `home-camera` を止めてから `home-camera --self-test --duration 20` を会場と同じ回線で実行し、推奨値を `.env` / 環境変数に反映する（同時1接続のため）
 - [ ] 画面ログイン、赤外線のテスト（Tuya 経由）を確認する
 - [ ] PC-B のローカル認識（モデル・カメラ）も起動できることを確認する
 
@@ -224,7 +224,7 @@ home-relay
 - [ ] 会場 Wi-Fi に接続し、PC-A のインターネット共有で ESP32 の LAN へ届く
 - [ ] ブラウザでカメラの MJPEG が開く。`Test-NetConnection` でポートも確認
 - [ ] 時刻を同期する（NTP）
-- [ ] 回線測定をもう一度実行し、前日と大きく変わったら fps / 解像度を下げる
+- [ ] `home-camera` を止めて回線測定をもう一度実行し、前日と大きく変わったら fps / 解像度を下げる（測定後に再起動）
 - [ ] 起動順: クラウド（DB → backend → front → 認識）→ PC-A の `home-relay` → `home-camera`
 - [ ] `home-camera` のログで `cloud connected`、`first frame sent`、`stats ... queue_dropped=0` を確認
 - [ ] ジェスチャーを試し、画面に検出と操作ログが出る

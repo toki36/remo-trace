@@ -97,3 +97,12 @@ def test_self_test_mode_does_not_require_camera(monkeypatch):
 
     settings = Settings.from_env(require_camera=False)
     assert settings.camera_url == ""
+
+
+def test_low_target_fps_does_not_require_min_fps(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.setenv("TARGET_FPS", "0.5")
+
+    settings = Settings.from_env()
+    assert settings.target_fps == 0.5
+    assert settings.min_fps == 0.5
