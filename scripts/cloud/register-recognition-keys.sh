@@ -50,6 +50,17 @@ if ! gc secrets describe "${SECRET_NAME}" >/dev/null 2>&1; then
   exit 1
 fi
 
+# 同じ端末での同時実行を防ぐ（読み取りから版の追加まで、1つずつ行う）。
+# 別の端末・別の Cloud Shell からの同時実行は、このロックでは防げない。
+# 鍵の登録は、1人・1か所で、1回ずつ実行する。登録後の確認（下）で、競合を検出する。
+command -v flock >/dev/null || { echo "flock が見つかりません。中止します。" >&2; exit 1; }
+lock_file="${HOME}/.remo-trace-register-recognition-keys.lock"
+exec 9>"${lock_file}"
+if ! flock -n 9; then
+  echo "別の登録が実行中です。終わってから、もう一度実行してください。何も変更していません。" >&2
+  exit 1
+fi
+
 # 既存の版（有効なもの）があるか。取得の失敗と「版なし」を区別する
 if ! versions_out="$(gc secrets versions list "${SECRET_NAME}" --filter="state=ENABLED" --limit=1 --format="value(name)" 2>/dev/null)"; then
   echo "${SECRET_NAME} の版の一覧を取得できませんでした。権限と通信を確認してください。何も変更していません。" >&2
@@ -81,15 +92,17 @@ if [ -e "${secret_file}" ]; then
 fi
 tmp_dir="$(mktemp -d)"
 registered="false"
+created_file="false"
 cleanup() {
   rm -rf "${tmp_dir}"
-  # 版を追加できなかったときは、使われない鍵ファイルを残さない
-  if [ "${registered}" != "true" ]; then rm -f "${secret_file}"; fi
+  # 版を追加できなかったときは、自分が作った鍵ファイルだけを削除する（他の実行のファイルは消さない）
+  if [ "${registered}" != "true" ] && [ "${created_file}" = "true" ]; then rm -f "${secret_file}"; fi
 }
 trap cleanup EXIT
 new_secret="$(openssl rand -hex 32)"
 # 版を追加する前に、鍵ファイルを新規・権限 600 で確保して書く（既存は上書きしない）
 ( set -C; : > "${secret_file}" ) 2>/dev/null || { echo "${secret_file} を作成できません。何も変更していません。" >&2; exit 1; }
+created_file="true"
 chmod 600 "${secret_file}"
 printf '%s' "${new_secret}" > "${secret_file}"
 
@@ -110,6 +123,14 @@ PY
 
 gc secrets versions add "${SECRET_NAME}" --data-file="${tmp_dir}/keys.json" >/dev/null
 registered="true"
+
+# 登録後の確認: 最新の版に、今の kid と秘密が入っているか（競合で消えていないか）
+if ! latest="$(gc secrets versions access latest --secret="${SECRET_NAME}" 2>/dev/null)" \
+  || ! LATEST_JSON="${latest}" NEW_KID="${KID}" NEW_SECRET="${new_secret}" python3 -c 'import json,os,sys; d=json.loads(os.environ["LATEST_JSON"]); sys.exit(0 if d.get(os.environ["NEW_KID"])==os.environ["NEW_SECRET"] else 1)' 2>/dev/null; then
+  echo "警告: 登録後の最新の版に、kid=${KID} の鍵が確認できません。別の登録と競合した可能性があります。" >&2
+  echo "${secret_file} の鍵は使わないでください。削除し、別の kid で、もう一度実行してください。" >&2
+  exit 1
+fi
 
 count="$(wc -c < "${tmp_dir}/keys.json" | tr -d ' ')"
 echo "登録しました: ${SECRET_NAME}（kid=${KID}、JSON ${count} バイト）"
