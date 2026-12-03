@@ -52,3 +52,8 @@ output "stop_workload_identity_provider" {
   value       = google_iam_workload_identity_pool_provider.stop.name
   description = "stop workflow の workload_identity_provider。"
 }
+
+output "recognition_ingest_keys_secret" {
+  value       = "recognition-ingest-keys"
+  description = "HMAC トークンの kid 一覧（JSON）を入れる Secret Manager の名前。値は含まない。"
+}

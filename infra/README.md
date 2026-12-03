@@ -20,7 +20,7 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend の `DATABASE_URL` は Secret Manager の `database-url`（`latest`）を参照する。値はプライベート IP への TCP 接続（後述）。
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
-- recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
+- recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`、移行中）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読み、HMAC の kid 一覧 `recognition-ingest-keys` をファイルとしてマウントする（`RECOGNITION_INGEST_KEYS_FILE`）。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
 - 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
   - `front_allow_unauthenticated`: `false`（非公開）が既定。確認は `gcloud run services proxy` で行い、一般公開するときだけ `true` にする（ログインは必須）。
   - `backend_allow_unauthenticated`: **`true`（必須）**。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵だけで backend を呼ぶ。公開したうえで、セッション・`X-API-Key`・`X-Relay-Token` で守る。
@@ -51,7 +51,8 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | `internal-api-key` | `INTERNAL_API_KEY`（backend・front） / `GO_API_KEY`（recognition） | backend・front・recognition | 検出イベントの共有鍵。front は中継する実クライアント IP が front 由来であることを示す署名にも同じ値を使う。recognition は家側で同じ値を `GO_API_KEY` に設定する |
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
-| `recognition-ingest-secret` | `WS_API_KEY` | recognition（家のカメラ中継と共有） | カメラ中継 → 認識の `X-API-Key`。公開する場合もこの鍵を必須にする |
+| `recognition-ingest-secret` | `WS_API_KEY` | recognition（家のカメラ中継と共有） | 旧方式の静的 `X-API-Key`。移行中だけ使う |
+| `recognition-ingest-keys` | ファイル `/etc/recognition-keys/keys.json` | recognition | HMAC トークンの `{kid: secret}` JSON。ボリュームでマウントし、失効は kid を外す（`docs/DEPLOY.md` §6.7） |
 | `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
 | `tuya-access-id` | `TUYA_ACCESS_ID` | backend | 実機の Tuya を使う場合だけ。`TUYA_DRY_RUN=false` のときだけ参照する（#160） |
 | `tuya-secret-key` | `TUYA_SECRET_KEY` | backend | 同上 |

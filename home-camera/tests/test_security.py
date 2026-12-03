@@ -58,16 +58,13 @@ def test_tls_verification_uses_default_context() -> None:
     assert "ssl" not in connect.call_args.kwargs
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="設計 §2/§9 #9: 非 localhost の ws:// 拒否が未実装（backlog #212）",
-)
 def test_non_local_ws_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CAMERA_URL", "http://camera.local/stream")
     monkeypatch.setenv("CLOUD_WS_URL", "ws://example.com/ws/frames")
     monkeypatch.setenv("CLOUD_API_KEY", KEY)
     monkeypatch.delenv("CAMERA_USERNAME", raising=False)
     monkeypatch.delenv("CAMERA_PASSWORD", raising=False)
+    monkeypatch.delenv("CLOUD_ALLOW_INSECURE_WS", raising=False)
 
     with pytest.raises(ConfigurationError):
         Settings.from_env()

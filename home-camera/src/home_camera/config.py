@@ -38,7 +38,9 @@ class Settings:
 
         if camera_url:
             _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
-        _check_scheme("CLOUD_WS_URL", cloud_ws_url, {"ws", "wss"})
+        _check_cloud_ws_url(
+            cloud_ws_url, allow_insecure=_flag("CLOUD_ALLOW_INSECURE_WS")
+        )
 
         target_fps = _number("TARGET_FPS", 15.0)
         settings = cls(
@@ -103,6 +105,30 @@ def _check_scheme(name: str, value: str, allowed: set[str]) -> None:
     scheme = urlparse(value).scheme.lower()
     if scheme not in allowed:
         raise ConfigurationError(f"{name} must use one of: {', '.join(sorted(allowed))}")
+
+
+# ローカルの模擬サーバーだけ ws:// を許可する。それ以外は鍵が平文になるため wss:// 必須。
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _check_cloud_ws_url(value: str, *, allow_insecure: bool = False) -> None:
+    parsed = urlparse(value)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"ws", "wss"}:
+        raise ConfigurationError("CLOUD_WS_URL must use one of: ws, wss")
+    if (
+        scheme == "ws"
+        and (parsed.hostname or "").lower() not in LOCAL_HOSTS
+        and not allow_insecure
+    ):
+        raise ConfigurationError(
+            "CLOUD_WS_URL must use wss:// except for localhost/127.0.0.1/::1 "
+            "(CLOUD_ALLOW_INSECURE_WS=true is only for local compose tests)"
+        )
+
+
+def _flag(name: str) -> bool:
+    return (os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _number(name: str, default: float) -> float:

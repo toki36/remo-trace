@@ -1,5 +1,20 @@
+import sys
+import time
+from pathlib import Path
+
 import home_camera.self_test as self_test
 from home_camera.self_test import Measurement, make_test_payload, measure, recommend
+from home_camera.uploader import WebSocketSender
+
+# 認識サービスの実際のフレーム検査（#211）と通しで確かめる。
+_RECOGNITION_SRC = Path(__file__).resolve().parents[2] / "recognition" / "src"
+if str(_RECOGNITION_SRC) not in sys.path:
+    sys.path.insert(0, str(_RECOGNITION_SRC))
+
+from gesture_recognition.stream.websocket import (  # noqa: E402
+    WebSocketFrameSource,
+    _jpeg_dimensions,
+)
 
 
 class FakeClock:
@@ -48,6 +63,58 @@ def test_test_payload_has_jpeg_markers_and_size():
     assert len(payload) == 2048
     assert payload.startswith(b"\xff\xd8")
     assert payload.endswith(b"\xff\xd9")
+
+
+def test_test_payload_has_readable_dimensions():
+    payload = make_test_payload(2048)
+    assert _jpeg_dimensions(payload) == (1, 1)
+
+
+class _PacedSender:
+    """Real WebSocketSender, paced at the recognition rate limit (20 fps)."""
+
+    def __init__(self, url: str, api_key: str, interval: float = 0.05) -> None:
+        self._inner = WebSocketSender(url, api_key)
+        self._interval = interval
+
+    def connect(self) -> None:
+        self._inner.connect()
+
+    def send(self, payload: bytes) -> None:
+        self._inner.send(payload)
+        time.sleep(self._interval)
+
+    def ping(self, timeout_seconds: float = 2.0) -> float | None:
+        return self._inner.ping(timeout_seconds)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def test_measure_survives_frame_source_idle_timeout():
+    source = WebSocketFrameSource(
+        host="127.0.0.1",
+        port=0,
+        api_key="self-test-key",
+        idle_timeout_seconds=0.5,
+    )
+    source.start()
+    url = f"ws://127.0.0.1:{source.port}/ws/frames"
+    try:
+        result = measure(
+            url,
+            "self-test-key",
+            duration_seconds=1.2,
+            payload_size=2048,
+            ping_interval_seconds=0.1,
+            sender=_PacedSender(url, "self-test-key"),
+        )
+    finally:
+        source.stop()
+
+    assert result.ping_timeouts == 0
+    assert result.confirmed_bytes > 0
+    assert source.get_status().frames_received > 0
 
 
 def test_measure_computes_upload_and_rtt():

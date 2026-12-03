@@ -175,6 +175,8 @@ variable "deletion_protection" {
 #   database-url          -> DATABASE_URL          (backend)
 #   tuya-access-id        -> TUYA_ACCESS_ID        (backend, 実機のみ)
 #   tuya-secret-key       -> TUYA_SECRET_KEY       (backend, 実機のみ)
+#   recognition-ingest-secret -> WS_API_KEY        (recognition, 旧方式。移行中だけ)
+#   recognition-ingest-keys   -> ファイル /etc/recognition-keys/keys.json (recognition, HMAC の kid 一覧)
 variable "secret_names" {
   type        = list(string)
   description = "Secret Manager に用意する秘密の名前だけ（値は入れない）。"
@@ -185,6 +187,7 @@ variable "secret_names" {
     "relay-token",
     "admin-session-secret",
     "recognition-ingest-secret",
+    "recognition-ingest-keys",
     "tuya-access-id",
     "tuya-secret-key",
   ]

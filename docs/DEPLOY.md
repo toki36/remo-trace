@@ -15,7 +15,7 @@
 | Cloud Run | `remo-trace-front`（React Router の SSR）、`remo-trace-backend`（Go API）、`remo-trace-recognition`（認識。任意・`recognition_enabled`） |
 | Cloud SQL | PostgreSQL 16（インスタンス `remo-trace-db`、DB `remo_trace`） |
 | Artifact Registry | Docker リポジトリ `remo-trace`（イメージは `front` / `backend` / `recognition`） |
-| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`recognition-ingest-secret`、`tuya-access-id`、`tuya-secret-key` |
+| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`recognition-ingest-secret`（移行中）、`recognition-ingest-keys`（HMAC の kid 一覧）、`tuya-access-id`、`tuya-secret-key` |
 | Workload Identity Federation | 配備用 `github` プール / `github-oidc`、停止用 `github-stop` プール / `github-oidc-stop` |
 | サービスアカウント | 配備 `github-deploy`、停止 `github-stop`、実行 `remo-trace-runtime` |
 
@@ -140,9 +140,17 @@ printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key
 RELAY_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
 
-# クラウド認識を使う場合だけ（§6）。家のカメラ中継の CLOUD_API_KEY と同じ値にする
+# クラウド認識を使う場合だけ（§6）。旧方式（静的 X-API-Key）で、移行中だけ使う
 RECOGNITION_INGEST_KEY="$(openssl rand -hex 32)"
 printf '%s' "${RECOGNITION_INGEST_KEY}" | gcloud secrets versions add recognition-ingest-secret --data-file=-
+
+# HMAC の kid 一覧（security §2.1）。{[kid]: [secret]} の JSON。値は画面に出さない。
+# 複数 kid を持つので、初期は1件でも、ローテーション時は既存の JSON に追記する（§6.7）。
+read -rsp "kid (例 k1): " RECOGNITION_KID; echo
+RECOGNITION_KID_SECRET="$(openssl rand -hex 32)"
+printf '{"%s":"%s"}' "${RECOGNITION_KID}" "${RECOGNITION_KID_SECRET}" > recognition-keys.json
+gcloud secrets versions add recognition-ingest-keys --data-file=recognition-keys.json
+rm -f recognition-keys.json
 
 SESSION_SECRET="$(openssl rand -hex 32)"
 printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
@@ -167,7 +175,8 @@ gcloud secrets versions access latest --secret=internal-api-key | wc -c
 ```
 
 - `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
-- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合に家のカメラ中継の `CLOUD_API_KEY` と同じ値を設定する（`WS_API_KEY` は認識サービス側の環境変数名）。
+- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合の旧方式（静的 `X-API-Key`）で、移行中だけ使う（認識側 `WS_API_KEY`）。
+- `recognition-ingest-keys` は、HMAC トークンの有効な kid の一覧（`{kid: secret}` の JSON、改行なし）。認識サービスには**ファイル** `/etc/recognition-keys/keys.json` としてマウントし、`RECOGNITION_INGEST_KEYS_FILE` で場所を渡す。失効は一覧から kid を外す（§6.7）。
 - `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
 - 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
 
@@ -393,7 +402,7 @@ python3 scripts/smoke/smoke_test.py \
 ### 6.1 有効にする条件
 
 - 認識の WebSocket 入力（#196）と GL ライブラリ（#200）、infra/workflow（#201）が `main` に入っている。
-- `recognition-ingest-secret` の版を Secret Manager に入れた（§3.3）。
+- `recognition-ingest-secret`（移行中用）と `recognition-ingest-keys`（kid 一覧 JSON）の版を Secret Manager に入れた（§3.3）。
 - **認識のイメージを Artifact Registry に push 済み**（Cloud Run は作成時にイメージを要求する。#201 の後に下の手順で push する）。
 - 家のカメラ中継（`home-camera`）を起動できる（#3 / #190）。カメラは家の LAN から届くこと。
 - 実機での動作・処理速度は、配備後の測定（#4）まで**未確認**。
@@ -496,11 +505,37 @@ home-camera
 - 無料枠（240,000 vCPU 秒・450,000 GiB 秒/月）を超えた分だけ。月 31 時間程度までは無料枠内（他の Cloud Run 利用と合算）。
 - 詳細と計算は `docs/cloud-recognition.md` §4。
 
-### 6.7 失敗したときの確認点
+### 6.7 HMAC 鍵のローテーション（止めない）とロールバック
+
+前提: `docs/security-cloud-recognition.md` §2.1・§6.2。有効な kid の一覧は Secret Manager `recognition-ingest-keys` の JSON `{kid: secret}`。値はリポジトリ・チャット・この文書に書かない。認識は `/etc/recognition-keys/keys.json` を読み、失効は一覧から kid を外す。
+
+#### 現行を残したまま次期 kid を追加する
+
+1. 現在の一覧を手元に取り、**値を表示しない**まま次期 kid を追記する（例: `k1` を残して `k2` を足す）。
+
+   ```bash
+   gcloud secrets versions access latest --secret=recognition-ingest-keys > keys.json
+   # エディタで {"k1":"...","k2":"..."} にする。値は画面・チャットに出さない
+   gcloud secrets versions add recognition-ingest-keys --data-file=keys.json
+   rm -f keys.json
+   ```
+
+2. 認識に反映する。設計では最大 60 秒で読み直すが、**ボリュームの反映遅延は未確認**。急ぐ場合は **Deploy app** で新しいリビジョンを作る（`RECOGNITION_ENABLED=true`）。
+3. 家のカメラ中継を次期 kid に切り替える（#232 の設定。旧 `CLOUD_API_KEY` からの移行手順に従う）。接続ログで成功を確認する。
+4. 旧 kid を一覧から外す（同じく新しい版を追加）。新しい接続は 401、既存の接続は最大 60 秒の再確認で 4401 になる。
+5. 確認: 次期 kid で接続できる、旧 kid の新規接続が 401、旧 kid の既存接続が 4401 で閉じる（Cloud Run のログ）。
+
+#### ロールバック（旧 kid を再度有効にする）
+
+- 一覧の JSON に旧 kid を戻して新しい版を追加し、家のカメラ中継も旧 kid に戻す。反映は新しいインスタンス、または最大 60 秒（未確認）。
+- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らないため、JSON も戻す。
+- 旧 kid の secret は Secret Manager の版履歴に残る（確認するときも値を画面に出さない）。
+
+### 6.8 失敗したときの確認点
 
 | 症状 | 確認点 |
 |---|---|
-| 中継が 401（invalid API key） | 中継の `CLOUD_API_KEY` と Secret `recognition-ingest-secret` の値が同じか。改行が混ざっていないか（§3.3） |
+| 中継が 401（invalid API key / token） | 旧方式は `CLOUD_API_KEY` と `recognition-ingest-secret`、HMAC は kid が `recognition-ingest-keys` にあり秘密が一致するか。改行が混ざっていないか（§3.3・§6.7） |
 | 中継が 429 | 既に別の中継が接続していないか（同時 1 接続）。前のプロセスが残っていないか |
 | 接続できない・タイムアウト | `RECOGNITION_ENABLED=true` か、`recognition_allow_unauthenticated` / `RECOGNITION_ALLOW_UNAUTHENTICATED` が true か、URL が `wss://` か。0 台からの起動待ちの可能性 |
 | サービスが起動しない | `gcloud run services describe` の conditions が `Ready=True` か、ログにエラーが無いか（外部からの `/healthz` 確認は 404 になるため使わない）。`RECOGNITION_ENABLED=true` か |
@@ -549,7 +584,7 @@ backend も同様。
 | DB に接続できない | 停止中（`activationPolicy=NEVER`）でないか。プライベート IP・Direct VPC egress。`sslmode=require` と Cloud SQL の `ENCRYPTED_ONLY`。deploy は停止中なら自動で起動する |
 | 画面は出るが API で CORS エラー | backend の `ALLOWED_ORIGINS` が front の URL と一致するか（`localhost` と `127.0.0.1` は別）。deploy が最後に更新する |
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
-| クラウド認識に接続できない | §6.7（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
+| クラウド認識に接続できない | §6.8（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
 
 ## 10. 未確認
