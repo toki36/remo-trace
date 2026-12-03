@@ -1,0 +1,84 @@
+import pytest
+
+from home_camera.config import ConfigurationError, Settings
+
+
+def set_required(monkeypatch):
+    monkeypatch.setenv("CAMERA_URL", "http://camera.local/stream")
+    monkeypatch.setenv("CLOUD_WS_URL", "wss://recognition.example/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "secret-key")
+
+
+def test_loads_required_values_and_defaults(monkeypatch):
+    set_required(monkeypatch)
+    settings = Settings.from_env()
+
+    assert settings.camera_url == "http://camera.local/stream"
+    assert settings.cloud_ws_url == "wss://recognition.example/ws/frames"
+    assert settings.cloud_api_key == "secret-key"
+    assert settings.target_fps == 2.0
+    assert (settings.max_width, settings.max_height) == (640, 480)
+    assert settings.jpeg_quality == 70
+    assert settings.camera_username is None
+
+
+def test_missing_api_key_fails(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.delenv("CLOUD_API_KEY")
+
+    with pytest.raises(ConfigurationError, match="CLOUD_API_KEY"):
+        Settings.from_env()
+
+
+def test_missing_camera_url_fails(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.delenv("CAMERA_URL")
+
+    with pytest.raises(ConfigurationError, match="CAMERA_URL"):
+        Settings.from_env()
+
+
+def test_rejects_wrong_scheme(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.setenv("CLOUD_WS_URL", "https://recognition.example/ws/frames")
+
+    with pytest.raises(ConfigurationError, match="CLOUD_WS_URL"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("TARGET_FPS", "0", "TARGET_FPS"),
+        ("TARGET_FPS", "31", "TARGET_FPS"),
+        ("MAX_WIDTH", "8", "MAX_WIDTH"),
+        ("JPEG_QUALITY", "96", "JPEG_QUALITY"),
+        ("BACKOFF_INITIAL_SECONDS", "0", "BACKOFF_INITIAL_SECONDS"),
+        ("BACKOFF_MAX_SECONDS", "0.5", "BACKOFF_MAX_SECONDS"),
+        ("LOG_INTERVAL_SECONDS", "0", "LOG_INTERVAL_SECONDS"),
+        ("TARGET_FPS", "abc", "TARGET_FPS"),
+    ],
+)
+def test_rejects_invalid_numbers(monkeypatch, name, value, message):
+    set_required(monkeypatch)
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ConfigurationError, match=message):
+        Settings.from_env()
+
+
+def test_camera_credentials_must_be_paired(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.setenv("CAMERA_USERNAME", "user")
+
+    with pytest.raises(ConfigurationError, match="CAMERA_USERNAME"):
+        Settings.from_env()
+
+
+def test_camera_credentials_are_loaded(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.setenv("CAMERA_USERNAME", "user")
+    monkeypatch.setenv("CAMERA_PASSWORD", "pass")
+
+    settings = Settings.from_env()
+    assert (settings.camera_username, settings.camera_password) == ("user", "pass")

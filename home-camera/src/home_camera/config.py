@@ -1,0 +1,106 @@
+"""Environment configuration for the camera relay."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+
+class ConfigurationError(ValueError):
+    """Raised when a required setting is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    camera_url: str
+    cloud_ws_url: str
+    cloud_api_key: str
+    target_fps: float = 2.0
+    max_width: int = 640
+    max_height: int = 480
+    jpeg_quality: int = 70
+    camera_timeout_seconds: float = 5.0
+    backoff_initial_seconds: float = 1.0
+    backoff_max_seconds: float = 30.0
+    log_interval_seconds: float = 30.0
+    camera_username: str | None = None
+    camera_password: str | None = None
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        camera_url = _required("CAMERA_URL")
+        cloud_ws_url = _required("CLOUD_WS_URL")
+        cloud_api_key = _required("CLOUD_API_KEY")
+
+        _check_scheme("CAMERA_URL", camera_url, {"http", "https"})
+        _check_scheme("CLOUD_WS_URL", cloud_ws_url, {"ws", "wss"})
+
+        settings = cls(
+            camera_url=camera_url,
+            cloud_ws_url=cloud_ws_url,
+            cloud_api_key=cloud_api_key,
+            target_fps=_number("TARGET_FPS", 2.0),
+            max_width=_integer("MAX_WIDTH", 640),
+            max_height=_integer("MAX_HEIGHT", 480),
+            jpeg_quality=_integer("JPEG_QUALITY", 70),
+            camera_timeout_seconds=_number("CAMERA_TIMEOUT_SECONDS", 5.0),
+            backoff_initial_seconds=_number("BACKOFF_INITIAL_SECONDS", 1.0),
+            backoff_max_seconds=_number("BACKOFF_MAX_SECONDS", 30.0),
+            log_interval_seconds=_number("LOG_INTERVAL_SECONDS", 30.0),
+            camera_username=os.getenv("CAMERA_USERNAME") or None,
+            camera_password=os.getenv("CAMERA_PASSWORD") or None,
+        )
+        settings._validate()
+        return settings
+
+    def _validate(self) -> None:
+        if not 0.1 <= self.target_fps <= 30:
+            raise ConfigurationError("TARGET_FPS must be between 0.1 and 30")
+        if self.max_width < 16 or self.max_height < 16:
+            raise ConfigurationError("MAX_WIDTH and MAX_HEIGHT must be at least 16")
+        if not 1 <= self.jpeg_quality <= 95:
+            raise ConfigurationError("JPEG_QUALITY must be between 1 and 95")
+        if self.camera_timeout_seconds <= 0:
+            raise ConfigurationError("CAMERA_TIMEOUT_SECONDS must be positive")
+        if self.backoff_initial_seconds <= 0:
+            raise ConfigurationError("BACKOFF_INITIAL_SECONDS must be positive")
+        if self.backoff_max_seconds < self.backoff_initial_seconds:
+            raise ConfigurationError("BACKOFF_MAX_SECONDS must be >= BACKOFF_INITIAL_SECONDS")
+        if self.log_interval_seconds <= 0:
+            raise ConfigurationError("LOG_INTERVAL_SECONDS must be positive")
+        if (self.camera_username is None) != (self.camera_password is None):
+            raise ConfigurationError("set both CAMERA_USERNAME and CAMERA_PASSWORD, or neither")
+
+
+def _required(name: str) -> str:
+    value = (os.getenv(name) or "").strip()
+    if not value:
+        raise ConfigurationError(f"{name} is required")
+    return value
+
+
+def _check_scheme(name: str, value: str, allowed: set[str]) -> None:
+    scheme = urlparse(value).scheme.lower()
+    if scheme not in allowed:
+        raise ConfigurationError(f"{name} must use one of: {', '.join(sorted(allowed))}")
+
+
+def _number(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be a number") from exc
+
+
+def _integer(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be an integer") from exc

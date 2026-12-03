@@ -1,0 +1,99 @@
+# home-camera
+
+家の ESP32 カメラの **MJPEG** ストリームを取り込み、fps・解像度・JPEG 品質を制限したフレームを、認証付き **WebSocket** でクラウドの認識サービスへ送る中継役です。家からクラウドへの outbound 通信だけで動き、映像はディスクにもクラウドにも保存しません。
+
+```
+ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → backend
+```
+
+## 動作
+
+1. `CAMERA_URL` の `multipart/x-mixed-replace` を読み、JPEG フレームを取り出す（Content-Length 方式と、次の boundary までを1フレームとする方式の両方）。
+2. `TARGET_FPS` を超えるフレームは**捨てる**（キューに溜めない）。
+3. `MAX_WIDTH` × `MAX_HEIGHT` に収まるよう縮小し、`JPEG_QUALITY` で再エンコードする。小さい映像は拡大しない。
+4. WebSocket の**バイナリ1メッセージ = JPEG 1枚**として送る。接続時に `X-API-Key` ヘッダーを付ける。
+5. カメラ断・クラウド断・ストリーム終了のときは両方の接続を閉じ、指数バックオフ（`BACKOFF_INITIAL_SECONDS` → `BACKOFF_MAX_SECONDS`）で再接続する。切断中のフレームは捨てる。
+6. 30 秒ごと（`LOG_INTERVAL_SECONDS`）に送信数・破棄数・エラー数をログに出す。
+
+- 映像の保存・録画はしません。受信フレームはメモリ上で JPEG に変換して送るだけです。
+- WebSocket の受信メッセージは使いません（認識結果は認識サービスから backend へ送られます）。
+- 1 プロセス 1 接続です。同じカメラを複数プロセスで読まないでください。
+
+## 設定
+
+`.env.example` を参考に環境変数を設定します。`CLOUD_API_KEY` は認識サービスと同じ値にしてください。**未設定なら起動しません**（終了コード 2）。
+
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `CAMERA_URL` | （必須） | ESP32 の MJPEG URL。`http` / `https` |
+| `CLOUD_WS_URL` | （必須） | 認識サービスの WebSocket URL。`ws` / `wss` |
+| `CLOUD_API_KEY` | （必須） | 認証ヘッダー `X-API-Key` の値 |
+| `TARGET_FPS` | `2` | 1 秒あたりに送る最大フレーム数（0.1〜30） |
+| `MAX_WIDTH` / `MAX_HEIGHT` | `640` / `480` | 縮小後の上限（16 以上） |
+| `JPEG_QUALITY` | `70` | 再エンコードの品質（1〜95） |
+| `CAMERA_TIMEOUT_SECONDS` | `5` | カメラの接続・読み取りタイムアウト |
+| `BACKOFF_INITIAL_SECONDS` | `1` | 最初の再接続待ち |
+| `BACKOFF_MAX_SECONDS` | `30` | 再接続待ちの上限 |
+| `LOG_INTERVAL_SECONDS` | `30` | 統計ログの間隔 |
+| `CAMERA_USERNAME` / `CAMERA_PASSWORD` | なし | カメラが Basic 認証を使う場合だけ両方設定 |
+
+## 起動・停止
+
+```bash
+cd home-camera
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[dev]'
+
+export CAMERA_URL=http://192.168.1.50:81/stream
+export CLOUD_WS_URL=ws://127.0.0.1:8090/ws/frames
+export CLOUD_API_KEY=local-recognition-key
+home-camera
+```
+
+- `Ctrl-C`（SIGINT）または SIGTERM で終了します。終了時は WebSocket を閉じ、フレームは保存しません。
+- 起動時にカメラ URL・クラウド URL・fps・解像度・品質をログに出します（鍵は出しません）。
+- 接続断は `WARNING`、再接続は `INFO`、統計は `INFO` で出ます。例:
+
+```text
+2026-12-03 12:00:00,000 INFO starting: camera=http://... cloud=ws://... fps=2.0 max=640x480 quality=70
+2026-12-03 12:00:00,100 INFO cloud connected: ws://127.0.0.1:8090/ws/frames
+2026-12-03 12:00:00,300 INFO first frame sent (12345 bytes, 640x480 limit)
+2026-12-03 12:00:05,100 WARNING cloud error: no close frame received or sent
+2026-12-03 12:00:05,100 INFO reconnecting in 1.0s
+2026-12-03 12:00:06,200 INFO stats sent=2 dropped=18 camera_errors=0 cloud_errors=1 frame_errors=0
+```
+
+## テスト
+
+```bash
+cd home-camera
+pip install -e '.[dev]'
+pytest
+```
+
+模擬 MJPEG サーバー（`http.server`）と模擬 WebSocket サーバー（`websockets`）を使い、実カメラ・実クラウドなしで確認します。
+
+- MJPEG: Content-Length 方式・boundary 方式・細切れ読み取り・Basic 認証・HTTP 経由の取り込み
+- 間引き: 目標 fps を超えたフレームを捨てる
+- 縮小: 上限内に収まり、小さい画像は拡大しない
+- 認証: WebSocket 接続に `X-API-Key` が付く
+- 再接続: 初回接続失敗・カメラ断の後に指数バックオフで再試行し、送信を続ける
+- 起動: 鍵が無ければ `Settings.from_env()` が失敗する
+
+## 認識側との契約
+
+認識サービスの入力 issue（#189）と合わせる想定の最小契約です。
+
+- URL: `CLOUD_WS_URL`（例: `wss://<recognition>/ws/frames`）
+- 認証: 接続時の `X-API-Key` ヘッダー。不一致は 401 で接続を閉じる
+- 本文: バイナリメッセージ 1 つ = JPEG 1 枚。テキスト・複数フレームの同梱はしない
+- サーバーからのメッセージは無視してよい（ack は不要）
+- 1 接続のみ。サーバーが閉じたらクライアントがバックオフして再接続する
+
+## 注意
+
+- 秘密（`CLOUD_API_KEY`・カメラのパスワード）はコミットしないでください。`.env` は `.gitignore` 済みです。
+- 実機 ESP32 の URL・認証方式は機種によって異なります。`CAMERA_URL` はブラウザで MJPEG が開ける URL を指定してください。
+- 本番の `CLOUD_WS_URL` は `wss://` を使う（`ws://` は鍵が平文になるため、ローカルの模擬サーバーだけ）。
+- 実カメラ・実クラウドでの動作は未確認です。ESP32 の同時接続数と、クラウドの 1 接続制限に注意してください。
