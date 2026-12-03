@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-03T02:42:15+00:00",
+  "label": "",
+  "cpus": "4",
+  "cgroup_cpu_max": "400000 100000",
+  "host_nproc": 14,
+  "memory_limit": "2g",
+  "python": "3.12.16",
+  "mediapipe": "0.10.35",
+  "opencv": "5.1.0",
+  "numpy": "2.5.5",
+  "input": {
+    "source": "procedurally generated figure (no external assets)",
+    "width": 640,
+    "height": 480,
+    "jpeg_quality": 85,
+    "jpeg_kb": 31.6,
+    "fps": 15.0
+  },
+  "frames": 300,
+  "warmup_frames": 30,
+  "startup_ms": 815.9,
+  "pose_detected_frames": 300,
+  "pose_detected_percent": 100.0,
+  "hand_detected_frames": 0,
+  "hand_detected_percent": 0.0,
+  "detect_only": {
+    "frames": 300,
+    "mean_ms": 31.732,
+    "p50_ms": 31.61,
+    "p95_ms": 33.315,
+    "max_ms": 36.363,
+    "frame_budget_ms": 66.667,
+    "dropped_frames": 0,
+    "dropped_percent": 0.0,
+    "effective_fps": 31.51
+  },
+  "detect_plus_engine": {
+    "frames": 300,
+    "mean_ms": 31.779,
+    "p50_ms": 31.654,
+    "p95_ms": 33.352,
+    "max_ms": 36.41,
+    "frame_budget_ms": 66.667,
+    "dropped_frames": 0,
+    "dropped_percent": 0.0,
+    "effective_fps": 31.47
+  },
+  "pose_only_detect_plus_engine": {
+    "frames": 300,
+    "mean_ms": 31.779,
+    "p50_ms": 31.654,
+    "p95_ms": 33.352,
+    "max_ms": 36.41,
+    "frame_budget_ms": 66.667,
+    "dropped_frames": 0,
+    "dropped_percent": 0.0,
+    "effective_fps": 31.47
+  },
+  "peak_rss_mb": 363.8
+}
