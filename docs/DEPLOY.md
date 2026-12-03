@@ -15,7 +15,7 @@
 | Cloud Run | `remo-trace-front`（React Router の SSR）、`remo-trace-backend`（Go API）、`remo-trace-recognition`（認識。任意・`recognition_enabled`） |
 | Cloud SQL | PostgreSQL 16（インスタンス `remo-trace-db`、DB `remo_trace`） |
 | Artifact Registry | Docker リポジトリ `remo-trace`（イメージは `front` / `backend` / `recognition`） |
-| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`recognition-ingest-secret`（移行中）、`recognition-ingest-keys`（HMAC の kid 一覧）、`tuya-access-id`、`tuya-secret-key` |
+| Secret Manager | `database-url`、`internal-api-key`、`relay-token`、`admin-session-secret`、`admin-password`、`recognition-ingest-keys`（HMAC の kid 一覧）、`recognition-ingest-secret`（旧鍵。非公開移行/ロールバック用）、`tuya-access-id`、`tuya-secret-key` |
 | Workload Identity Federation | 配備用 `github` プール / `github-oidc`、停止用 `github-stop` プール / `github-oidc-stop` |
 | サービスアカウント | 配備 `github-deploy`、停止 `github-stop`、実行 `remo-trace-runtime` |
 
