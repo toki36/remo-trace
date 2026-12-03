@@ -86,7 +86,8 @@ Terraform は次を作らない（担当の禁止事項）。
 7. **GitHub リポジトリの設定**（deploy workflow 側）
    - 変数: `GCP_PROJECT_ID`、`GCP_REGION`、`ARTIFACT_REPOSITORY`（`terraform output artifact_repository`）
    - 変数: `WIF_PROVIDER`（`terraform output workload_identity_provider`）、`DEPLOY_SERVICE_ACCOUNT`（`terraform output deploy_service_account_email`）
-   - 変数: `RUNTIME_SERVICE_ACCOUNT`、`CLOUD_SQL_INSTANCE`、`BACKEND_SERVICE_NAME`、`FRONT_SERVICE_NAME`、`TUYA_DRY_RUN`、`TUYA_REGION`、`ALLOW_UNAUTHENTICATED`
+   - 変数: `RUNTIME_SERVICE_ACCOUNT`、`CLOUD_SQL_INSTANCE`、`BACKEND_SERVICE_NAME`、`FRONT_SERVICE_NAME`、`TUYA_DRY_RUN`、`TUYA_REGION`
+   - 公開設定: `FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED`（Terraform の `front_allow_unauthenticated` / `backend_allow_unauthenticated` と同じ値にする。対応は上の「Terraform と GitHub Actions の公開設定」を参照）
    - 秘密は使わない（WIF）。
 
 ## 初回の手順（軍曹）
