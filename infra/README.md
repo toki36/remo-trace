@@ -20,11 +20,11 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend の `DATABASE_URL` は Secret Manager の `database-url`（`latest`）を参照する。値はプライベート IP への TCP 接続（後述）。
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
-- recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`、移行中）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読み、HMAC の kid 一覧 `recognition-ingest-keys` をファイルとしてマウントする（`RECOGNITION_INGEST_KEYS_FILE`）。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
+- recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。認証は HMAC トークン（`kid.exp.HMAC`、5分期限）を主とし、`GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。HMAC の kid 一覧 `recognition-ingest-keys` をファイルとしてマウントする（`RECOGNITION_INGEST_KEYS_FILE`）。旧 `WS_API_KEY`（`recognition-ingest-secret`）は `recognition_allow_legacy_key=true` の非公開移行中だけ参照する（初回配備では使わない。`docs/DEPLOY.md` §6.7（#231）のローテーション、§6.8（#232）の旧鍵撤去）。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
 - 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
   - `front_allow_unauthenticated`: `false`（非公開）が既定。確認は `gcloud run services proxy` で行い、一般公開するときだけ `true` にする（ログインは必須）。
   - `backend_allow_unauthenticated`: **`true`（必須）**。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵だけで backend を呼ぶ。公開したうえで、セッション・`X-API-Key`・`X-Relay-Token` で守る。
-  - `recognition_allow_unauthenticated`: 家のカメラ中継から接続するときだけ `true`。`true` にする場合も `WS_API_KEY` を必須にする。
+  - `recognition_allow_unauthenticated`: 家のカメラ中継から接続するときだけ `true`。`true` でも HMAC トークンを必須にする。旧 `WS_API_KEY` は `recognition_allow_legacy_key=true` の非公開移行中だけ使う。
 
 ### Terraform と GitHub Actions の公開設定
 
@@ -34,7 +34,7 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 |---|---|---|---|
 | front | `front_allow_unauthenticated` | `FRONT_ALLOW_UNAUTHENTICATED` | 非公開が既定。確認は proxy。一般公開するときだけ `true` |
 | backend | `backend_allow_unauthenticated` | `BACKEND_ALLOW_UNAUTHENTICATED` | **必須（`true`）**。公開＋アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）で守る |
-| recognition | `recognition_allow_unauthenticated` | `RECOGNITION_ALLOW_UNAUTHENTICATED` | 家のカメラ中継から接続するときだけ `true`（`WS_API_KEY` 必須） |
+| recognition | `recognition_allow_unauthenticated` | `RECOGNITION_ALLOW_UNAUTHENTICATED` | 家のカメラ中継から接続するときだけ `true`。認証は HMAC トークン必須（旧 `WS_API_KEY` は legacy 有効時だけ） |
 
 - 現在の運用は `front_allow_unauthenticated = false`（front は非公開のまま `gcloud run services proxy` で確認）、`backend_allow_unauthenticated = true`。認識を使う場合は `recognition_allow_unauthenticated = true`。
 - backend を公開する理由: 家の recognition・中継役は Cloud Run の IAM トークンを持たず、front の proxy も ID トークンに依存しない。backend を IAM で閉じると `/api/*` と家側の送信が 401 になる。公開しても、アプリの鍵（セッション・`X-API-Key`・`X-Relay-Token`）が無いリクエストは 401 になる。
@@ -51,7 +51,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | `internal-api-key` | `INTERNAL_API_KEY`（backend・front） / `GO_API_KEY`（recognition） | backend・front・recognition | 検出イベントの共有鍵。front は中継する実クライアント IP が front 由来であることを示す署名にも同じ値を使う。recognition は家側で同じ値を `GO_API_KEY` に設定する |
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
-| `recognition-ingest-secret` | `WS_API_KEY` | recognition（家のカメラ中継と共有） | 旧方式の静的 `X-API-Key`。移行中だけ使う |
+| `recognition-ingest-secret` | `WS_API_KEY` | recognition（家のカメラ中継と共有） | 旧方式の静的 `X-API-Key`。`recognition_allow_legacy_key=true` の非公開移行中だけ参照する。初回配備では登録・参照しない（撤去は `docs/DEPLOY.md` §6.8（#232）） |
 | `recognition-ingest-keys` | ファイル `/etc/recognition-keys/keys.json` | recognition | HMAC トークンの `{kid: secret}` JSON。ボリュームでマウントし、失効は kid を外す（`docs/DEPLOY.md` §6.7） |
 | `admin-password` | `ADMIN_PASSWORD` | backend | 画面ログインのパスワード（#143/#149 で `secret_names` に追加。値の登録は「初回の手順」1. の `-target` apply で器を作成した後） |
 | `tuya-access-id` | `TUYA_ACCESS_ID` | backend | 実機の Tuya を使う場合だけ。`TUYA_DRY_RUN=false` のときだけ参照する（#160） |
@@ -60,7 +60,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 - 値はこのリポジトリ・手順書・Terraform に書かない。Secret Manager には軍曹が `gcloud secrets versions add <名前> --data-file=-` で入れる。
 - `AUTH_REQUIRED`（backend）は秘密ではなく通常の環境変数で、本番は `true` にする。
 - front（Cloud Run）は `BACKEND_PUBLIC_URL`（通常の環境変数）に加え、`internal-api-key` を `INTERNAL_API_KEY` として読む。front が中継時に `X-Client-IP`（実ブラウザ IP）と `X-Proxy-Secret`（この鍵）を付け、backend は鍵が一致するときだけその IP をログイン制限のキーに使う。Cloud Run は backend の `X-Forwarded-For` 右端に front の送信元 IP を足すため、XFF だけでは全ブラウザが同じキーになるのを防ぐ。front はこの鍵をブラウザへ返さない。新しい秘密は増やさない。
-- クラウドの recognition は Secret Manager から `GO_API_KEY`・`WS_API_KEY`（認識サービス側）を読む。家のカメラ中継は同じ秘密の値を `CLOUD_API_KEY`（中継側）に設定する。`WS_API_KEY` と `CLOUD_API_KEY` は同じ値になる。home-relay は家側で `RELAY_TOKEN` を設定する。
+- クラウドの recognition は `GO_API_KEY` と、HMAC の kid 一覧をファイルで読む。家のカメラ中継は `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を設定し、5分期限の Bearer トークンを送る。旧 `WS_API_KEY` / `CLOUD_API_KEY` は `recognition_allow_legacy_key=true` の非公開移行中だけ同じ値を使う。home-relay は家側で `RELAY_TOKEN` を設定する。
 - backend に渡す秘密は、通常は `database-url`・`admin-password`・`admin-session-secret`・`internal-api-key`・`relay-token` の5件。`TUYA_DRY_RUN=false` の実機モードのときだけ `tuya-access-id`・`tuya-secret-key` を加えた7件になる（#141/#149/#160）。
 - dry-run（既定）では Tuya の秘密を参照しないため、値の版を登録していなくても起動できる。実機モードから dry-run に戻すと、deploy が `--remove-secrets` で Tuya の参照を外す。
 - `TUYA_REGION` と `TUYA_DRY_RUN` は秘密ではなく通常の env で渡す。
