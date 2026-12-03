@@ -24,7 +24,7 @@ flowchart LR
   end
 
   cam -->|LAN HTTP MJPEG| relay
-  relay -->|WSS /ws/frames<br/>JPEG + X-API-Key| rec
+  relay -->|WSS /ws/frames<br/>JPEG + Bearer v1 トークン| rec
   rec -->|HTTPS /internal/detections<br/>X-API-Key| backend
   backend --> sql
   front -->|/api/* 中継| backend
@@ -53,7 +53,9 @@ flowchart LR
 | 送信 fps | **15 fps（現行と同じ）** | 現行の手本・`TARGET_FPS=15`・`WINDOW_FRAMES=30`・stride 3 に合わせる。5 fps に落とすと窓が 2 秒でなく 6 秒になり、手本との一致・初回判定が崩れる（`temporal_engine`）。fps を下げる案は #4 で精度を測ってから |
 | JPEG 品質 | 70（案） | 現行 Webcam プロファイルは 80（`stream/profile.py`）。70 で 1 フレームあたりのサイズを抑える |
 | 1 フレームの JPEG サイズ | 20〜40 KB | **推測**（シーン依存。実測は #4 の測定で確認） |
-| 1 セッションの長さ | 最大 30 分（案・未実装） | 現状は Cloud Run のリクエストタイムアウト（最大 60 分）まで続く。アプリ側で 30 分に区切る実装はまだ無い |
+| 1 セッションの長さ | 最大 30 分 | サーバーが 30 分で正常終了（コード 1000）し、中継が新しいトークンで再接続する（#211）。Cloud Run のタイムアウト（最大 60 分）より先に切れる |
+| 無通信の上限 | 10 秒 | フレームが来なければ 4408 で閉じる（#211） |
+| 1 フレームの上限 | 300 KB・1280×960・20 fps | 超過は 4413 で拒否（#211。値は測定後に調整） |
 | 映像の保存 | しない | 方針（手順書）。フレームはメモリ上だけで処理する |
 
 ### 2.2 帯域
@@ -61,7 +63,7 @@ flowchart LR
 1 フレーム 30 KB・15 fps のとき:
 
 - 30 KB × 15 = 450 KB/s ≒ **3.6 Mbps**
-- 1 セッション 30 分（30 分終了の案を実装した場合）で 450 KB/s × 1,800 s ≒ **810 MB**
+- 1 セッション 30 分（実装済み）で 450 KB/s × 1,800 s ≒ **810 MB**
 
 JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2.4 Mbps・約 540 MB。15 fps を保つため、帯域は解像度・JPEG 品質で調整する（640×480・q70 を案に、実測は #4）。**フレームサイズは推測**なので、実測で置き換える。
 
@@ -107,9 +109,22 @@ JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2
 
 ### 3.1 カメラ中継 → 認識
 
-- Cloud Run は**公開**（`--allow-unauthenticated`）にする。家の PC にサービスアカウント鍵を置かずに済むため。守りはアプリ層の共有鍵で行う。
-- 共有秘密 `recognition-ingest-secret` を Secret Manager に置く（値は軍曹が入れる）。認識サービスの `WS_API_KEY` と、カメラ中継の `CLOUD_API_KEY` に同じ値を渡す。
-- 認証: 接続時の **`X-API-Key` ヘッダー**。`WS_API_KEY` が設定されていれば必須で、不一致は 401。空ならローカル用に無効（本番では必ず設定する）。
+- Cloud Run は**公開**（`--allow-unauthenticated`）にする。家の PC にサービスアカウント鍵を置かずに済むため。守りはアプリ層の HMAC トークンで行う。
+- 有効な kid の一覧 `{kid: secret}` を Secret Manager `recognition-ingest-keys` に置き、認識サービスには**ファイル**としてマウントする（`WS_KEYS_FILE`、例 `/etc/recognition-keys/keys.json`）。値は軍曹が入れる。
+- 中継は、環境変数 `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` から **5 分期限のトークン**を作る。
+
+  ```text
+  Authorization: Bearer v1.<kid>.<exp>.<sig>
+  sig = hex(HMAC-SHA256(secret[kid], "v1.<kid>.<exp>"))
+  ```
+
+  - `kid` は `[a-z0-9]{1,16}`。`exp` は Unix 秒。
+  - 期限の 1 分前を切ったら中継が作り直す。再接続でも作り直す。
+  - サーバーは `exp < now - 60` と `exp > now + 360` を拒否する（時計ずれ ±60 秒を許容）。
+- 認識は鍵一覧を**接続のたびと 60 秒ごと**にファイルから読み直す。kid が一覧から消えると、既存の接続も 60 秒以内に 4401 で閉じる。ファイルが無い・壊れている・kid が不正なら **fail closed**（新しい接続を拒否）。
+- 鍵の切り替えは kid を追加 → 中継を切り替え → 旧 kid を削除、の順で止めずに行える（`docs/DEPLOY.md` §6.7）。
+- 旧 `X-API-Key` は**移行中の互換**。現実装では `WS_API_KEY` を設定したときだけ受理し、設計の `RECOGNITION_ALLOW_LEGACY_KEY` フラグはまだ実装されていない（#232 の判断で初回配備は HMAC 専用）。**本番では `WS_API_KEY` を設定しない**（設定しなければ旧鍵は拒否される）。
+- 注意: Terraform / deploy-app が設定する環境変数名は現在 `RECOGNITION_INGEST_KEYS_FILE` で、認識コードが読む `WS_KEYS_FILE` と一致していない（#256）。配備前に #256 の修正が必要。
 - 接続は 1 本だけ許可する。2 本目は 429 で拒否し、中継はバックオフして再試行する。
 
 ### 3.2 認識 → backend
@@ -121,9 +136,13 @@ JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2
 
 | 状況 | 動作 |
 |---|---|
-| `X-API-Key` 不一致・401 | 中継の `CLOUD_API_KEY` と認識の `WS_API_KEY` が同じか確認する（改行混入にも注意） |
+| トークン不正・期限切れ・kid 不明（401） | `CLOUD_TOKEN_KID` が `recognition-ingest-keys` にあり、`CLOUD_TOKEN_SECRET` が一致するか。PC-A の時計（±60 秒）も確認する |
+| 旧 `X-API-Key` が 401 | 本番では旧鍵を拒否する（`WS_API_KEY` を設定しない）。移行中だけ `WS_API_KEY` を設定する |
 | 429（同時接続） | 指数バックオフ（例: 1 秒 → 最大 30 秒）で再試行 |
-| WebSocket が切れる | 現状はサーバー側の 30 分終了ではなく、Cloud Run のリクエストタイムアウト（最大 60 分）で切れる。中継が同じ `X-API-Key` で指数バックオフ再接続する |
+| セッション 30 分 | サーバーがコード 1000 で正常終了する。中継が新しい 5 分トークンを作って再接続する（#211） |
+| 無通信 10 秒 | サーバーが 4408 で閉じる。カメラ・中継の停止、fps を確認する |
+| フレームが大きい・寸法超過・レート超過 | 4413 で拒否。中継の解像度・JPEG 品質・fps を下げる（上限 300 KB・1280×960・20 fps） |
+| 接続中に kid を失効 | 60 秒ごとの再確認で 4401。新しい kid で中継を再起動する |
 | 認識の 1 フレームがタイムアウト | そのフレームを捨て、次のフレームへ。連続して失敗する場合はセッションを切り、中継が再接続 |
 | backend が 5xx / 停止中 | 検出の送信を既存の再試行（3 回）で行い、失敗はログに残す。セッションは維持 |
 | 会場 Wi-Fi が切れる | 中継は指数バックオフで再接続し、切断中のフレームは捨てる。プロセスは落とさない |
@@ -161,7 +180,7 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 | 方法 | 内容 |
 |---|---|
 | 接続が無いとき | min instances 0。WebSocket が閉じ、アイドルになれば 0 台に縮む（課金停止） |
-| セッション時間制限 | 現状は Cloud Run のリクエストタイムアウト（最大 60 分）で切れる。30 分の正常終了は未実装。中継は再接続するため、止めたいときは中継も止める |
+| セッション時間制限 | サーバーが 30 分で正常終了（1000）し、中継は再接続する。止めたいときは中継も止める（#211） |
 | 夜間の自動停止 | 既存の `deploy-stop` に認識サービスを追加し、min 0 にする（#6）。DB も同時に止める |
 | 手動 stop | 中継を止め、`gcloud run services update remo-trace-recognition --min-instances=0`。即時に 0 台へ落とすなら `--scaling=0`（Cloud Run の手動スケーリング）を使う。完全に止めるならサービス削除（deploy で再作成） |
 | 注意 | WebSocket が開いていると min 0 でもインスタンスは残る。**止めるときは中継も止める**。 |
@@ -186,9 +205,9 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 |---|---|---|
 | 入力 | 家の MJPEG / Webcam を recognition が直接読む | 家の中継が WebSocket で JPEG を送る（#2・#3） |
 | 実行場所 | 家の PC | Cloud Run `remo-trace-recognition`（#6） |
-| 認証（入力） | カメラの API キー（`CAMERA_API_KEY`） | `recognition-ingest-secret` を共有し、`X-API-Key` で送る |
+| 認証（入力） | カメラの API キー（`CAMERA_API_KEY`） | kid と秘密から 5 分の HMAC トークン（`Authorization: Bearer v1.<kid>.<exp>.<sig>`）を作り、`recognition-ingest-keys` の kid で検証する |
 | 送信先 | `GO_API_URL` + `GO_API_KEY`（backend） | 変えない（`GO_API_URL` + `GO_API_KEY` のまま。backend の URL と鍵） |
-| スケール | 常駐 | min 0・max 1・concurrency 1。セッションは Cloud Run の上限（最大 60 分）、30 分終了は未実装（案） |
+| スケール | 常駐 | min 0・max 1・concurrency 1。セッションは 30 分で正常終了し、中継が再接続（実装済み） |
 | 停止 | プロセスを止める | 中継停止 + min 0（またはサービス削除） |
 
 - 既存の認識ロジック（MediaPipe のモデル・window・stride・クールダウン）は変えない。入力アダプタだけを追加する。
@@ -200,7 +219,7 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 - MediaPipe の 1 フレーム処理時間（CPU・メモリをいくつ積めば 15 fps を安定して出せるか）。#4 で測る。
 - Cloud Run の WebSocket とインスタンス課金の実請求（公式ドキュメントの記載どおりか）。
 - 東京リージョンの単価、無料枠の適用、egress の費用。
-- 家の PC の時計ずれ（ログやセッションの時刻に影響）。NTP 同期を前提にする。
+- 家の PC の時計ずれ（HMAC トークンの期限に影響。±60 秒）。NTP 同期を前提にする。
 - 会場 Wi-Fi の実帯域・遅延・安定性。`--self-test` は目安で、展示中の変動は測れない。15 fps を保てない場合の認識精度は未確認。
 - 同時接続 1 のため、2 台目のカメラや複数人での利用はできない（必要になったら別サービス・別接続に分ける）。
 - 映像を保存しないため、誤検出の原因調査はログ（検出イベント）だけになる。
