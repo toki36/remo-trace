@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import ClientConnection, connect
 
@@ -41,6 +43,7 @@ class WebSocketSender:
                 ping_interval=20,
                 ping_timeout=20,
                 max_size=None,
+                compression=None,
             )
         except (OSError, WebSocketException, TimeoutError) as exc:
             raise CloudError(str(exc)) from exc
@@ -52,6 +55,19 @@ class WebSocketSender:
             self._connection.send(jpeg)
         except (ConnectionClosed, OSError, WebSocketException) as exc:
             raise CloudError(str(exc)) from exc
+
+    def ping(self, timeout_seconds: float = 2.0) -> float | None:
+        """Measure one WebSocket ping round trip, or None on timeout/error."""
+        if self._connection is None:
+            return None
+        started = time.perf_counter()
+        try:
+            waiter = self._connection.ping()
+            if not waiter.wait(timeout_seconds):
+                return None
+        except (ConnectionClosed, OSError, WebSocketException):
+            return None
+        return time.perf_counter() - started
 
     def close(self) -> None:
         if self._connection is None:
