@@ -25,7 +25,7 @@ class Settings:
     websocket_host: str = "0.0.0.0"
     websocket_port: int = 8090
     websocket_api_key: str = ""
-    websocket_max_frame_bytes: int = 2 * 1024 * 1024
+    websocket_max_frame_bytes: int = 300 * 1024
     camera_api_key: str = ""
     go_api_key: str = ""
     webcam_index: int | None = None
@@ -80,7 +80,7 @@ class Settings:
         websocket_max_frame_bytes = _bounded_int(
             values,
             "WS_MAX_FRAME_BYTES",
-            2 * 1024 * 1024,
+            300 * 1024,
             minimum=1024,
             maximum=16 * 1024 * 1024,
         )
