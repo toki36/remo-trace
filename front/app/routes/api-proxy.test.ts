@@ -234,3 +234,66 @@ test("IPv6 は表記を正規化し、不正な値は渡さない", async () => 
 
   assert.deepEqual(forwarded, ["2001:db8::1", null]);
 });
+
+test("共有鍵があるときは実 IP を署名付きヘッダーで渡す", async () => {
+  const original = process.env.INTERNAL_API_KEY;
+  process.env.INTERNAL_API_KEY = "proxy-shared-key";
+  let headers: Headers | undefined;
+  globalThis.fetch = async (_input, init) => {
+    headers = new Headers(init?.headers);
+    return new Response("{}", { status: 200 });
+  };
+
+  try {
+    await proxyRequest(
+      new Request("http://front.local/api/auth/login", {
+        method: "POST",
+        headers: {
+          "X-Forwarded-For": "198.51.100.7, 203.0.113.9",
+          // クライアントが付けた署名ヘッダーは使わせない。
+          "X-Client-IP": "192.0.2.99",
+          "X-Proxy-Secret": "guess",
+        },
+        body: "{}",
+      }),
+    );
+  } finally {
+    if (original === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = original;
+  }
+
+  assert.equal(headers?.get("x-client-ip"), "203.0.113.9");
+  assert.equal(headers?.get("x-proxy-secret"), "proxy-shared-key");
+  assert.equal(headers?.get("x-forwarded-for"), "203.0.113.9");
+});
+
+test("共有鍵が無いときは署名ヘッダーを付けない", async () => {
+  const original = process.env.INTERNAL_API_KEY;
+  delete process.env.INTERNAL_API_KEY;
+  let headers: Headers | undefined;
+  globalThis.fetch = async (_input, init) => {
+    headers = new Headers(init?.headers);
+    return new Response("{}", { status: 200 });
+  };
+
+  try {
+    await proxyRequest(
+      new Request("http://front.local/api/auth/login", {
+        method: "POST",
+        headers: {
+          "X-Forwarded-For": "203.0.113.9",
+          "X-Client-IP": "192.0.2.99",
+          "X-Proxy-Secret": "guess",
+        },
+        body: "{}",
+      }),
+    );
+  } finally {
+    if (original === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = original;
+  }
+
+  assert.equal(headers?.get("x-client-ip"), null);
+  assert.equal(headers?.get("x-proxy-secret"), null);
+  assert.equal(headers?.get("x-forwarded-for"), "203.0.113.9");
+});

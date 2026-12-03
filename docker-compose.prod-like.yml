@@ -20,3 +20,5 @@ services:
       # 本番（#132）と同じく BACKEND_PUBLIC_URL で front から backend へ中継する。
       # 同じ compose ネットワーク内なので、コンテナ名で届く URL を渡す。
       BACKEND_PUBLIC_URL: http://backend:8080
+      # 本番では Secret Manager の internal-api-key。中継する実 IP の署名に使う。
+      INTERNAL_API_KEY: "prod-like-internal-key"

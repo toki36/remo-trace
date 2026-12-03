@@ -43,6 +43,9 @@ async function backendIdToken(audience: string): Promise<string | undefined> {
 // backend の BodyLimit と同じ上限。中継で読み切る前にここで止める。
 const MAX_BODY_BYTES = 1024 * 1024;
 
+const PROXY_SECRET_HEADER = "x-proxy-secret";
+const CLIENT_IP_HEADER = "x-client-ip";
+
 const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 
 // 表記ゆれ（先頭のゼロ、IPv6 の大文字・省略形）で制限を回避されないよう正規化する。
@@ -141,9 +144,22 @@ export async function proxyRequest(request: Request): Promise<Response> {
   // クライアントが付けた転送ヘッダーは捨て、実クライアント IP だけに正規化する。
   headers.delete("forwarded");
   headers.delete("x-real-ip");
+  headers.delete(PROXY_SECRET_HEADER);
+  headers.delete(CLIENT_IP_HEADER);
   const clientIP = clientIPFromHeaders(headers);
-  if (clientIP) headers.set("x-forwarded-for", clientIP);
-  else headers.delete("x-forwarded-for");
+  if (clientIP) {
+    // backend の Cloud Run は XFF の右端に front の IP を足すため、XFF だけでは
+    // 全ブラウザが同じキーになる。共有鍵（internal-api-key）を付けて、backend に
+    // 実ブラウザ IP を front 由来として信頼させる。鍵が無いローカルでは XFF だけ。
+    headers.set("x-forwarded-for", clientIP);
+    const proxySecret = process.env.INTERNAL_API_KEY?.trim();
+    if (proxySecret) {
+      headers.set(CLIENT_IP_HEADER, clientIP);
+      headers.set(PROXY_SECRET_HEADER, proxySecret);
+    }
+  } else {
+    headers.delete("x-forwarded-for");
+  }
 
   const init: RequestInit = {
     method: request.method,

@@ -218,6 +218,7 @@ jobs:
             --platform managed \
             --port 8080 \
             --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
+            --update-secrets "INTERNAL_API_KEY=internal-api-key:latest" \
             --update-env-vars "${env_vars}" \
             "${auth_flag}" \
             --quiet

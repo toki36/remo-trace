@@ -210,6 +210,101 @@ func readBody(t *testing.T, response *http.Response) string {
 	return string(body)
 }
 
+func TestLoginRateLimitUsesSignedClientIPThroughFront(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:       "correct horse",
+		SessionSecret:  "0123456789abcdef",
+		SessionTTL:     time.Hour,
+		InternalAPIKey: "proxy-shared-key",
+	})
+	client := server.Client()
+	headersFor := func(ip string) map[string]string {
+		// front は実ブラウザ IP を X-Client-IP に入れ、共有鍵を付ける。
+		// backend の Cloud Run は XFF の右端に front の IP を足す。
+		return map[string]string{
+			"X-Proxy-Secret":  "proxy-shared-key",
+			"X-Client-IP":     ip,
+			"X-Forwarded-For": ip + ", 34.146.10.20",
+		}
+	}
+
+	// クライアント A を制限まで失敗させる。
+	for attempt := 0; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, headersFor("203.0.113.20"))
+		if attempt < loginFailureLimit-1 && response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("client A failure %d status = %d, want 401", attempt+1, response.StatusCode)
+		}
+	}
+	if blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, headersFor("203.0.113.20")); blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("client A status = %d, want 429", blocked.StatusCode)
+	}
+
+	// 同じ front 経由でもクライアント B は締め出されない。
+	if other := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, headersFor("203.0.113.21")); other.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("client B status = %d, want 401", other.StatusCode)
+	}
+	if login := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"correct horse"}`, headersFor("203.0.113.21")); login.StatusCode != http.StatusOK {
+		t.Fatalf("client B login status = %d, want 200", login.StatusCode)
+	}
+}
+
+func TestLoginRateLimitIgnoresSpoofedProxyHeaders(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:       "correct horse",
+		SessionSecret:  "0123456789abcdef",
+		SessionTTL:     time.Hour,
+		InternalAPIKey: "proxy-shared-key",
+	})
+	client := server.Client()
+
+	// 共有鍵を知らない直叩きが X-Client-IP を毎回変えても、右端の実 IP で数える。
+	for attempt := 0; attempt < loginFailureLimit; attempt++ {
+		response := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+			"X-Proxy-Secret":  "guess",
+			"X-Client-IP":     "203.0.113." + strconv.Itoa(100+attempt),
+			"X-Forwarded-For": "34.146.10.20",
+		})
+		if attempt < loginFailureLimit-1 && response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("failure %d status = %d, want 401", attempt+1, response.StatusCode)
+		}
+	}
+	if blocked := doRequest(t, client, http.MethodPost, server.URL+"/api/auth/login", `{"password":"wrong"}`, map[string]string{
+		"X-Proxy-Secret":  "guess",
+		"X-Client-IP":     "203.0.113.200",
+		"X-Forwarded-For": "34.146.10.20",
+	}); blocked.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("spoofed headers status = %d, want 429", blocked.StatusCode)
+	}
+}
+
+func TestLoginRateLimitReadsLastForwardedForLine(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:      "correct horse",
+		SessionSecret: "0123456789abcdef",
+		SessionTTL:    time.Hour,
+	})
+	client := server.Client()
+
+	// 1 行目（偽装）を毎回変え、2 行目の実 IP で 5 回失敗させる。
+	for attempt := 0; attempt < loginFailureLimit; attempt++ {
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/api/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		if err != nil {
+			t.Fatalf("NewRequest error = %v", err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Add("X-Forwarded-For", "198.51.100."+strconv.Itoa(attempt+1))
+		request.Header.Add("X-Forwarded-For", "203.0.113.10")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("request error = %v", err)
+		}
+		response.Body.Close()
+		if attempt == loginFailureLimit-1 && response.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("5th failure status = %d, want 429", response.StatusCode)
+		}
+	}
+}
+
 func TestLoginLimiterBlocksResetsAndExpires(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	limiter := newLoginLimiter(5, 5*time.Minute, 100)

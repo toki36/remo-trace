@@ -21,8 +21,12 @@ const (
 	// internalAPIKeyHeader は家の recognition が検出イベントを送る時の鍵。
 	internalAPIKeyHeader = "X-API-Key"
 	// relayTokenHeader は家の中継役が IR コマンドを取得・報告する時の鍵。
-	relayTokenHeader  = "X-Relay-Token"
-	defaultSessionTTL = 12 * time.Hour
+	relayTokenHeader = "X-Relay-Token"
+	// front は中継時に、正規化した実クライアント IP と、それが front 由来である
+	// ことを示す共有鍵を付ける。共有鍵は internal-api-key と同じ値を使う。
+	proxyClientIPHeader = "X-Client-IP"
+	proxySecretHeader   = "X-Proxy-Secret"
+	defaultSessionTTL   = 12 * time.Hour
 
 	// ログインの失敗回数制限。同じクライアントで 5 分間に 5 回失敗したら 429。
 	// 全体でも 50 回/5 分を上限にし、1 クライアントの失敗で全員が止まらないようにする。
@@ -153,14 +157,23 @@ func (l *loginLimiter) reset(key string) {
 	delete(l.entries, key)
 }
 
-// clientIP は制限のキーにするクライアント IP を返す。
-// Cloud Run は受け取った X-Forwarded-For の右端に実クライアント IP を足すため、
-// 右端の有効な IP を使う。左側はクライアントが自由に書けるので使わない。
-func clientIP(r *http.Request) string {
-	for _, header := range r.Header.Values("X-Forwarded-For") {
-		entries := strings.Split(header, ",")
-		for i := len(entries) - 1; i >= 0; i-- {
-			if ip := net.ParseIP(strings.TrimSpace(entries[i])); ip != nil {
+// loginClientKey はログイン制限のキーにするクライアント IP を返す。
+// front は中継時に実ブラウザ IP を X-Client-IP に入れ、共有鍵を X-Proxy-Secret に
+// 付ける（Cloud Run は backend の XFF 右端に front の IP を足すため、XFF だけでは
+// 全ブラウザが front の IP に集約される）。共有鍵が一致するときだけ X-Client-IP を
+// 信頼し、直叩きの偽装ヘッダーは無視する。鍵が無い・一致しない場合は、Cloud Run が
+// 右端に足す XFF の実 IP（複数ヘッダー行は末尾から）を使う。
+func loginClientKey(r *http.Request, proxySecret string) string {
+	if proxySecret != "" && constantTimeEqual(r.Header.Get(proxySecretHeader), proxySecret) {
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(proxyClientIPHeader))); ip != nil {
+			return ip.String()
+		}
+	}
+	headers := r.Header.Values("X-Forwarded-For")
+	for i := len(headers) - 1; i >= 0; i-- {
+		entries := strings.Split(headers[i], ",")
+		for j := len(entries) - 1; j >= 0; j-- {
+			if ip := net.ParseIP(strings.TrimSpace(entries[j])); ip != nil {
 				return ip.String()
 			}
 		}
@@ -246,7 +259,7 @@ func (h *Handler) login(c echo.Context) error {
 		return err
 	}
 	now := time.Now()
-	key := clientIP(c.Request())
+	key := loginClientKey(c.Request(), h.auth.InternalAPIKey)
 	// 制限中は正しいパスワードでも 429 を優先する（総当たりの試行を減らす）。
 	// 全体上限は最後の砦で、クライアント単位より先に見て 1 クライアントの
 	// 失敗が全員を止めない値（50 回/5 分）にしてある。
