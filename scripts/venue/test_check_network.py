@@ -30,6 +30,31 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
+class _KeyedCameraHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        if self.headers.get("X-API-Key") != "cam-secret":
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class _IncompleteWebSocketHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        # 101 だが Upgrade / Connection が無い。
+        self.send_response(101)
+        self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
 class _WebSocketHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self.headers.get("X-API-Key") == "secret":
@@ -71,6 +96,25 @@ class CameraCheckTest(unittest.TestCase):
         result = network.check_camera(f"http://127.0.0.1:{_unused_port()}", timeout=0.3)
         self.assertEqual(result.status, network.NG)
 
+    def test_camera_with_api_key(self) -> None:
+        server, port, _ = _serve(_KeyedCameraHandler)
+        try:
+            ok = network.check_camera(
+                f"http://127.0.0.1:{port}", api_key="cam-secret"
+            )
+            missing = network.check_camera(f"http://127.0.0.1:{port}")
+        finally:
+            server.shutdown()
+        self.assertEqual(ok.status, network.OK)
+        self.assertEqual(missing.status, network.NG)
+
+    def test_camera_detail_does_not_contain_url(self) -> None:
+        result = network.check_camera(
+            f"http://127.0.0.1:{_unused_port()}/?token=secret-token", timeout=0.3
+        )
+        self.assertNotIn("secret-token", result.detail)
+        self.assertNotIn("127.0.0.1", result.detail)
+
 
 class InternetCheckTest(unittest.TestCase):
     def test_internet_ok_on_loopback(self) -> None:
@@ -93,9 +137,17 @@ class InternetCheckTest(unittest.TestCase):
 
 
 class GatewayTest(unittest.TestCase):
-    def test_internet_ok_is_ok(self) -> None:
-        result = network.evaluate_gateway(["192.168.10.1"], True)
+    def test_internet_ok_with_venue_gateway_is_ok(self) -> None:
+        result = network.evaluate_gateway(["10.0.0.1"], True)
         self.assertEqual(result.status, network.OK)
+
+    def test_internet_ok_but_only_lan_gateway_is_ng(self) -> None:
+        result = network.evaluate_gateway(["192.168.10.1"], True)
+        self.assertEqual(result.status, network.NG)
+
+    def test_internet_ok_without_gateways_is_unknown(self) -> None:
+        result = network.evaluate_gateway([], True)
+        self.assertEqual(result.status, network.UNKNOWN)
 
     def test_lan_side_gateway_is_ng(self) -> None:
         result = network.evaluate_gateway(["192.168.137.1"], False)
@@ -156,6 +208,18 @@ class WebSocketCheckTest(unittest.TestCase):
             server.shutdown()
         self.assertEqual(result.status, network.NG)
         self.assertIn("401", result.detail)
+
+    def test_ws_rejects_plain_ws_for_remote_host(self) -> None:
+        result = network.check_ws("ws://example.com/ws/frames")
+        self.assertEqual(result.status, network.NG)
+
+    def test_ws_incomplete_handshake_is_ng(self) -> None:
+        server, port, _ = _serve(_IncompleteWebSocketHandler)
+        try:
+            result = network.check_ws(f"ws://127.0.0.1:{port}/ws/frames")
+        finally:
+            server.shutdown()
+        self.assertEqual(result.status, network.NG)
 
     def test_ws_unreachable(self) -> None:
         result = network.check_ws(

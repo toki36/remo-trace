@@ -11,8 +11,9 @@ Windows / macOS / Linux で動く標準ライブラリ中心のスクリプト�
         --ws-url wss://<認識の URL>/ws/frames
 
     # 鍵は URL に入れず、環境変数か引数で渡す（ログには出さない）
-    set VENUE_WS_API_KEY=...        # Windows
-    export VENUE_WS_API_KEY=...     # macOS / Linux
+    set VENUE_CAMERA_API_KEY=...    # カメラの X-API-Key（必要な場合）
+    set VENUE_WS_API_KEY=...        # クラウド認識の X-API-Key
+    # macOS / Linux は export
 
 終了コード: 0=NG なし / 1=NG あり。未確認（URL 未指定・判定不能）は合否に含めない。
 """
@@ -54,20 +55,29 @@ def _is_loopback(host: str) -> bool:
     return host in {"localhost", "127.0.0.1", "::1"}
 
 
-def check_camera(camera_url: str, timeout: float = DEFAULT_TIMEOUT) -> CheckResult:
+def check_camera(
+    camera_url: str,
+    *,
+    api_key: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> CheckResult:
     base = camera_url.rstrip("/")
     url = base if base.endswith("/health") else f"{base}/health"
+    request = urllib.request.Request(url)
+    if api_key:
+        # 鍵は URL に入れない（設計 §9-2）。ログにも出さない。
+        request.add_header("X-API-Key", api_key)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status = response.status
-            body = response.read(200).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return CheckResult("カメラ /health", NG, f"HTTP {exc.code} ({url})")
+        return CheckResult("カメラ /health", NG, f"HTTP {exc.code}")
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        return CheckResult("カメラ /health", NG, f"接続できません: {exc} ({url})")
+        reason = getattr(exc, "reason", type(exc).__name__)
+        return CheckResult("カメラ /health", NG, f"接続できません: {reason}")
     if status != 200:
-        return CheckResult("カメラ /health", NG, f"HTTP {status} ({url})")
-    return CheckResult("カメラ /health", OK, f"HTTP 200 {body.strip()[:40]}")
+        return CheckResult("カメラ /health", NG, f"HTTP {status}")
+    return CheckResult("カメラ /health", OK, "HTTP 200")
 
 
 def check_internet(
@@ -85,7 +95,8 @@ def check_internet(
     except urllib.error.HTTPError as exc:
         return CheckResult("インターネット（HTTPS）", NG, f"HTTP {exc.code}")
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        return CheckResult("インターネット（HTTPS）", NG, f"接続できません: {exc}")
+        reason = getattr(exc, "reason", type(exc).__name__)
+        return CheckResult("インターネット（HTTPS）", NG, f"接続できません: {reason}")
     if not 200 <= status < 400:
         return CheckResult("インターネット（HTTPS）", NG, f"HTTP {status}")
     return CheckResult("インターネット（HTTPS）", OK, f"HTTP {status}")
@@ -143,11 +154,18 @@ def evaluate_gateway(
 ) -> CheckResult:
     """インターネットの出口が会場側か（LAN 側の既定ゲートウェイでないか）を判定する。"""
     detail = ", ".join(gateways) if gateways else "取得できません"
-    if internet_ok:
-        return CheckResult("既定ゲートウェイ", OK, f"{detail}（インターネットに出られる）")
     if not gateways:
+        # 経路が分からないまま OK にしない。
         return CheckResult("既定ゲートウェイ", UNKNOWN, "既定ゲートウェイを取得できません")
     lan_side = [g for g in gateways if g.startswith(lan_prefixes)]
+    if internet_ok:
+        if len(lan_side) == len(gateways):
+            return CheckResult(
+                "既定ゲートウェイ",
+                NG,
+                f"インターネットは通るが、既定ゲートウェイが LAN 側だけ（{detail}）",
+            )
+        return CheckResult("既定ゲートウェイ", OK, f"{detail}（会場側の出口）")
     if lan_side:
         return CheckResult(
             "既定ゲートウェイ",
@@ -172,6 +190,9 @@ def check_ws(
     host = parts.hostname
     if not host:
         return CheckResult("クラウド認識（WSS）", NG, "URL にホストがありません")
+    if parts.scheme == "ws" and not _is_loopback(host):
+        # クラウドへは TLS（wss）だけ。平文で鍵を流さない。
+        return CheckResult("クラウド認識（WSS）", NG, "ws:// ではなく wss:// を指定してください")
     port = parts.port or (443 if parts.scheme == "wss" else 80)
     path = parts.path or "/"
     if parts.query:
@@ -198,8 +219,19 @@ def check_ws(
             response = sock.recv(512).decode("utf-8", "replace")
     except (OSError, ssl.SSLError, TimeoutError) as exc:
         return CheckResult("クラウド認識（WSS）", NG, f"接続できません: {exc}")
-    first = response.splitlines()[0] if response else "(応答なし)"
+    lines = response.split("\r\n") if response else []
+    first = lines[0] if lines else "(応答なし)"
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        headers[name.strip().lower()] = value.strip().lower()
     if " 101 " in f" {first} ":
+        if headers.get("upgrade") != "websocket" or "upgrade" not in headers.get("connection", ""):
+            return CheckResult(
+                "クラウド認識（WSS）", NG, "HTTP 101 だが WebSocket のヘッダーが不完全"
+            )
         return CheckResult("クラウド認識（WSS）", OK, "HTTP 101（ハンドシェイク成功）")
     if " 401 " in f" {first} ":
         return CheckResult("クラウド認識（WSS）", NG, "HTTP 401（鍵の不一致）")
@@ -248,6 +280,11 @@ def main(argv: list[str] | None = None) -> int:
         help="クラウド認識の WebSocket URL（wss://.../ws/frames）。未指定なら未確認",
     )
     parser.add_argument(
+        "--camera-api-key",
+        default=os.environ.get("VENUE_CAMERA_API_KEY", ""),
+        help="カメラの X-API-Key（環境変数推奨。ログには出しません）",
+    )
+    parser.add_argument(
         "--ws-api-key",
         default=os.environ.get("VENUE_WS_API_KEY", ""),
         help="WSS の X-API-Key（環境変数推奨。ログには出しません）",
@@ -265,7 +302,9 @@ def main(argv: list[str] | None = None) -> int:
         print("NG: --camera-url（または VENUE_CAMERA_URL）が必要です", file=sys.stderr)
         return 1
 
-    camera = check_camera(args.camera_url, args.timeout)
+    camera = check_camera(
+        args.camera_url, api_key=args.camera_api_key, timeout=args.timeout
+    )
     internet = check_internet(args.internet_url, args.timeout)
     gateways = default_gateways()
     gateway = evaluate_gateway(
