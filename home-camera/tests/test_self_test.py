@@ -96,6 +96,7 @@ def test_measure_survives_frame_source_idle_timeout():
         host="127.0.0.1",
         port=0,
         api_key="self-test-key",
+        allow_legacy_key=True,
         idle_timeout_seconds=0.5,
     )
     source.start()
