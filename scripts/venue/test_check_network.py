@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import io
 import os
 import socket
 import threading
@@ -105,6 +107,30 @@ class _OddStatusWebSocketHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         self.wfile.write(b"HTTP/1.1 Evil-Injected Text\r\n\r\n")
         self.wfile.flush()
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class _BearerWebSocketHandler(BaseHTTPRequestHandler):
+    expected_authorization = ""
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.headers.get("Authorization") != self.expected_authorization:
+            self.send_response(401)
+            self.end_headers()
+            return
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        accept = base64.b64encode(
+            hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+            ).digest()
+        ).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
 
     def log_message(self, *args: object) -> None:
         return
@@ -436,6 +462,61 @@ class RouteTest(unittest.TestCase):
 
 
 class WebSocketCheckTest(unittest.TestCase):
+    def test_make_ws_token_format_and_signature(self) -> None:
+        token = network.make_ws_token("k1", "secret", now=1_700_000_000)
+
+        exp = 1_700_000_000 + 300
+        expected = "v1.k1." + str(exp) + "." + __import__("hmac").new(
+            b"secret", f"v1.k1.{exp}".encode(), __import__("hashlib").sha256
+        ).hexdigest()
+        self.assertEqual(token, expected)
+        self.assertEqual(token.split(".")[0], "v1")
+
+    def test_make_ws_token_rejects_invalid_input(self) -> None:
+        with self.assertRaises(ValueError):
+            network.make_ws_token("K1", "secret")
+        with self.assertRaises(ValueError):
+            network.make_ws_token("k1", "")
+
+    def test_ws_accepts_bearer_token(self) -> None:
+        token = network.make_ws_token("k1", "secret")
+        _BearerWebSocketHandler.expected_authorization = f"Bearer {token}"
+        server, port, _ = _serve(_BearerWebSocketHandler)
+        try:
+            result = network.check_ws(
+                f"ws://127.0.0.1:{port}/ws/frames", token=token
+            )
+        finally:
+            server.shutdown()
+        self.assertEqual(result.status, network.OK)
+
+    def test_ws_rejects_wrong_token(self) -> None:
+        _BearerWebSocketHandler.expected_authorization = "Bearer good"
+        server, port, _ = _serve(_BearerWebSocketHandler)
+        try:
+            result = network.check_ws(
+                f"ws://127.0.0.1:{port}/ws/frames", token="wrong"
+            )
+        finally:
+            server.shutdown()
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("401", result.detail)
+        self.assertNotIn("wrong", result.detail)
+
+    def test_ws_token_takes_precedence_over_api_key(self) -> None:
+        token = network.make_ws_token("k1", "secret")
+        _BearerWebSocketHandler.expected_authorization = f"Bearer {token}"
+        server, port, _ = _serve(_BearerWebSocketHandler)
+        try:
+            result = network.check_ws(
+                f"ws://127.0.0.1:{port}/ws/frames",
+                token=token,
+                api_key="legacy-key",
+            )
+        finally:
+            server.shutdown()
+        self.assertEqual(result.status, network.OK)
+
     def test_ws_handshake_ok(self) -> None:
         server, port, _ = _serve(_WebSocketHandler)
         try:
@@ -588,3 +669,63 @@ class MainTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MainTokenTest(unittest.TestCase):
+    def test_env_token_is_used(self) -> None:
+        ok = network.CheckResult("x", network.OK, "ok")
+        env = {"VENUE_WS_TOKEN": "v1.k1.123.sig"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(network, "check_camera", return_value=ok), \
+             mock.patch.object(network, "check_internet", return_value=ok), \
+             mock.patch.object(network, "check_ws", return_value=ok) as ws, \
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None):
+            code = network.main(
+                ["--camera-url", "http://camera", "--ws-url", "ws://localhost/ws/frames"]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(ws.call_args.kwargs["token"], "v1.k1.123.sig")
+
+    def test_kid_and_secret_generate_token(self) -> None:
+        ok = network.CheckResult("x", network.OK, "ok")
+        env = {"VENUE_WS_KID": "k1", "VENUE_WS_SECRET": "top-secret"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(network, "check_camera", return_value=ok), \
+             mock.patch.object(network, "check_internet", return_value=ok), \
+             mock.patch.object(network, "check_ws", return_value=ok) as ws, \
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None):
+            code = network.main(
+                ["--camera-url", "http://camera", "--ws-url", "ws://localhost/ws/frames"]
+            )
+        self.assertEqual(code, 0)
+        token = ws.call_args.kwargs["token"]
+        self.assertTrue(token.startswith("v1.k1."))
+        self.assertEqual(len(token.split(".")), 4)
+
+    def test_legacy_api_key_warns_but_still_used(self) -> None:
+        ok = network.CheckResult("x", network.OK, "ok")
+        env = {"CLOUD_API_KEY": "legacy-key"}
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(network, "check_camera", return_value=ok), \
+             mock.patch.object(network, "check_internet", return_value=ok), \
+             mock.patch.object(network, "check_ws", return_value=ok) as ws, \
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None), \
+             contextlib.redirect_stderr(stderr):
+            code = network.main(
+                ["--camera-url", "http://camera", "--ws-url", "ws://localhost/ws/frames"]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("非推奨", stderr.getvalue())
+        self.assertEqual(ws.call_args.kwargs["api_key"], "legacy-key")
+
+    def test_kid_without_secret_is_an_error(self) -> None:
+        env = {"VENUE_WS_KID": "k1"}
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(stderr):
+            code = network.main(["--camera-url", "http://camera"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("k1", stderr.getvalue())
