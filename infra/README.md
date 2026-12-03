@@ -74,7 +74,10 @@ Terraform は次を作らない（担当の禁止事項）。
    - `compute.googleapis.com`
    - `iam.googleapis.com` / `iamcredentials.googleapis.com`
    - `cloudresourcemanager.googleapis.com`
-3. **Terraform state 用の GCS バケット**（任意。使う場合は `versions.tf` の `backend "gcs"` を有効にする）。state はコミットしない。
+3. **Terraform state 用の GCS バケット（初回に必須）**。ローカルの state は Cloud Shell のリセットで失われるため、初回から GCS に置く。state はコミットしない。
+   1. state 用のバケットを作る（例: `gsutil mb -l asia-northeast1 -b on gs://YOUR_PROJECT_ID-remo-trace-tfstate`）。
+   2. バージョニングを有効にする（例: `gsutil versioning set on gs://YOUR_PROJECT_ID-remo-trace-tfstate`）。
+   3. `cp infra/backend.hcl.example infra/backend.hcl` でコピーし、`bucket` を自分のバケット名に書き換える。`infra/backend.hcl` はコミットしない（`.gitignore` 済み）。
 4. **DB ユーザーとパスワード**（インスタンス作成後。下の手順 3）。
 5. **秘密の値**（器は Terraform が作る。下の手順 4）。
 6. **初回のイメージ push**（Cloud Run の作成前に必要。下の手順 5）。
@@ -89,7 +92,8 @@ Terraform は次を作らない（担当の禁止事項）。
 ```bash
 cd infra
 cp terraform.tfvars.example terraform.tfvars   # project_id / billing_account / 通貨を書く
-terraform init
+cp backend.hcl.example backend.hcl             # bucket を自分の state バケット名に書き換える
+terraform init -backend-config=backend.hcl
 terraform fmt -check
 terraform validate
 ```
