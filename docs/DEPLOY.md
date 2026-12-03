@@ -508,7 +508,7 @@ home-camera
 ### 6.5 起動と停止
 
 - 接続が無いときは min 0。家のカメラ中継が接続したときだけ起動する。
-- WebSocket は Cloud Run のリクエスト上限（最大 60 分）で切れる。30 分で区切る処理は未実装。切れたら中継が自動で再接続する。
+- WebSocket は **30 分**で正常終了（コード 1000）し、中継が新しいトークンで自動再接続する。Cloud Run のリクエストタイムアウトが既定（60 分、`recognition_timeout_seconds=3600`）なら、30 分の方が先に切れる。
 - **Start / Stop app** の `stop` は認識も min 0 にする。ただし WebSocket が開いている間はインスタンスが残り課金されるため、**止めるときは家のカメラ中継も止める**。
 - 完全に止める場合は Cloud Run サービスを削除する（deploy で再作成）。`deletion_protection` に注意。
 
@@ -593,7 +593,7 @@ home-camera
 | 接続できない・タイムアウト | `RECOGNITION_ENABLED=true` か、`recognition_allow_unauthenticated` / `RECOGNITION_ALLOW_UNAUTHENTICATED` が true か、URL が `wss://` か。0 台からの起動待ちの可能性 |
 | サービスが起動しない | `gcloud run services describe` の conditions が `Ready=True` か、ログにエラーが無いか（外部からの `/healthz` 確認は 404 になるため使わない）。`RECOGNITION_ENABLED=true` か |
 | 接続するが検出が出ない | 中継の fps・解像度、Cloud Run のログ（フレーム受信・モデル読み込み）、backend の `/internal/detections` が 401 でないか（`GO_API_KEY`）、`CAMERA_ID` とモーションの紐付け |
-| しばらくすると切れる | Cloud Run のリクエスト上限（最大 60 分）。中継の再接続ログを確認（30 分で区切る処理は未実装） |
+| しばらくすると切れる | 30 分のセッション上限で正常終了（コード 1000）し、中継が新しいトークンで再接続する。中継の再接続ログを確認。30 分未満で切れる場合は、設定済みの Cloud Run リクエストタイムアウト（`recognition_timeout_seconds`、アプリ側の30分上限とは別）も確認する |
 | 認識が再起動を繰り返す | Cloud Run のログで OOM・起動プローブ・モデル読み込みを確認。CPU / メモリを上げる（`recognition_cpu` / `recognition_memory`） |
 
 ## 7. 費用の注意
