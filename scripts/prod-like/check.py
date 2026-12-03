@@ -94,13 +94,13 @@ def main() -> int:
         urllib.request.HTTPCookieProcessor(session_jar)
     )
 
-    check("front が起動する（/healthz）", wait_for(anonymous, f"{front}/healthz"))
-    check("backend が起動する（/healthz）", wait_for(anonymous, f"{backend}/healthz"))
+    check("front が起動する（/api/healthz）", wait_for(anonymous, f"{front}/api/healthz"))
+    check("backend が起動する（/api/healthz）", wait_for(anonymous, f"{backend}/api/healthz"))
 
-    status, body = request(anonymous, "GET", f"{front}/healthz")
-    check("front /healthz が 200", status == 200, f"status={status}")
     status, _ = request(anonymous, "GET", f"{front}/api/healthz")
     check("front 経由の /api/healthz が 200（DB 疎通）", status == 200, f"status={status}")
+    status, _ = request(anonymous, "GET", f"{backend}/api/healthz")
+    check("backend 直の /api/healthz が 200（DB 疎通）", status == 200, f"status={status}")
 
     status, _ = request(anonymous, "GET", f"{backend}/api/cameras")
     check("未ログインの backend 管理 API が 401", status == 401, f"status={status}")
