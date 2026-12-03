@@ -7,6 +7,7 @@ def set_required(monkeypatch):
     monkeypatch.setenv("CAMERA_URL", "http://camera.local/stream")
     monkeypatch.setenv("CLOUD_WS_URL", "wss://recognition.example/ws/frames")
     monkeypatch.setenv("CLOUD_API_KEY", "secret-key")
+    monkeypatch.delenv("CLOUD_ALLOW_INSECURE_WS", raising=False)
 
 
 def test_loads_required_values_and_defaults(monkeypatch):
@@ -76,6 +77,17 @@ def test_rejects_non_local_ws(monkeypatch, url):
 
     with pytest.raises(ConfigurationError, match="wss"):
         Settings.from_env()
+
+
+def test_non_local_ws_is_allowed_only_with_explicit_local_test_flag(monkeypatch):
+    set_required(monkeypatch)
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://recognition:8080/ws/frames")
+
+    with pytest.raises(ConfigurationError, match="wss"):
+        Settings.from_env()
+
+    monkeypatch.setenv("CLOUD_ALLOW_INSECURE_WS", "true")
+    assert Settings.from_env().cloud_ws_url == "ws://recognition:8080/ws/frames"
 
 
 @pytest.mark.parametrize(

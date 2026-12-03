@@ -28,6 +28,7 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 |---|---|---|
 | `CAMERA_URL` | （必須） | ESP32 の MJPEG URL。`http` / `https` |
 | `CLOUD_WS_URL` | （必須） | 認識サービスの WebSocket URL。`wss`（`ws` は localhost / 127.0.0.1 / ::1 のみ） |
+| `CLOUD_ALLOW_INSECURE_WS` | なし | ローカル compose の通し試験だけで使う上書き。`true` のとき非 localhost の `ws://` も許可する。本番では設定しない |
 | `CLOUD_API_KEY` | （必須） | 認証ヘッダー `X-API-Key` の値 |
 | `TARGET_FPS` | `15` | 1 秒あたりに送る最大フレーム数（0.1〜30）。認識側と揃える（窓 30 フレームで約 2 秒） |
 | `MAX_WIDTH` / `MAX_HEIGHT` | `640` / `480` | 縮小後の上限（16 以上） |
