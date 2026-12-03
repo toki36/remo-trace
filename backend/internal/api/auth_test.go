@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/config"
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/events"
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/executor"
 	"github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/service"
@@ -306,5 +307,23 @@ func TestLoginSuccessResetsFailureCount(t *testing.T) {
 		if response.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("failure after reset %d status = %d, want 401", attempt, response.StatusCode)
 		}
+	}
+}
+
+func TestInternalAPIKeyWithTrailingNewlineMatchesHeader(t *testing.T) {
+	// Secret Manager の値に末尾改行が残っていても、HTTP ヘッダー（改行を含められない）と
+	// 一致して検出イベントを受理する。設定の読み込み（trim）から通しで確認する。
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("INTERNAL_API_KEY", "shared-key\n")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	server := newAuthTestServer(t, AuthOptions{InternalAPIKey: cfg.Auth.InternalAPIKey})
+	client := server.Client()
+
+	response := doRequest(t, client, http.MethodPost, server.URL+"/internal/detections", testDetectionPayload, map[string]string{"X-API-Key": "shared-key"})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("valid key status = %d, want 200", response.StatusCode)
 	}
 }
