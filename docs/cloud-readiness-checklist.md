@@ -39,7 +39,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 | A | 認証用の秘密が Cloud Run に渡っていない | #149 で `ADMIN_PASSWORD` / `SESSION_SECRET` / `INTERNAL_API_KEY` / `RELAY_TOKEN` / `AUTH_REQUIRED` を配線 |
 | B | `admin-password` の秘密が無い | #143/#149 で `secret_names` に追加し、Cloud Run と deploy に配線 |
 | C | `ALLOW_UNAUTHENTICATED` が front/backend 共通 | #161/#162 で `front_allow_unauthenticated` / `backend_allow_unauthenticated`（GitHub vars も `FRONT_` / `BACKEND_`）に分離。現在の運用は両方 `true`（backend はアプリ鍵） |
-| D | 夜間停止に朝の自動起動が無い | #144 で 07:00 JST の起動を追加 |
+| D | 夜間停止に朝の自動起動が無い | #144 で 07:00 JST の起動を追加したが、#242 で朝の自動起動を廃止（手動 start） |
 | E | Secret 名と env 名の対応が未定義 | #146 で `infra/README.md` に対応表（infra を正、DEPLOY はリンク） |
 | F | CI が infra / workflow / 中継役を検証しない | CI に `terraform`・`actionlint`・`home-relay`・`prod-like` を追加済み |
 | G | 未使用の `VITE_API_BASE_URL` build arg | #126 で削除済み |
@@ -51,7 +51,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
 1. **公開範囲**: front と backend の両方を Cloud Run で公開する。front はアプリのログインを必須にし、backend は `X-API-Key`（検出イベント）・`X-Relay-Token`（中継役）・セッション（管理 API）で守る。家の recognition・中継役は IAM トークンを持たないため、この構成が現状で成立する。
    - backend を非公開にする場合は、front 用の実行 SA に `roles/run.invoker` を付け、家側にも ID トークンを持たせる必要がある（現状は未実装で、今回の運用では使わない）。
    - 公開フラグは Terraform の `front_allow_unauthenticated` / `backend_allow_unauthenticated` と GitHub vars の `FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED` を同じ値に揃える。
-2. **朝の起動**: 07:00 JST の `start` を schedule に追加済み（#144）。8 時間停止（月 約 487 時間稼働）の前提で見積もる（概算・未確認）。
+2. **起動**: 朝の自動起動は行わない（#242）。夜間停止のあとは、使うときに手動の `start`（Start / Stop app）または deploy で再開する。費用は停止時間次第で、8 時間停止（月 約 487 時間稼働）は試算の一例（概算・未確認）。
 
 ### 2.4 #138（`docs/DEPLOY.md`）との突き合わせ（2026-12-03 再確認）
 
@@ -109,7 +109,7 @@ v2 の各 PR を突き合わせ、**このままでは公開時にどこで詰�
     - 未ログインで `front/api/cameras` が 401。
     - 家の recognition を `GO_API_URL=https://<backend>/internal/detections`、`GO_API_KEY=<internal-api-key>` で起動し、検出が届く（backend は公開・鍵で認証）。
     - 中継役を `CLOUD_API_URL=https://<backend>`、`RELAY_TOKEN=<relay-token>` で起動し、赤外線が動く。
-14. 夜間運用: 23:00 JST の停止と 07:00 JST の起動（#144）が `production-nightly` で動く。8 時間停止の前提（月 約 487 時間稼働）は概算・未確認。手動運用に切り替える場合は schedule を無効化する。
+14. 夜間運用: 23:00 JST の停止が `production-nightly` で動く。朝の自動起動は無く（#242）、再開は手動の `start`（Start / Stop app）または deploy による。8 時間停止の前提（月 約 487 時間稼働）は試算の一例で、概算・未確認。nightly を止める場合は schedule を外す（手動 start / stop は残す）。
 
 ### 終了・後片付け
 
