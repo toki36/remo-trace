@@ -1,6 +1,12 @@
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
+from queue import Queue
+
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.server import serve
 
 import home_camera.self_test as self_test
 from home_camera.self_test import Measurement, make_test_payload, measure, recommend
@@ -91,6 +97,38 @@ class _PacedSender:
         self._inner.close()
 
 
+def _start_header_server(queue: Queue):
+    def handler(connection) -> None:
+        queue.put(
+            {
+                "authorization": connection.request.headers.get("Authorization"),
+                "x_api_key": connection.request.headers.get("X-API-Key"),
+            }
+        )
+        try:
+            for _ in connection:
+                pass
+        except ConnectionClosed:
+            pass
+
+    server = serve(handler, "127.0.0.1", 0)
+    port = server.socket.getsockname()[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, port, thread
+
+
+def _stop_header_server(server, thread) -> None:
+    server.shutdown()
+    thread.join(timeout=5)
+
+
+def _unused_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def test_measure_survives_frame_source_idle_timeout():
     source = WebSocketFrameSource(
         host="127.0.0.1",
@@ -116,6 +154,137 @@ def test_measure_survives_frame_source_idle_timeout():
     assert result.ping_timeouts == 0
     assert result.confirmed_bytes > 0
     assert source.get_status().frames_received > 0
+
+
+def test_measure_uses_hmac_token_when_configured() -> None:
+    received: Queue = Queue()
+    server, port, thread = _start_header_server(received)
+    try:
+        measure(
+            f"ws://127.0.0.1:{port}/ws/frames",
+            token_kid="k1",
+            token_secret="self-test-secret",
+            duration_seconds=0.2,
+            payload_size=2048,
+            ping_interval_seconds=0.05,
+        )
+        headers = received.get(timeout=5)
+    finally:
+        _stop_header_server(server, thread)
+
+    assert headers["authorization"].startswith("Bearer v1.k1.")
+    assert headers["x_api_key"] is None
+
+
+def test_measure_uses_legacy_key_without_token_settings() -> None:
+    received: Queue = Queue()
+    server, port, thread = _start_header_server(received)
+    try:
+        measure(
+            f"ws://127.0.0.1:{port}/ws/frames",
+            "legacy-key",
+            duration_seconds=0.2,
+            payload_size=2048,
+            ping_interval_seconds=0.05,
+        )
+        headers = received.get(timeout=5)
+    finally:
+        _stop_header_server(server, thread)
+
+    assert headers["x_api_key"] == "legacy-key"
+    assert headers["authorization"] is None
+
+
+def test_run_self_test_does_not_print_token(monkeypatch, capsys) -> None:
+    monkeypatch.setenv(
+        "CLOUD_WS_URL", f"ws://127.0.0.1:{_unused_port()}/ws/frames"
+    )
+    monkeypatch.setenv("CLOUD_TOKEN_KID", "k1")
+    monkeypatch.setenv("CLOUD_TOKEN_SECRET", "self-test-secret")
+    monkeypatch.delenv("CLOUD_API_KEY", raising=False)
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+
+    assert code == 1
+    assert "self-test-secret" not in captured.out + captured.err
+    assert "Bearer" not in captured.out + captured.err
+
+
+def test_run_self_test_does_not_print_error_body(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://127.0.0.1:9/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    def fail(*args, **kwargs) -> Measurement:
+        raise self_test.CloudError("server said: self-test-secret?token=leak")
+
+    monkeypatch.setattr(self_test, "measure", fail)
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+
+    assert code == 1
+    assert "self-test-secret" not in captured.out + captured.err
+    assert "token=leak" not in captured.out + captured.err
+
+
+def test_run_self_test_rejects_url_credentials_and_query(monkeypatch, capsys) -> None:
+    monkeypatch.setenv(
+        "CLOUD_WS_URL",
+        "ws://user:self-test-secret@127.0.0.1:9/ws/frames?token=leak",
+    )
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "資格情報" in text
+    assert "self-test-secret" not in text
+    assert "token=leak" not in text
+
+
+def test_run_self_test_rejects_invalid_port_without_echo(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://127.0.0.1:not-a-port/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "形式" in text
+    assert "not-a-port" not in text
+
+
+def test_run_self_test_rejects_unparseable_url_without_echo(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://[bad-self-test-secret/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "bad-self-test-secret" not in text
+
+
+def test_run_self_test_hides_settings_value_error(monkeypatch, capsys) -> None:
+    class BrokenSettings:
+        @classmethod
+        def from_env(cls, **kwargs):
+            raise ValueError("bad setting: self-test-secret")
+
+    monkeypatch.setattr(self_test, "Settings", BrokenSettings)
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "形式" in text
+    assert "self-test-secret" not in text
 
 
 def test_measure_computes_upload_and_rtt():

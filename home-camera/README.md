@@ -82,8 +82,19 @@ home-camera
 
 展示前日・当日に、クラウド（または指定の WebSocket）への上り帯域と往復遅延を測り、推奨プロファイルを表示します。カメラは不要です（`CAMERA_URL` を要求しません）。
 
+認証は HMAC トークン（`CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET`）を使います。旧方式だけの環境では `CLOUD_API_KEY` でも動きます。
+
 ```bash
-export CLOUD_WS_URL=wss://<recognition>/ws/frames
+export CLOUD_WS_URL="wss://recognition.example.com/ws/frames"
+export CLOUD_TOKEN_KID=...
+export CLOUD_TOKEN_SECRET=...
+home-camera --self-test --duration 20
+```
+
+旧方式（`X-API-Key`）の環境:
+
+```bash
+export CLOUD_WS_URL="wss://recognition.example.com/ws/frames"
 export CLOUD_API_KEY=...
 home-camera --self-test --duration 20
 ```
