@@ -33,7 +33,27 @@ sudo -u remo python3 -m venv .venv
 sudo -u remo .venv/bin/pip install -e .
 ```
 
+recognition は MediaPipe のモデル（`*.task`）が無いと起動時に止まる。`*.task` は Git 管理外なので、初回に取得する。
+
+```bash
+cd /opt/remo-trace/recognition
+sudo -u remo .venv/bin/python scripts/download_models.py --output-dir models
+ls -l /opt/remo-trace/recognition/models/*.task   # pose / hand の 2 ファイル
+```
+
+USB カメラを `remo` ユーザーで使う場合は、`video` グループに入れて再ログイン（またはサービス再起動）する。
+
+```bash
+sudo usermod -aG video remo
+```
+
 ## 2. 秘密の置き場
+
+以降のコマンドは `/opt/remo-trace` で実行する（`deploy/home/...` の相対パスのため）。
+
+```bash
+cd /opt/remo-trace
+```
 
 環境変数は **リポジトリの外** に置く。値は `deploy/home/*.env.example` をコピーして埋める。実値はコミットしない。
 
@@ -130,6 +150,6 @@ sudo docker compose -f deploy/home/docker-compose.home.yml down
 
 ## 6. 注意・未確認
 
-- systemd のユニットは構文例で、`systemd-analyze verify` と実機での起動は未確認（実機・実クラウドを操作しないため）。
+- systemd のユニットは、`systemd-analyze verify` で構文として解釈されることまで確認済み（配置先の実行ファイルが無いため「not executable」の警告のみ）。実機での起動・再起動テストは未確認（実機を操作しないため）。
 - カメラのデバイス名（`/dev/video0`）・赤外線コントローラーの IP・クラウド URL は環境ごとに変わる。
 - 秘密の値はこの文書にもリポジトリにも書かない。値の登録は軍曹が行う。
