@@ -402,7 +402,7 @@ python3 scripts/smoke/smoke_test.py \
 ### 6.1 有効にする条件
 
 - 認識の WebSocket 入力（#196）と GL ライブラリ（#200）、infra/workflow（#201）が `main` に入っている。
-- `recognition-ingest-secret`（移行中用）と `recognition-ingest-keys`（kid 一覧 JSON）の版を Secret Manager に入れた（§3.3）。
+- `recognition-ingest-keys`（kid 一覧 JSON）の版を Secret Manager に入れた（§3.3）。旧 `recognition-ingest-secret` は移行・ロールバック用に残してよいが、初回配備では使わない。
 - **認識のイメージを Artifact Registry に push 済み**（Cloud Run は作成時にイメージを要求する。#201 の後に下の手順で push する）。
 - 家のカメラ中継（`home-camera`）を起動できる（#3 / #190）。カメラは家の LAN から届くこと。
 - 実機での動作・処理速度は、配備後の測定（#4）まで**未確認**。
@@ -413,8 +413,10 @@ python3 scripts/smoke/smoke_test.py \
 
 ```hcl
 recognition_enabled                = true
-# 家のカメラ中継は IAM トークンを持たないため、公開して WS_API_KEY で守る
+# 家のカメラ中継は IAM トークンを持たないため公開する。守りは HMAC トークン。
+# 旧 X-API-Key（allow_legacy_key=true）とは同時に設定できない。
 recognition_allow_unauthenticated  = true
+recognition_allow_legacy_key       = false
 recognition_cpu                    = "2"     # GitHub の RECOGNITION_CPU と同じ値
 recognition_memory                 = "4Gi"   # GitHub の RECOGNITION_MEMORY と同じ値
 recognition_timeout_seconds        = 3600
@@ -443,6 +445,7 @@ GitHub の vars（§2.6）:
 
 - `RECOGNITION_ENABLED=true`（false の間は deploy が認識を作らない）
 - `RECOGNITION_ALLOW_UNAUTHENTICATED=true`（家のカメラ中継から接続する場合）
+- `RECOGNITION_ALLOW_LEGACY_KEY=false`（公開＋旧鍵は不可。移行は §6.8）
 - `RECOGNITION_SERVICE_NAME`・`RECOGNITION_CAMERA_ID`・`RECOGNITION_CPU`・`RECOGNITION_MEMORY`
 
 秘密は deploy が Secret Manager から参照する（値は GitHub に置かない）。
@@ -470,14 +473,17 @@ gcloud run services logs read remo-trace-recognition \
 
 ### 6.4 家のカメラ中継
 
-家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・`CLOUD_API_KEY`（どれか欠けると設定エラーで終了する）。
+家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・認証情報（`CLOUD_TOKEN_KID` と `CLOUD_TOKEN_SECRET` の組。旧方式の `CLOUD_API_KEY` だけでも可だが、初回配備は HMAC を使う）。
 
 起動の詳細は [`home-camera/README.md`](../home-camera/README.md)（#199 のマージ後に有効）を参照する。環境変数を export して実行する例:
 
 ```bash
 export CAMERA_URL="http://<ESP32 カメラ>/stream"
 export CLOUD_WS_URL="wss://<認識の URL>/ws/frames"
-export CLOUD_API_KEY="<recognition-ingest-secret と同じ値>"
+# HMAC トークン。kid と secret は recognition-ingest-keys の1組と同じにする。
+# 値はコマンド履歴・画面・文書に残さない。
+export CLOUD_TOKEN_KID="<kid>"
+export CLOUD_TOKEN_SECRET="<secret>"
 # 既定のまま始める（15 fps・640x480・q70）。fps は下げない:
 # 現行の手本・TARGET_FPS=15・WINDOW_FRAMES=30 に合わせているため
 # export TARGET_FPS=15
@@ -488,6 +494,7 @@ home-camera
 ```
 
 - 起動ログで「接続」「送信フレーム数」「切断時の再接続」を確認する。
+- 中継は HMAC を設定すると `Authorization: Bearer` だけを送り、旧 `X-API-Key` は送らない。
 - 同時接続は 1 本だけ。2 本目は 429 になるので、同じ鍵で二重に起動しない。
 - 接続すると Cloud Run が 0 台から起動する。初回はモデルの読み込みで数十秒かかることがある（**未確認**）。
 - `home-camera` の起動手順は [`home-camera/README.md`](../home-camera/README.md) を参照する。常駐化（systemd など）の手順はまだ整備していない（`docs/HOME-RUNTIME.md` は家の認識・赤外線の中継向けで、カメラ中継は対象外）。
@@ -558,7 +565,13 @@ home-camera
 #### ロールバック
 
 - **原則**: HMAC 専用のまま直す。kid / secret の不一致を直して新しいリビジョンを deploy する（公開＋旧鍵の組み合わせは作らない）。
-- **旧鍵を受理する版へ戻す場合**: 先に `RECOGNITION_ALLOW_UNAUTHENTICATED=false` で公開を解除し、IAM で非公開になったことを確認してから traffic を戻す。公開のまま旧鍵受理の版へ戻さない（Terraform の precondition と Deploy app が拒否する）。非公開の間は家の中継は接続できないため、`gcloud run services proxy` など運用者の経路で確認する。公開に戻すときは HMAC 専用の版にする。
+- **旧鍵を受理する版へ戻す場合**: 手動の traffic 切替には Terraform / Deploy app のガードが掛からない。次の順で行う。
+  1. `gcloud run services update remo-trace-recognition --region <region> --no-allow-unauthenticated` で公開を解除する。
+  2. `gcloud run services get-iam-policy remo-trace-recognition --region <region>` で `allUsers` が無いことを確認する。
+  3. `gcloud run services update-traffic ...` で旧鍵を受理する版へ traffic を戻す。
+  4. 非公開のまま `gcloud run services proxy` など運用者の経路で動作を確認する。家の中継は接続できない。
+  5. 公開に戻すときは、HMAC 専用の版（`RECOGNITION_ALLOW_LEGACY_KEY=false`）で `--allow-unauthenticated` にする。公開のまま旧鍵受理の版へは戻さない。
+  Terraform で IAM を管理している場合は `recognition_allow_unauthenticated=false` と一致させる（apply で `allUsers` が戻らないようにする）。
 - 旧鍵の版を無効化済みなら、新しい値を `recognition-ingest-secret` に追加し、家の `CLOUD_API_KEY` を同じ値へ更新する。ただし公開＋旧鍵は不可なので、HMAC の復旧を優先する。
 - traffic を戻すと Secret の参照も旧リビジョンのものに戻る。新しいリビジョンで外した `WS_API_KEY` は、ロールバック中だけ復活する。
 
