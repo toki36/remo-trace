@@ -258,8 +258,11 @@ jobs:
           env_vars="INPUT_MODE=websocket,WS_HOST=0.0.0.0,WS_PORT=8080"
           env_vars="${env_vars},CAMERA_ID=${RECOGNITION_CAMERA_ID}"
           env_vars="${env_vars},GO_API_URL=${BACKEND_URL}/internal/detections"
+          env_vars="${env_vars},RECOGNITION_INGEST_KEYS_FILE=/etc/recognition-keys/keys.json"
           secret_vars="GO_API_KEY=internal-api-key:latest"
           secret_vars="${secret_vars},WS_API_KEY=recognition-ingest-secret:latest"
+          # HMAC の kid 一覧（{kid: secret} の JSON）をファイルとしてマウントする。
+          secret_vars="${secret_vars},/etc/recognition-keys/keys.json=recognition-ingest-keys:latest"
           auth_flag="--no-allow-unauthenticated"
           if [ "${RECOGNITION_ALLOW_UNAUTHENTICATED}" = "true" ]; then
             auth_flag="--allow-unauthenticated"
