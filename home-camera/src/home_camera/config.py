@@ -74,6 +74,11 @@ class Settings:
             raise ConfigurationError("LOG_INTERVAL_SECONDS must be positive")
         if (self.camera_username is None) != (self.camera_password is None):
             raise ConfigurationError("set both CAMERA_USERNAME and CAMERA_PASSWORD, or neither")
+        if self.camera_api_key and self.camera_username is not None:
+            # 設計 §2.2: カメラの認証は X-API-Key か Basic のどちらか一方だけ。
+            raise ConfigurationError(
+                "set either CAMERA_API_KEY or CAMERA_USERNAME/CAMERA_PASSWORD, not both"
+            )
 
 
 def _required(name: str) -> str:
