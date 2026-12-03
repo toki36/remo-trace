@@ -14,6 +14,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from gesture_recognition.delivery.null import NullDeliveryClient
+from gesture_recognition.domain.models import LandmarkFrame
 from gesture_recognition.stream.websocket import WebSocketFrameSource
 from gesture_recognition.worker import RecognitionWorker
 
@@ -45,6 +46,54 @@ def _product_log_text(caplog: pytest.LogCaptureFixture) -> str:
         for record in caplog.records
         if record.name.startswith("gesture_recognition")
     )
+
+
+class _NoopEngine:
+    def update(self, _landmarks):
+        return ()
+
+
+class _RecordingDetector:
+    """呼ばれた回数を記録する差し替え用 detector。
+
+    return_landmarks=False のときは、認証失敗で呼ばれてはいけないことを
+    検出するために例外にする。
+    """
+
+    def __init__(self, *, return_landmarks: bool) -> None:
+        self.calls = 0
+        self._return_landmarks = return_landmarks
+
+    def detect(self, frame):
+        self.calls += 1
+        if not self._return_landmarks:
+            raise AssertionError("detector must not be called for unauthenticated input")
+        return LandmarkFrame(captured_at=frame.captured_at, pose={}, hands=())
+
+    def close(self) -> None:
+        pass
+
+
+def _start_worker(detector: _RecordingDetector):
+    source = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
+    worker = RecognitionWorker(
+        camera_id="test-camera",
+        source=source,
+        detector=detector,
+        engine=_NoopEngine(),
+        client=NullDeliveryClient(),
+    )
+    stop = Event()
+    thread = Thread(target=worker.run, args=(stop,), daemon=True)
+    thread.start()
+    assert _wait_until(lambda: source.get_status().state == "listening")
+    return source, stop, thread
+
+
+def _stop_worker(stop: Event, thread: Thread) -> None:
+    stop.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
 
 
 @pytest.fixture
@@ -191,36 +240,9 @@ def test_frame_is_not_logged_by_product_loggers_at_debug(
 
 def test_unauthenticated_connection_never_reaches_the_worker_detector() -> None:
     """§9 #1: 認証失敗ではワーカーがモデル初期化・JPEG 復号を呼ばない。"""
-
-    class SpyDetector:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def detect(self, _frame):
-            self.calls += 1
-            raise AssertionError("detector must not be called for unauthenticated input")
-
-        def close(self) -> None:
-            pass
-
-    class NoopEngine:
-        def update(self, _landmarks):
-            return ()
-
-    detector = SpyDetector()
-    source = WebSocketFrameSource(host="127.0.0.1", port=0, api_key="secret-key")
-    worker = RecognitionWorker(
-        camera_id="test-camera",
-        source=source,
-        detector=detector,
-        engine=NoopEngine(),
-        client=NullDeliveryClient(),
-    )
-    stop = Event()
-    thread = Thread(target=worker.run, args=(stop,), daemon=True)
-    thread.start()
+    detector = _RecordingDetector(return_landmarks=False)
+    source, stop, thread = _start_worker(detector)
     try:
-        assert _wait_until(lambda: source.get_status().state == "listening")
         for _ in range(3):
             with pytest.raises(InvalidStatus):
                 with connect(
@@ -233,10 +255,23 @@ def test_unauthenticated_connection_never_reaches_the_worker_detector() -> None:
         assert source.get_status().frames_received == 0
         assert detector.calls == 0
     finally:
-        stop.set()
-        thread.join(timeout=5)
+        _stop_worker(stop, thread)
 
-    assert not thread.is_alive()
+
+def test_authenticated_connection_reaches_the_worker_detector() -> None:
+    """§9 #1 の対照: 正しい鍵のフレームはワーカーの detector まで到達する。"""
+    detector = _RecordingDetector(return_landmarks=True)
+    source, stop, thread = _start_worker(detector)
+    try:
+        with connect(
+            _url(source), additional_headers={"X-API-Key": "secret-key"}, open_timeout=3
+        ) as ws:
+            ws.send(JPEG)
+            assert _wait_until(lambda: detector.calls >= 1)
+        assert detector.calls >= 1
+        assert source.get_status().frames_received >= 1
+    finally:
+        _stop_worker(stop, thread)
 
 
 @pytest.mark.xfail(
