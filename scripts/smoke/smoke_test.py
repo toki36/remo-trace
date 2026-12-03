@@ -63,9 +63,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class LocalhostSecureCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """ローカルホストへの HTTP でも Secure Cookie を送る。
+
+    Cloud Run の front は HTTPS で `Secure` 付きの Cookie を返すため、
+    `gcloud run services proxy`（http://127.0.0.1）経由では標準の CookieJar が
+    Cookie を送らず 401 になる。ブラウザと同じく localhost は Secure Context
+    として扱う。非ローカルの HTTP は ensure_safe_url で拒否しているので、
+    ここで許可するのは LOCAL_HOSTS だけにする。
+    """
+
+    def return_ok_secure(self, cookie, request):  # noqa: ANN001
+        if cookie.secure and request.type == "http":
+            host = urllib.parse.urlparse(request.get_full_url()).hostname or ""
+            if host in LOCAL_HOSTS:
+                return True
+        return super().return_ok_secure(cookie, request)
+
+
 def new_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        urllib.request.HTTPCookieProcessor(
+            http.cookiejar.CookieJar(policy=LocalhostSecureCookiePolicy())
+        ),
         NoRedirect(),
     )
 
