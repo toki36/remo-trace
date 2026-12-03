@@ -16,7 +16,7 @@ def test_loads_required_values_and_defaults(monkeypatch):
     assert settings.camera_url == "http://camera.local/stream"
     assert settings.cloud_ws_url == "wss://recognition.example/ws/frames"
     assert settings.cloud_api_key == "secret-key"
-    assert settings.target_fps == 2.0
+    assert settings.target_fps == 15.0
     assert (settings.max_width, settings.max_height) == (640, 480)
     assert settings.jpeg_quality == 70
     assert settings.camera_username is None

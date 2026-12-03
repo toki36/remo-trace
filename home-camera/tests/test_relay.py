@@ -185,3 +185,91 @@ def test_resizes_before_sending():
     with Image.open(io.BytesIO(sender.sent[0])) as image:
         assert image.width <= 80
         assert image.height <= 60
+
+
+class SessionFlakySender:
+    """Sends one frame per session, then drops the connection."""
+
+    def __init__(self, stop: Event, fail_after: int) -> None:
+        self._stop = stop
+        self._fail_after = fail_after
+        self.connects = 0
+        self.session_sent = 0
+        self.sent: list[bytes] = []
+        self.failures = 0
+
+    def connect(self) -> None:
+        self.connects += 1
+        self.session_sent = 0
+
+    def send(self, payload: bytes) -> None:
+        self.session_sent += 1
+        if self.session_sent == 1:
+            self.sent.append(payload)
+            return
+        self.failures += 1
+        if self.failures >= self._fail_after:
+            self._stop.set()
+        raise CloudError("dropped after a healthy frame")
+
+    def close(self) -> None:
+        pass
+
+
+def test_backoff_resets_after_a_session_that_sent_frames():
+    stop = Event()
+    sender = SessionFlakySender(stop, fail_after=3)
+    delays: list[float] = []
+    relay = CameraRelay(
+        settings(backoff_initial_seconds=1.0, backoff_max_seconds=30.0),
+        camera=FakeCamera([jpeg_bytes()]),
+        sender=sender,
+        stop=stop,
+        clock=SteppingClock(),
+        wait=lambda delay: delays.append(delay) or False,
+    )
+
+    relay.run()
+
+    # Each session delivered a frame before dropping, so the delay must stay
+    # at the initial value instead of growing 1 -> 2 -> 4 ...
+    assert delays == [1.0, 1.0], delays
+    assert sender.connects == 3
+    assert relay.stats.sent == 3
+
+
+class AlwaysFailConnectSender:
+    def __init__(self, stop: Event, stop_at: int) -> None:
+        self._stop = stop
+        self._stop_at = stop_at
+        self.connects = 0
+
+    def connect(self) -> None:
+        self.connects += 1
+        if self.connects >= self._stop_at:
+            self._stop.set()
+        raise CloudError("cloud down")
+
+    def send(self, payload: bytes) -> None:
+        raise AssertionError("send must not be called")
+
+    def close(self) -> None:
+        pass
+
+
+def test_backoff_still_grows_without_a_successful_frame():
+    stop = Event()
+    sender = AlwaysFailConnectSender(stop, stop_at=4)
+    delays: list[float] = []
+    relay = CameraRelay(
+        settings(backoff_initial_seconds=1.0, backoff_max_seconds=30.0),
+        camera=FakeCamera([jpeg_bytes()]),
+        sender=sender,
+        stop=stop,
+        clock=SteppingClock(),
+        wait=lambda delay: delays.append(delay) or False,
+    )
+
+    relay.run()
+
+    assert delays == [1.0, 2.0, 4.0], delays

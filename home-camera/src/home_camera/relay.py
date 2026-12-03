@@ -37,6 +37,7 @@ class CameraRelay:
         sender=None,
         stop=None,
         clock=time.monotonic,
+        wait=None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._settings = settings
@@ -52,6 +53,7 @@ class CameraRelay:
         )
         self._stop = stop
         self._clock = clock
+        self._wait = wait or self._default_wait
         self._logger = logger or logging.getLogger("home_camera")
         self._throttle = FrameThrottle(settings.target_fps, clock=clock)
         self._backoff = ExponentialBackoff(
@@ -64,6 +66,13 @@ class CameraRelay:
 
     def _stopped(self) -> bool:
         return self._stop is not None and self._stop.is_set()
+
+    def _default_wait(self, delay: float) -> bool:
+        """Wait before reconnecting. Returns True if asked to stop."""
+        if self._stop is not None:
+            return self._stop.wait(delay)
+        time.sleep(delay)
+        return False
 
     def _log_stats(self, force: bool = False) -> None:
         now = self._clock()
@@ -81,12 +90,11 @@ class CameraRelay:
 
     def run(self) -> None:
         while not self._stopped():
-            sent_in_session = False
+            sent_before = self.stats.sent
             try:
                 self._sender.connect()
                 self._logger.info("cloud connected: %s", self._settings.cloud_ws_url)
                 self._consume()
-                sent_in_session = self.stats.sent > 0
                 if not self._stopped():
                     raise CameraError("camera stream ended")
             except CameraError as exc:
@@ -96,20 +104,21 @@ class CameraRelay:
                 self.stats.cloud_errors += 1
                 self._logger.warning("cloud error: %s", exc)
             finally:
+                sent_in_session = self.stats.sent > sent_before
                 self._sender.close()
                 self._log_stats(force=True)
 
             if self._stopped():
                 break
             if sent_in_session:
+                # A session that delivered at least one frame is healthy, even
+                # if it later dropped; the next reconnect starts from the
+                # initial delay instead of growing without bound.
                 self._backoff.reset()
             delay = self._backoff.next_delay()
             self._logger.info("reconnecting in %.1fs", delay)
-            if self._stop is not None:
-                if self._stop.wait(delay):
-                    break
-            else:
-                time.sleep(delay)
+            if self._wait(delay):
+                break
 
     def _consume(self) -> None:
         for frame in self._camera.frames():

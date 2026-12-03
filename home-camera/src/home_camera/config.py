@@ -16,7 +16,7 @@ class Settings:
     camera_url: str
     cloud_ws_url: str
     cloud_api_key: str
-    target_fps: float = 2.0
+    target_fps: float = 15.0
     max_width: int = 640
     max_height: int = 480
     jpeg_quality: int = 70
@@ -40,7 +40,7 @@ class Settings:
             camera_url=camera_url,
             cloud_ws_url=cloud_ws_url,
             cloud_api_key=cloud_api_key,
-            target_fps=_number("TARGET_FPS", 2.0),
+            target_fps=_number("TARGET_FPS", 15.0),
             max_width=_integer("MAX_WIDTH", 640),
             max_height=_integer("MAX_HEIGHT", 480),
             jpeg_quality=_integer("JPEG_QUALITY", 70),

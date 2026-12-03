@@ -18,6 +18,7 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 - 映像の保存・録画はしません。受信フレームはメモリ上で JPEG に変換して送るだけです。
 - WebSocket の受信メッセージは使いません（認識結果は認識サービスから backend へ送られます）。
 - 1 プロセス 1 接続です。同じカメラを複数プロセスで読まないでください。
+- 既定の `TARGET_FPS=15` は認識側の窓（30 フレームで約 2 秒）に合わせています。認識側の設定を変えたら同じ値にしてください。
 
 ## 設定
 
@@ -28,7 +29,7 @@ ESP32 (MJPEG) → home-camera → wss://<recognition>/ws/frames → 認識 → b
 | `CAMERA_URL` | （必須） | ESP32 の MJPEG URL。`http` / `https` |
 | `CLOUD_WS_URL` | （必須） | 認識サービスの WebSocket URL。`ws` / `wss` |
 | `CLOUD_API_KEY` | （必須） | 認証ヘッダー `X-API-Key` の値 |
-| `TARGET_FPS` | `2` | 1 秒あたりに送る最大フレーム数（0.1〜30） |
+| `TARGET_FPS` | `15` | 1 秒あたりに送る最大フレーム数（0.1〜30）。認識側と揃える（窓 30 フレームで約 2 秒） |
 | `MAX_WIDTH` / `MAX_HEIGHT` | `640` / `480` | 縮小後の上限（16 以上） |
 | `JPEG_QUALITY` | `70` | 再エンコードの品質（1〜95） |
 | `CAMERA_TIMEOUT_SECONDS` | `5` | カメラの接続・読み取りタイムアウト |
