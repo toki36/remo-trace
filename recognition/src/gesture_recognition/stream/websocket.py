@@ -378,10 +378,12 @@ class WebSocketFrameSource:
             if kid is not None:
                 return True, kid
             # v1 が無効でも、段階1として旧鍵が一致すれば受け付ける（#④ で廃止）。
-        if self._api_key and self._allow_legacy_key:
-            provided = request.headers.get("X-API-Key", "")
-            if hmac.compare_digest(provided, self._api_key):
-                return True, None
+        if self._api_key:
+            if self._allow_legacy_key:
+                provided = request.headers.get("X-API-Key", "")
+                if hmac.compare_digest(provided, self._api_key):
+                    return True, None
+            # api_key が設定されているのに旧鍵を許可しないなら、旧鍵では通さない。
             return False, None
         if self._keys_file:
             # 鍵ファイルを使う構成では、ヘッダーなしの接続を通さない（fail closed）。

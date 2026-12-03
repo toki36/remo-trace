@@ -287,3 +287,30 @@ def test_missing_or_broken_keys_file_rejects_headerless_connection(
         assert broken.value.response.status_code == 401
     finally:
         source.stop()
+
+
+def test_legacy_key_is_rejected_without_keys_file(tmp_path: Path) -> None:
+    """api_key があるのに旧鍵を許可しない場合、鍵ファイルが無くても通さない。"""
+    source = WebSocketFrameSource(
+        host="127.0.0.1",
+        port=0,
+        api_key="legacy-key",
+        allow_legacy_key=False,
+    )
+    source.start()
+    try:
+        with pytest.raises(InvalidStatus) as rejected:
+            with connect(
+                url(source),
+                additional_headers={"X-API-Key": "legacy-key"},
+                open_timeout=3,
+            ):
+                pass
+        assert rejected.value.response.status_code == 401
+
+        with pytest.raises(InvalidStatus) as headerless:
+            with connect(url(source), open_timeout=3):
+                pass
+        assert headerless.value.response.status_code == 401
+    finally:
+        source.stop()
