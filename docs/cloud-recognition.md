@@ -50,7 +50,7 @@ flowchart LR
 | 項目 | 値 | 根拠 |
 |---|---|---|
 | 入力解像度 | 640×480（案） | ESP32 カメラの MJPEG は 640×480 を想定。実機の解像度は未確認 |
-| 送信 fps | 5 fps（案。必要なら 10） | 現行認識は 15 fps・window 30 フレーム・stride 3（`recognition/.env.example`）。クラウドでは帯域と CPU を抑えるため間引く |
+| 送信 fps | **15 fps（現行と同じ）** | 現行の手本・`TARGET_FPS=15`・`WINDOW_FRAMES=30`・stride 3 に合わせる。5 fps に落とすと窓が 2 秒でなく 6 秒になり、手本との一致・初回判定が崩れる（`temporal_engine`）。fps を下げる案は #4 で精度を測ってから |
 | JPEG 品質 | 70（案） | 現行 Webcam プロファイルは 80（`stream/profile.py`）。70 で 1 フレームあたりのサイズを抑える |
 | 1 フレームの JPEG サイズ | 20〜40 KB | **推測**（シーン依存。実測は #4 の測定で確認） |
 | 1 セッションの長さ | 最大 30 分（案） | Cloud Run の WebSocket はリクエストタイムアウトまで（最大 60 分）。60 分を上限に、アプリ側で 30 分で区切って再接続させる |
@@ -58,12 +58,14 @@ flowchart LR
 
 ### 2.2 帯域
 
-1 フレーム 30 KB・5 fps のとき:
+1 フレーム 30 KB・15 fps のとき:
 
-- 30 KB × 5 = 150 KB/s ≒ **1.2 Mbps**
-- 1 セッション 30 分で 150 KB/s × 1,800 s ≒ **270 MB**
+- 30 KB × 15 = 450 KB/s ≒ **3.6 Mbps**
+- 1 セッション 30 分で 450 KB/s × 1,800 s ≒ **810 MB**
 
-10 fps にすると約 2.4 Mbps・30 分で約 540 MB。JPEG サイズが 40 KB なら 5 fps で約 1.6 Mbps。**フレームサイズは推測**なので、実測（#4）で置き換える。
+JPEG サイズが 40 KB なら 4.8 Mbps・30 分で約 1,080 MB、20 KB なら 2.4 Mbps・約 540 MB。15 fps を保つため、帯域は解像度・JPEG 品質で調整する（640×480・q70 を案に、実測は #4）。**フレームサイズは推測**なので、実測で置き換える。
+
+なお、5 fps に間引く案を採る場合は、`TARGET_FPS`・`WINDOW_FRAMES`・`INFERENCE_STRIDE_FRAMES` を 5 fps 用に変え、15 fps で集めた手本との精度を #4 で測り直す必要がある（この設計の初期案では 15 fps を維持する）。
 
 ### 2.3 遅延（目安）
 
@@ -71,12 +73,14 @@ flowchart LR
 |---|---|---|
 | カメラ → 中継（LAN） | 10〜50 ms | 推測 |
 | 中継 → Cloud Run（東京） | 20〜60 ms（RTT） | 推測。回線次第 |
-| フレーム待ち（5 fps） | 平均 100 ms・最大 200 ms | 計算 |
+| フレーム待ち（15 fps） | 平均 33 ms・最大 66 ms | 計算 |
 | 認識（1 フレーム） | 50〜200 ms | **未確認**（#4 で測定。CPU 2 vCPU の想定） |
+| 窓が埋まるまで | 約 2.0 秒 | 30 フレーム ÷ 15 fps（`TARGET_FPS`・`WINDOW_FRAMES`） |
+| 確認（`CONFIRMATION_COUNT=2`） | 0.5〜1.0 秒 | 2 回続けて検出するまでの目安（推測） |
 | 検出 → backend | 20〜50 ms | 推測（同一リージョン） |
-| 合計（検出まで） | 0.3〜0.8 秒 | 上記の合計。p95 は #4 で測る |
+| 合計（最初の検出まで） | 2.6〜3.3 秒 | 上記の合計（窓と確認を含む）。2 回目以降は 0.3〜0.8 秒。p95 は #4 で測る |
 
-目標（案）: 2 vCPU で 5 fps を処理でき、検出の p95 が 1 秒以内。達成できなければ 4 vCPU か fps/解像度を下げる（#4 の結果で決める）。
+目標（案）: 2 vCPU で 15 fps を処理でき、2 回目以降の検出 p95 が 1 秒以内。最初の検出は窓と確認の分だけ遅くなる（上のとおり 2.6〜3.3 秒）。達成できなければ 4 vCPU か解像度・品質を下げる（#4 の結果で決める）。
 
 ### 2.4 フレーム落とし
 
@@ -144,7 +148,7 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 | 接続が無いとき | min instances 0。WebSocket が閉じ、アイドルになれば 0 台に縮む（課金停止） |
 | セッション時間制限 | 30 分でサーバーから閉じる。中継は再接続するため、止めたいときは中継も止める |
 | 夜間の自動停止 | 既存の `deploy-stop` に認識サービスを追加し、min 0 にする（#6）。DB も同時に止める |
-| 手動 stop | 中継を止め、`gcloud run services update remo-trace-recognition --min-instances=0`。完全に止めるならサービス削除（deploy で再作成） |
+| 手動 stop | 中継を止め、`gcloud run services update remo-trace-recognition --min-instances=0`。即時に 0 台へ落とすなら `--scaling=0`（Cloud Run の手動スケーリング）を使う。完全に止めるならサービス削除（deploy で再作成） |
 | 注意 | WebSocket が開いていると min 0 でもインスタンスは残る。**止めるときは中継も止める**。 |
 
 ## 6. 測定計画（#4）
@@ -168,7 +172,7 @@ Cloud Run の WebSocket は「接続が開いている間はインスタンス�
 | 入力 | 家の MJPEG / Webcam を recognition が直接読む | 家の中継が WebSocket で JPEG を送る（#2・#3） |
 | 実行場所 | 家の PC | Cloud Run `remo-trace-recognition`（#6） |
 | 認証（入力） | カメラの API キー（`CAMERA_API_KEY`） | `recognition-ingest-secret` の HMAC トークン（5 分） |
-| 送信先 | `GO_API_URL`（backend） | 同じ（`BACKEND_URL` + `INTERNAL_API_KEY`） |
+| 送信先 | `GO_API_URL` + `GO_API_KEY`（backend） | 変えない（`GO_API_URL` + `GO_API_KEY` のまま。backend の URL と鍵） |
 | スケール | 常駐 | min 0・max 1・concurrency 1、30 分セッション |
 | 停止 | プロセスを止める | 中継停止 + min 0（またはサービス削除） |
 
