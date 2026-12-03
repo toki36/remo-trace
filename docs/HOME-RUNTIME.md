@@ -265,7 +265,7 @@ home-relay
 
 ### 6.4 Windows の注意
 
-- **ファイアウォール**: 初回起動で Python の通信許可を聞かれたら、カメラがいる **LAN 側（プライベート ネットワーク）** を許可する。会場 Wi-Fi は「パブリック」のままでよい（設計 §T8）。
+- **ファイアウォール**: 初回起動で Python の通信許可を聞かれたら、カメラがいる **LAN 側（プライベート ネットワーク）** を許可する（この手順書の運用）。会場 Wi-Fi は「パブリック」のままでよい（設計は [security-cloud-recognition.md](./security-cloud-recognition.md) §3 T8）。
 - **カメラ到達確認**: `Test-NetConnection 192.168.1.50 -Port 81` が `TcpTestSucceeded : True` になり、ブラウザで `CAMERA_URL` の MJPEG が開けること。
 - **PC-A の接続**: 案1（ルーター AP モード）または案2（USB アダプター2枚、LAN 側は固定 IP・ゲートウェイ空欄）のどちらか（§1.1）。**WAN 側への共有だけでは、NAT の内側のカメラに PC-A から届かない。**
 - **インターネットの出口**: `route print 0.0.0.0` でデフォルトルートが1本だけ、出口が会場 Wi-Fi であることを確認する。
