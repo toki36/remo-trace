@@ -667,14 +667,25 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MainTokenTest(unittest.TestCase):
     def test_env_token_is_used(self) -> None:
         ok = network.CheckResult("x", network.OK, "ok")
         env = {"VENUE_WS_TOKEN": "v1.k1.123.sig"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(network, "check_camera", return_value=ok), \
+             mock.patch.object(network, "check_internet", return_value=ok), \
+             mock.patch.object(network, "check_ws", return_value=ok) as ws, \
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None):
+            code = network.main(
+                ["--camera-url", "http://camera", "--ws-url", "ws://localhost/ws/frames"]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(ws.call_args.kwargs["token"], "v1.k1.123.sig")
+
+    def test_explicit_token_ignores_partial_kid_setting(self) -> None:
+        ok = network.CheckResult("x", network.OK, "ok")
+        env = {"VENUE_WS_TOKEN": "v1.k1.123.sig", "VENUE_WS_KID": "k1"}
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(network, "check_camera", return_value=ok), \
              mock.patch.object(network, "check_internet", return_value=ok), \
@@ -729,3 +740,7 @@ class MainTokenTest(unittest.TestCase):
             code = network.main(["--camera-url", "http://camera"])
         self.assertEqual(code, 1)
         self.assertNotIn("k1", stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,7 +22,7 @@ export VENUE_WS_KID="k1"
 export VENUE_WS_SECRET="<secret>"
 ```
 
-- `--ws-token` / `--ws-kid` / `--ws-secret` でも指定できる。`--ws-token` が優先。
+- `--ws-token` / `--ws-kid` / `--ws-secret` でも指定できる。**`--ws-token` がある場合は kid/secret を使わず、検証もしない**（kid だけ残っていても起動する）。
 - 旧 `--ws-api-key`（`VENUE_WS_API_KEY` / `CLOUD_API_KEY`）は互換のため残るが**非推奨**。トークンが無いときだけ `X-API-Key` を送り、警告を表示する。
 - 秘密はコミットしない。テストは模擬 WSS サーバーを使い、実クラウド不要。
 

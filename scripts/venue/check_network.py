@@ -831,15 +831,16 @@ def main(argv: list[str] | None = None) -> int:
     ws_kid = (args.ws_kid or "").strip()
     ws_secret = (args.ws_secret or "").strip()
     ws_token = (args.ws_token or "").strip()
-    if bool(ws_kid) != bool(ws_secret):
-        print("NG: --ws-kid と --ws-secret は両方指定してください", file=sys.stderr)
-        return 1
-    if not ws_token and ws_kid:
-        try:
-            ws_token = make_ws_token(ws_kid, ws_secret)
-        except ValueError as exc:
-            print(f"NG: トークンを生成できません: {exc}", file=sys.stderr)
+    if not ws_token:
+        if bool(ws_kid) != bool(ws_secret):
+            print("NG: --ws-kid と --ws-secret は両方指定してください", file=sys.stderr)
             return 1
+        if ws_kid:
+            try:
+                ws_token = make_ws_token(ws_kid, ws_secret)
+            except ValueError as exc:
+                print(f"NG: トークンを生成できません: {exc}", file=sys.stderr)
+                return 1
     if args.ws_url and not ws_token and args.ws_api_key:
         print(
             "注意: 旧 X-API-Key（--ws-api-key / CLOUD_API_KEY）は非推奨です。"
