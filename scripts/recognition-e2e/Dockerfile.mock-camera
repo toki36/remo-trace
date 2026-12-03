@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+
+RUN pip install --no-cache-dir pillow
+
+COPY scripts/recognition-e2e/mock_camera.py /srv/mock_camera.py
+
+CMD ["python", "/srv/mock_camera.py"]

@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+
+# OpenCV（headless）が参照するライブラリ。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libglib2.0-0 libgl1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# home-camera をインストールした試験用イメージ（本体に Dockerfile が無いため）。
+COPY home-camera /app
+RUN pip install --no-cache-dir -e /app
+
+CMD ["home-camera"]

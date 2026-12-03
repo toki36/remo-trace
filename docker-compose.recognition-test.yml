@@ -1,0 +1,90 @@
+# 認識のクラウド化の通し試験（模擬カメラ → home-camera → 認識 → backend）。
+# scripts/recognition-e2e/run.py が起動・確認・後片付けまで行う。単体では使わない。
+#
+# - 実カメラ・実クラウドは使わない。映像は保存しない。
+# - MediaPipe の人体検出は生成映像では動かないため、認識プロセスは
+#   検出境界だけテスト用の固定ポーズに差し替える（WS・engine・backend は実物）。
+name: ${COMPOSE_PROJECT_NAME:-remo-trace-rectest}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: remo_trace
+      POSTGRES_USER: remo_trace
+      POSTGRES_PASSWORD: remo_trace_dev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U remo_trace -d remo_trace"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks:
+      - recognition-test
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://remo_trace:remo_trace_dev@db:5432/remo_trace?sslmode=disable
+      ALLOWED_ORIGINS: http://localhost:5173
+      TUYA_DRY_RUN: "true"
+      INTERNAL_API_KEY: e2e-internal-key
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-38180}:8080"
+    networks:
+      - recognition-test
+
+  # 生成した MJPEG を流すだけの模擬カメラ（画像は固定）。
+  mock-camera:
+    build:
+      context: .
+      dockerfile: scripts/recognition-e2e/Dockerfile.mock-camera
+    environment:
+      PORT: "8080"
+    networks:
+      - recognition-test
+
+  # 家のカメラ中継（実物）。模擬カメラを読み、WS で認識へ送る。
+  home-camera:
+    build:
+      context: .
+      dockerfile: scripts/recognition-e2e/Dockerfile.home-camera
+    environment:
+      CAMERA_URL: http://mock-camera:8080/stream
+      CLOUD_WS_URL: ws://recognition:8080/ws/frames
+      CLOUD_API_KEY: e2e-ingest-key
+      TARGET_FPS: "15"
+    depends_on:
+      - mock-camera
+      - recognition
+    networks:
+      - recognition-test
+
+  # 認識（WS 入力・engine・backend への送信は実物。検出だけテスト用の固定ポーズ）。
+  recognition:
+    build:
+      context: ./recognition
+    command: ["python", "/e2e/recognition_entry.py"]
+    environment:
+      INPUT_MODE: websocket
+      WS_HOST: 0.0.0.0
+      WS_PORT: "8080"
+      WS_API_KEY: e2e-ingest-key
+      GO_API_URL: http://backend:8080/internal/detections
+      GO_API_KEY: e2e-internal-key
+      CAMERA_ID: e2e-cloud-camera
+    volumes:
+      - ./scripts/recognition-e2e/recognition_entry.py:/e2e/recognition_entry.py:ro
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:${RECOGNITION_PORT:-38190}:8080"
+    networks:
+      - recognition-test
+
+networks:
+  recognition-test:
