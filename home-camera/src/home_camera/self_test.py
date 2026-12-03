@@ -26,6 +26,11 @@ class Measurement:
     upload_mbps: float
     rtt_median_ms: float | None
     rtt_samples: int
+    # Bytes acknowledged by the last successful pong. Bytes sent after that
+    # are not known to have arrived, so they are not counted as throughput.
+    confirmed_bytes: int = 0
+    # A ping that timed out means the path stopped responding mid-test.
+    ping_timeouts: int = 0
 
 
 def recommend(mbps: float) -> Recommendation:
@@ -69,7 +74,10 @@ def measure(
     sender.connect()
     started = time.perf_counter()
     bytes_sent = 0
+    confirmed_bytes = 0
+    confirmed_elapsed = 0.0
     rtts: list[float] = []
+    ping_timeouts = 0
     last_ping = started
     try:
         while True:
@@ -81,19 +89,28 @@ def measure(
             now = time.perf_counter()
             if now - last_ping >= ping_interval_seconds:
                 rtt = sender.ping()
-                if rtt is not None:
+                if rtt is None:
+                    ping_timeouts += 1
+                else:
                     rtts.append(rtt)
+                    # The pong confirms everything sent before the ping.
+                    confirmed_bytes = bytes_sent
+                    confirmed_elapsed = time.perf_counter() - started
                 last_ping = now
     finally:
         sender.close()
     elapsed = time.perf_counter() - started
-    mbps = (bytes_sent * 8 / elapsed / 1_000_000) if elapsed > 0 else 0.0
+    # Only bytes up to the last acknowledged pong are counted; a stalled tail
+    # must not look like usable upload capacity.
+    mbps = (confirmed_bytes * 8 / confirmed_elapsed / 1_000_000) if confirmed_elapsed > 0 else 0.0
     return Measurement(
         elapsed_seconds=elapsed,
         bytes_sent=bytes_sent,
         upload_mbps=mbps,
         rtt_median_ms=(statistics.median(rtts) * 1000) if rtts else None,
         rtt_samples=len(rtts),
+        confirmed_bytes=confirmed_bytes,
+        ping_timeouts=ping_timeouts,
     )
 
 
@@ -122,6 +139,10 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
     if result.rtt_samples == 0:
         print("NG: ping に応答が無く RTT を測定できませんでした。URL・回線・同時接続を確認してください")
         print("（RTT が分からないため、推奨プロファイルは出しません）")
+        return 1
+    if result.ping_timeouts > 0:
+        print(f"NG: 計測中に ping 応答が {result.ping_timeouts} 回途切れました。回線が不安定です")
+        print("（応答が途切れた後の到達は確認できないため、推奨プロファイルは出しません）")
         return 1
     rec = recommend(result.upload_mbps)
     print(
