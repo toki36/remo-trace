@@ -210,34 +210,74 @@ home-relay
 
 ## 8. 展示当日のチェックリスト
 
-### 前日
+設計は [exhibition-network.md](./exhibition-network.md) §6。PC-A で上から順に実行する。秘密の値はコマンドに直接書かず、環境変数かプロンプトで渡す（この文書・リポジトリ・チャットに書かない）。
+
+### 8.1 前日
 
 - [ ] PC-A / PC-B の充電・電源、Windows Update の再起動を済ませる
 - [ ] Python と依存（`home-camera` / `home-relay`）を入れ、`pytest` が通る
 - [ ] クラウドの deploy / smoke が成功している（`docs/DEPLOY.md`）
-- [ ] `home-camera` を止めてから `home-camera --self-test --duration 20` を会場と同じ回線で実行し、推奨値を `.env` / 環境変数に反映する（同時1接続のため）
+- [ ] `home-camera` を止めてから `home-camera --self-test --duration 20` を会場と同じ回線で実行し、推奨値を環境変数に反映する（同時1接続のため）
+- [ ] `python scripts/venue/check_network.py --camera-url ... --ir-url ... --ws-url ...` が NG なし（§8.2 の例）
 - [ ] 画面ログイン、赤外線のテスト（Tuya 経由）を確認する
 - [ ] PC-B のローカル認識（モデル・カメラ）も起動できることを確認する
+- [ ] 掲示文と、映像を保存しないことの確認状況を確認する（[security-cloud-recognition.md](./security-cloud-recognition.md) §8。未確認の項目は掲示に反映する）
 
-### 当日（起動）
+### 8.2 当日（会場 Wi-Fi・到達確認）
 
-- [ ] 会場 Wi-Fi に接続し、PC-A のインターネット共有で ESP32 の LAN へ届く
-- [ ] ブラウザでカメラの MJPEG が開く。`Test-NetConnection` でポートも確認
-- [ ] 時刻を同期する（NTP）
-- [ ] `home-camera` を止めて回線測定をもう一度実行し、前日と大きく変わったら fps / 解像度を下げる（測定後に再起動）
+- [ ] **PC-A の共有**: 会場 Wi-Fi 側から ESP32 側の LAN へのインターネット共有が有効。`ipconfig` で LAN 側が `192.168.137.x` などになり、カメラから PC-A に届く（§6.4）。
+- [ ] **起動順の前に**: ルーター・ESP32・PC-A の電源と共有を確認する。
+
+1. **会場 Wi-Fi**: 接続し、ブラウザーで `https://www.google.com` が開く。`ipconfig` で PC-A の住所を確認し、設計 §4.2 の衝突（会場の範囲、ICS の `192.168.137.x`、ルーター LAN の `192.168.10.x` など）が無いことを確認する。
+2. **カメラの IP**: ルーターを起動し、機器一覧またはシリアルモニターで ESP32 カメラの IP を確認する。
+3. **カメラ到達**: `http://<カメラの IP>/health` を開く。鍵が設定されている場合はヘッダーで渡す（PowerShell の例: `curl.exe -H "X-API-Key: $env:CAMERA_API_KEY" http://<IP>/health`）。**401 は「到達したが鍵が違う」、タイムアウト・拒否は「到達できない」**として区別する。
+4. **デフォルトルート**: `route print 0.0.0.0` が1本だけで、会場 Wi-Fi が出口になっている。LAN 側の接続にゲートウェイが無いこと。
+5. **クラウドへの経路**: 認識のホスト名を解決し、`Find-NetRoute -RemoteIPAddress <IP>` が会場 Wi-Fi を通ること（インターネットが開くだけでは足りない）。
+6. **回線測定**: `home-camera` を止めて `home-camera --self-test --duration 20`。上り帯域・RTT と推奨 fps / 解像度を確認し、前日と大きく変わったら設定を下げる。測定後に `home-camera` を再起動する。
+7. **赤外線コントローラー**: `GET /api/health` を鍵付きで確認する（[esp32-ir-http-contract.md](./esp32-ir-http-contract.md)。読み取りのみ。`X-API-Key` または `Authorization: Bearer`）。401 と到達不能を区別する。
+8. **WSS（443）**: `python scripts/venue/check_network.py --ws-url wss://<recognition>/ws/frames` が OK。または `home-camera` のログで `cloud connected` を確認する。
+9. **Tuya**: 画面またはアプリからプラグを操作できる（実機モードのとき）。
+10. **PC-A の設定**: 時刻同期（`w32tm /resync`）、画面ロック、クラッシュダンプの設定（[security-cloud-recognition.md](./security-cloud-recognition.md) §5.1）。スリープ・休止は無効にする。
+11. **掲示**: 来場者向けの掲示を出す（[security-cloud-recognition.md](./security-cloud-recognition.md) §8。保存に関する確認が済んでから）。
+
+確認スクリプト（`scripts/venue/check_network.py`、#215）を使うと、3〜5・7・8 をまとめて確認できる。表で OK / NG / 未確認 を表示し、終了コード 0（NG なし）/ 1（NG あり）を返す。鍵は環境変数で渡し、表示・ログに出さない。
+
+```powershell
+$env:VENUE_CAMERA_API_KEY = "..."
+$env:VENUE_IR_API_KEY = "..."
+$env:VENUE_WS_API_KEY = "..."
+python scripts/venue/check_network.py `
+  --camera-url http://192.168.10.106 `
+  --ir-url http://192.168.10.60 `
+  --ws-url wss://<recognition>/ws/frames
+```
+
+- URL を指定しない項目は「未確認」になり、合否には含まれない。鍵が不要なカメラ・赤外線は鍵の環境変数を空にする。
+- スクリプトはネットワークを変更しない（確認だけ）。
+
+### 8.3 当日（起動）
+
 - [ ] 起動順: クラウド（DB → backend → front → 認識）→ PC-A の `home-relay` → `home-camera`
 - [ ] `home-camera` のログで `cloud connected`、`first frame sent`、`stats ... queue_dropped=0` を確認
+- [ ] `home-relay` のログで取得・送信のエラーが無いことを確認
 - [ ] ジェスチャーを試し、画面に検出と操作ログが出る
-- [ ] 不安定なら PC-B のローカル認識へ切り替える（§7）
+- [ ] 管理画面のログインと、赤外線の操作を確認する
 
-### 当日（停止）
+### 8.4 当日（ローカル認識への切り替え）
+
+- [ ] 会場 Wi-Fi が不安定・帯域不足なら、**先に `home-camera` を止め**、PC-B のローカル認識へ切り替える（§7、[cloud-recognition.md](./cloud-recognition.md)）
+- [ ] 切り替え後、画面に検出が出ることを確認する
+- [ ] クラウドに戻すときは、PC-B の認識を止めてから `home-camera` を再起動する
+
+### 8.5 当日（停止・停止忘れの確認）
 
 - [ ] `home-camera` を `Ctrl-C`（クラウド認識の接続を閉じる）
 - [ ] `home-relay` を `Ctrl-C`
-- [ ] 認識サービスを min 0 / 停止する（`deploy-stop` または `gcloud run services update ... --min-instances=0`）
+- [ ] 認識サービスを min 0 / 停止する（`deploy-stop` または `gcloud run services update remo-trace-recognition --region asia-northeast1 --min-instances=0`）
 - [ ] Cloud SQL を停止する（`deploy-stop` の `stop`）。**停止忘れが一番高い**
-- [ ] `gcloud run services list` と `gcloud sql instances describe` で、認識が 0 台・DB が `NEVER` を確認
-- [ ] 画面・Actions の実行履歴に残っている実行が無いことを確認
+- [ ] `gcloud run services list` で認識が 0 台、`gcloud sql instances describe remo-trace-db --format='value(settings.activationPolicy)'` が `NEVER` を確認
+- [ ] 画面・Actions の実行履歴に、残っている実行が無いことを確認
+- [ ] PC-A の `.env` / 環境変数から鍵を消す（[security-cloud-recognition.md](./security-cloud-recognition.md) §5.1。展示後）
 
 ## 9. 注意・未確認
 
