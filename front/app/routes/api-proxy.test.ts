@@ -160,3 +160,140 @@ test("長さを宣言しない大きな本文でも接続を切らずに 413 を
   assert.equal(response.status, 413);
   assert.equal(called, false);
 });
+
+test("X-Forwarded-For は右端（Cloud Run が足す実 IP）だけに正規化する", async () => {
+  let forwarded: string | null = null;
+  let forwardedHeader: string | null = null;
+  let realIP: string | null = null;
+  globalThis.fetch = async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    forwarded = headers.get("x-forwarded-for");
+    forwardedHeader = headers.get("forwarded");
+    realIP = headers.get("x-real-ip");
+    return new Response("{}", { status: 200 });
+  };
+
+  await proxyRequest(
+    new Request("http://front.local/api/auth/login", {
+      method: "POST",
+      headers: {
+        "X-Forwarded-For": "198.51.100.7, 203.0.113.9",
+        Forwarded: "for=198.51.100.7",
+        "X-Real-IP": "198.51.100.7",
+      },
+      body: "{}",
+    }),
+  );
+
+  assert.equal(forwarded, "203.0.113.9");
+  assert.equal(forwardedHeader, null);
+  assert.equal(realIP, null);
+});
+
+test("左側に偽の IP を足しても正規化後の値は変わらない", async () => {
+  const forwarded: (string | null)[] = [];
+  globalThis.fetch = async (_input, init) => {
+    forwarded.push(new Headers(init?.headers).get("x-forwarded-for"));
+    return new Response("{}", { status: 200 });
+  };
+
+  for (const spoofed of ["10.0.0.1", "192.0.2.55", "not-an-ip"]) {
+    await proxyRequest(
+      new Request("http://front.local/api/auth/login", {
+        method: "POST",
+        headers: { "X-Forwarded-For": `${spoofed}, 203.0.113.9` },
+        body: "{}",
+      }),
+    );
+  }
+
+  assert.deepEqual(forwarded, ["203.0.113.9", "203.0.113.9", "203.0.113.9"]);
+});
+
+test("IPv6 は表記を正規化し、不正な値は渡さない", async () => {
+  const forwarded: (string | null)[] = [];
+  globalThis.fetch = async (_input, init) => {
+    forwarded.push(new Headers(init?.headers).get("x-forwarded-for"));
+    return new Response("{}", { status: 200 });
+  };
+
+  await proxyRequest(
+    new Request("http://front.local/api/auth/login", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "2001:0DB8:0:0:0:0:0:1" },
+      body: "{}",
+    }),
+  );
+  await proxyRequest(
+    new Request("http://front.local/api/auth/login", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "not-an-ip" },
+      body: "{}",
+    }),
+  );
+
+  assert.deepEqual(forwarded, ["2001:db8::1", null]);
+});
+
+test("共有鍵があるときは実 IP を署名付きヘッダーで渡す", async () => {
+  const original = process.env.INTERNAL_API_KEY;
+  process.env.INTERNAL_API_KEY = "proxy-shared-key";
+  let headers: Headers | undefined;
+  globalThis.fetch = async (_input, init) => {
+    headers = new Headers(init?.headers);
+    return new Response("{}", { status: 200 });
+  };
+
+  try {
+    await proxyRequest(
+      new Request("http://front.local/api/auth/login", {
+        method: "POST",
+        headers: {
+          "X-Forwarded-For": "198.51.100.7, 203.0.113.9",
+          // クライアントが付けた署名ヘッダーは使わせない。
+          "X-Client-IP": "192.0.2.99",
+          "X-Proxy-Secret": "guess",
+        },
+        body: "{}",
+      }),
+    );
+  } finally {
+    if (original === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = original;
+  }
+
+  assert.equal(headers?.get("x-client-ip"), "203.0.113.9");
+  assert.equal(headers?.get("x-proxy-secret"), "proxy-shared-key");
+  assert.equal(headers?.get("x-forwarded-for"), "203.0.113.9");
+});
+
+test("共有鍵が無いときは署名ヘッダーを付けない", async () => {
+  const original = process.env.INTERNAL_API_KEY;
+  delete process.env.INTERNAL_API_KEY;
+  let headers: Headers | undefined;
+  globalThis.fetch = async (_input, init) => {
+    headers = new Headers(init?.headers);
+    return new Response("{}", { status: 200 });
+  };
+
+  try {
+    await proxyRequest(
+      new Request("http://front.local/api/auth/login", {
+        method: "POST",
+        headers: {
+          "X-Forwarded-For": "203.0.113.9",
+          "X-Client-IP": "192.0.2.99",
+          "X-Proxy-Secret": "guess",
+        },
+        body: "{}",
+      }),
+    );
+  } finally {
+    if (original === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = original;
+  }
+
+  assert.equal(headers?.get("x-client-ip"), null);
+  assert.equal(headers?.get("x-proxy-secret"), null);
+  assert.equal(headers?.get("x-forwarded-for"), "203.0.113.9");
+});

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,12 +21,22 @@ const (
 	// internalAPIKeyHeader は家の recognition が検出イベントを送る時の鍵。
 	internalAPIKeyHeader = "X-API-Key"
 	// relayTokenHeader は家の中継役が IR コマンドを取得・報告する時の鍵。
-	relayTokenHeader  = "X-Relay-Token"
-	defaultSessionTTL = 12 * time.Hour
+	relayTokenHeader = "X-Relay-Token"
+	// front は中継時に、正規化した実クライアント IP と、それが front 由来である
+	// ことを示す共有鍵を付ける。共有鍵は internal-api-key と同じ値を使う。
+	proxyClientIPHeader = "X-Client-IP"
+	proxySecretHeader   = "X-Proxy-Secret"
+	defaultSessionTTL   = 12 * time.Hour
 
-	// ログインの失敗回数制限。同じ IP で 5 分間に 5 回失敗したら 429。
-	loginFailureLimit  = 5
-	loginFailureWindow = 5 * time.Minute
+	// ログインの失敗回数制限。同じクライアントで 5 分間に 5 回失敗したら 429。
+	// 全体でも 50 回/5 分を上限にし、1 クライアントの失敗で全員が止まらないようにする。
+	loginFailureLimit       = 5
+	loginFailureWindow      = 5 * time.Minute
+	loginGlobalFailureLimit = 50
+	// クライアントごとの記録の上限。超えたら古い記録を捨ててメモリを抑える。
+	loginLimiterMaxClients = 10000
+	// 全体上限の記録キー（クライアント IP と衝突しない固定値）。
+	loginGlobalKey = "*"
 )
 
 // AuthOptions は認証の設定。Password が空なら認証は無効（ローカル開発）。
@@ -39,68 +50,138 @@ type AuthOptions struct {
 	RelayToken string
 }
 
-// loginLimiter はログイン失敗を全体で数える（メモリ内だけ・記録は 1 件）。
-// IP ごとに分けると X-Forwarded-For の偽装で回避できるため、全体制限にする。
+// loginLimiter はログイン失敗をキー（クライアント IP など）ごとに数える。
+// メモリ内だけ・期限切れは O(1) で消し、記録数には上限を設ける。
 // 分散環境ではインスタンスごとに別々に数える（外部ストアは使わない）。
 type loginLimiter struct {
-	mu          sync.Mutex
-	max         int
-	window      time.Duration
-	now         func() time.Time
-	count       int
-	windowStart time.Time
+	mu         sync.Mutex
+	max        int
+	window     time.Duration
+	maxEntries int
+	entries    map[string]loginFailureRecord
+	lastSweep  time.Time
 }
 
-func newLoginLimiter(max int, window time.Duration, now func() time.Time) *loginLimiter {
-	return &loginLimiter{max: max, window: window, now: now}
+type loginFailureRecord struct {
+	count int
+	start time.Time
 }
 
-// expireLocked はウィンドウが過ぎていれば記録を消す（記録は常に 1 件）。
-func (l *loginLimiter) expireLocked(now time.Time) {
-	if l.count > 0 && now.Sub(l.windowStart) >= l.window {
-		l.count = 0
-		l.windowStart = time.Time{}
+func newLoginLimiter(max int, window time.Duration, maxEntries int) *loginLimiter {
+	return &loginLimiter{
+		max:        max,
+		window:     window,
+		maxEntries: maxEntries,
+		entries:    make(map[string]loginFailureRecord),
+	}
+}
+
+// expireLocked はキーのウィンドウが過ぎていれば記録を消す（O(1)）。
+func (l *loginLimiter) expireLocked(key string, now time.Time) {
+	record, ok := l.entries[key]
+	if ok && now.Sub(record.start) >= l.window {
+		delete(l.entries, key)
+	}
+}
+
+// sweepLocked は期限切れをまとめて消す。ウィンドウに 1 回だけ全件を見る。
+func (l *loginLimiter) sweepLocked(now time.Time) {
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < l.window {
+		return
+	}
+	for key, record := range l.entries {
+		if now.Sub(record.start) >= l.window {
+			delete(l.entries, key)
+		}
+	}
+	l.lastSweep = now
+}
+
+// evictLocked は記録の上限に達したとき 1 件だけ捨てる。期限切れは
+// sweepLocked で先に消しているため、ここでは最も古い記録を選ぶ。
+func (l *loginLimiter) evictLocked() {
+	var oldestKey string
+	var oldest time.Time
+	for key, record := range l.entries {
+		if oldestKey == "" || record.start.Before(oldest) {
+			oldestKey, oldest = key, record.start
+		}
+	}
+	if oldestKey != "" {
+		delete(l.entries, oldestKey)
 	}
 }
 
 // retryAfter は制限中なら残り時間、そうでなければ 0 を返す。
-func (l *loginLimiter) retryAfter(now time.Time) time.Duration {
+func (l *loginLimiter) retryAfter(now time.Time, key string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.expireLocked(now)
-	if l.count < l.max {
+	l.expireLocked(key, now)
+	record, ok := l.entries[key]
+	if !ok || record.count < l.max {
 		return 0
 	}
-	remaining := l.windowStart.Add(l.window).Sub(now)
+	remaining := record.start.Add(l.window).Sub(now)
 	if remaining <= 0 {
-		l.count = 0
-		l.windowStart = time.Time{}
+		delete(l.entries, key)
 		return 0
 	}
 	return remaining
 }
 
 // recordFailure は失敗を 1 回記録し、制限中なら残り時間を返す。
-func (l *loginLimiter) recordFailure(now time.Time) time.Duration {
+func (l *loginLimiter) recordFailure(now time.Time, key string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.expireLocked(now)
-	if l.count == 0 {
-		l.windowStart = now
+	l.expireLocked(key, now)
+	l.sweepLocked(now)
+	record, ok := l.entries[key]
+	if !ok {
+		if l.maxEntries > 0 && len(l.entries) >= l.maxEntries {
+			l.evictLocked()
+		}
+		record = loginFailureRecord{start: now}
 	}
-	l.count++
-	if l.count < l.max {
+	record.count++
+	l.entries[key] = record
+	if record.count < l.max {
 		return 0
 	}
-	return l.windowStart.Add(l.window).Sub(now)
+	return record.start.Add(l.window).Sub(now)
 }
 
-// reset はログイン成功時に失敗回数を消す。
-func (l *loginLimiter) reset() {
+// reset はログイン成功時にそのキーの失敗回数を消す。
+func (l *loginLimiter) reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.count = 0
-	l.windowStart = time.Time{}
+	delete(l.entries, key)
+}
+
+// loginClientKey はログイン制限のキーにするクライアント IP を返す。
+// front は中継時に実ブラウザ IP を X-Client-IP に入れ、共有鍵を X-Proxy-Secret に
+// 付ける（Cloud Run は backend の XFF 右端に front の IP を足すため、XFF だけでは
+// 全ブラウザが front の IP に集約される）。共有鍵が一致するときだけ X-Client-IP を
+// 信頼し、直叩きの偽装ヘッダーは無視する。鍵が無い・一致しない場合は、Cloud Run が
+// 右端に足す XFF の実 IP（複数ヘッダー行は末尾から）を使う。
+func loginClientKey(r *http.Request, proxySecret string) string {
+	if proxySecret != "" && constantTimeEqual(r.Header.Get(proxySecretHeader), proxySecret) {
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(proxyClientIPHeader))); ip != nil {
+			return ip.String()
+		}
+	}
+	headers := r.Header.Values("X-Forwarded-For")
+	for i := len(headers) - 1; i >= 0; i-- {
+		entries := strings.Split(headers[i], ",")
+		for j := len(entries) - 1; j >= 0; j-- {
+			if ip := net.ParseIP(strings.TrimSpace(entries[j])); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 // Enabled は画面ログインを要求するかどうか。
@@ -178,17 +259,28 @@ func (h *Handler) login(c echo.Context) error {
 		return err
 	}
 	now := time.Now()
+	key := loginClientKey(c.Request(), h.auth.InternalAPIKey)
 	// 制限中は正しいパスワードでも 429 を優先する（総当たりの試行を減らす）。
-	if wait := h.loginLimiter.retryAfter(now); wait > 0 {
+	// 全体上限は最後の砦で、クライアント単位より先に見て 1 クライアントの
+	// 失敗が全員を止めない値（50 回/5 分）にしてある。
+	if wait := h.globalLoginLimiter.retryAfter(now, loginGlobalKey); wait > 0 {
+		return tooManyLoginAttempts(c, wait)
+	}
+	if wait := h.loginLimiter.retryAfter(now, key); wait > 0 {
 		return tooManyLoginAttempts(c, wait)
 	}
 	if !constantTimeEqual(input.Password, h.auth.Password) {
-		if wait := h.loginLimiter.recordFailure(now); wait > 0 {
+		wait := h.loginLimiter.recordFailure(now, key)
+		if globalWait := h.globalLoginLimiter.recordFailure(now, loginGlobalKey); globalWait > wait {
+			wait = globalWait
+		}
+		if wait > 0 {
 			return tooManyLoginAttempts(c, wait)
 		}
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid password")
 	}
-	h.loginLimiter.reset()
+	h.loginLimiter.reset(key)
+	h.globalLoginLimiter.reset(loginGlobalKey)
 	expires := now.Add(h.auth.ttl())
 	mac := hmac.New(sha256.New, []byte(h.auth.SessionSecret))
 	mac.Write([]byte(strconv.FormatInt(expires.Unix(), 10)))
