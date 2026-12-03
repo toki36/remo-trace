@@ -2,6 +2,9 @@
 
 クラウドに溜まった赤外線コマンドを、家の中から定期的に取りに行って赤外線コントローラー（ESP32 または `dev/mock-ir`）へ送る中継役です。家からクラウドへの outbound 通信だけで動き、クラウドから家への inbound 接続は不要です。
 
+家側で常駐させる手順（systemd / Docker、秘密の置き場、再起動テスト）は
+[docs/HOME-RUNTIME.md](../docs/HOME-RUNTIME.md) を参照してください。
+
 ## 動作
 
 1. `POST /api/relay/ir/commands/claim` で未処理コマンドを取得（backend が 60 秒のリースを付け、処理中の二重実行を防ぐ）

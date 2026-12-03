@@ -4,6 +4,9 @@ Python worker for the smart-home MVP. The worker receives a camera stream,
 recognizes predefined poses or motions, and sends detection events to the Go
 API. Video is processed in memory and is not persisted.
 
+家側で常駐させる手順（systemd / Docker、秘密の置き場、再起動テスト）は
+[docs/HOME-RUNTIME.md](../docs/HOME-RUNTIME.md) を参照してください。
+
 ## Local setup
 
 ```bash
