@@ -5,7 +5,7 @@ from __future__ import annotations
 import statistics
 import time
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from .config import ConfigurationError, Settings
 from .uploader import CloudError, WebSocketSender
@@ -131,18 +131,22 @@ def measure(
     )
 
 
-def _display_url(url: str) -> str:
+def _url_parts(url: str) -> SplitResult | None:
+    """URL を分解する。ポートが数値でない等の ValueError は None。"""
+    try:
+        parts = urlsplit(url)
+        parts.port  # 範囲・数値の検査（値は使わない）
+    except ValueError:
+        return None
+    return parts
+
+
+def _display_url(parts: SplitResult) -> str:
     """資格情報・クエリを除いた表示用 URL。"""
-    parts = urlsplit(url)
     host = parts.hostname or ""
     if parts.port:
         host = f"{host}:{parts.port}"
     return f"{parts.scheme}://{host}{parts.path or '/'}"
-
-
-def _has_unsafe_url_parts(url: str) -> bool:
-    parts = urlsplit(url)
-    return bool(parts.username or parts.password or parts.query)
 
 
 def run_self_test(duration_seconds: float, payload_size: int) -> int:
@@ -156,12 +160,16 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
     except ConfigurationError as exc:
         print(f"NG: {exc}")
         return 2
-    if _has_unsafe_url_parts(settings.cloud_ws_url):
+    parts = _url_parts(settings.cloud_ws_url)
+    if parts is None:
+        print("NG: CLOUD_WS_URL の形式が正しくありません（ポート番号を確認）")
+        return 2
+    if parts.username or parts.password or parts.query:
         print("NG: CLOUD_WS_URL に資格情報やクエリを付けないでください")
         return 2
     print("注意: 認識サービスは同時1接続。home-camera を動かしている場合は止めてから実行する")
     print(
-        f"計測: {_display_url(settings.cloud_ws_url)} に "
+        f"計測: {_display_url(parts)} に "
         f"{payload_size} バイトを {duration_seconds:.0f} 秒送ります"
     )
     try:

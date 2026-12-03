@@ -245,6 +245,19 @@ def test_run_self_test_rejects_url_credentials_and_query(monkeypatch, capsys) ->
     assert "token=leak" not in text
 
 
+def test_run_self_test_rejects_invalid_port_without_echo(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://127.0.0.1:not-a-port/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "形式" in text
+    assert "not-a-port" not in text
+
+
 def test_measure_computes_upload_and_rtt():
     sender = FakeSender()
     result = measure(
