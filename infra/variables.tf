@@ -38,6 +38,52 @@ variable "backend_image" {
   description = "backend のイメージ。空なら Artifact Registry の backend:<image_tag> を使う。"
 }
 
+variable "recognition_image" {
+  type        = string
+  default     = ""
+  description = "認識サービスのイメージ。空なら Artifact Registry の recognition:<image_tag> を使う。"
+}
+
+variable "recognition_enabled" {
+  type        = bool
+  default     = false
+  description = "認識サービスを作るか。秘密の版とイメージが揃い、#196（入力）・#200（GL）が入ってから true にする。"
+}
+
+variable "recognition_service_name" {
+  type        = string
+  default     = "remo-trace-recognition"
+  description = "Cloud Run の認識サービスの名前。"
+}
+
+variable "recognition_cpu" {
+  type        = string
+  default     = "2"
+  description = "認識サービスの CPU（Cloud Run の limits.cpu。例: \"2\"・\"4\"）。"
+}
+
+variable "recognition_memory" {
+  type        = string
+  default     = "4Gi"
+  description = "認識サービスのメモリ（Cloud Run の limits.memory。例: \"4Gi\"）。"
+}
+
+variable "recognition_timeout_seconds" {
+  type        = number
+  default     = 3600
+  description = "WebSocket を維持するリクエストタイムアウト（秒）。Cloud Run の上限は 3600。"
+  validation {
+    condition     = var.recognition_timeout_seconds >= 1 && var.recognition_timeout_seconds <= 3600
+    error_message = "recognition_timeout_seconds must be between 1 and 3600."
+  }
+}
+
+variable "recognition_camera_id" {
+  type        = string
+  default     = "cloud-camera"
+  description = "クラウド認識が検出イベントに付ける camera_id。"
+}
+
 variable "front_service_name" {
   type        = string
   default     = "remo-trace-front"
@@ -60,6 +106,12 @@ variable "backend_allow_unauthenticated" {
   type        = bool
   default     = false
   description = "backend を未認証（allUsers）で呼べるようにするか。家の recognition・中継役は IAM トークンを持たないため、true にする場合もアプリ認証（セッション・X-API-Key・X-Relay-Token）を必須にする。"
+}
+
+variable "recognition_allow_unauthenticated" {
+  type        = bool
+  default     = false
+  description = "認識サービスを未認証（allUsers）で呼べるようにするか。家のカメラ中継はサービスアカウント鍵を持たないため、公開する場合も WS_API_KEY（recognition-ingest-secret）を必須にする。"
 }
 
 variable "allowed_origins" {
@@ -132,6 +184,7 @@ variable "secret_names" {
     "internal-api-key",
     "relay-token",
     "admin-session-secret",
+    "recognition-ingest-secret",
     "tuya-access-id",
     "tuya-secret-key",
   ]

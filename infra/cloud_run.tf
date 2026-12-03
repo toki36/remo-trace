@@ -1,6 +1,7 @@
 locals {
-  front_image   = var.front_image != "" ? var.front_image : "${google_artifact_registry_repository.images.registry_uri}/front:${var.image_tag}"
-  backend_image = var.backend_image != "" ? var.backend_image : "${google_artifact_registry_repository.images.registry_uri}/backend:${var.image_tag}"
+  front_image       = var.front_image != "" ? var.front_image : "${google_artifact_registry_repository.images.registry_uri}/front:${var.image_tag}"
+  backend_image     = var.backend_image != "" ? var.backend_image : "${google_artifact_registry_repository.images.registry_uri}/backend:${var.image_tag}"
+  recognition_image = var.recognition_image != "" ? var.recognition_image : "${google_artifact_registry_repository.images.registry_uri}/recognition:${var.image_tag}"
 
   # 環境変数名 -> Secret Manager の名前（#141・#146）。deploy workflow と同じ対応。
   backend_secret_env = merge(
@@ -220,6 +221,112 @@ resource "google_cloud_run_v2_service" "front" {
   ]
 }
 
+# 認識（#188 の設計）。WebSocket で家のカメラ中継から JPEG を受け取り、
+# 検出だけを backend の /internal/detections へ送る。映像は保存しない。
+resource "google_cloud_run_v2_service" "recognition" {
+  count = var.recognition_enabled ? 1 : 0
+
+  name                = var.recognition_service_name
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = var.deletion_protection
+
+  template {
+    service_account = google_service_account.runtime.email
+    # WebSocket は HTTP リクエストとして扱われる。Cloud Run の上限は 60 分。
+    timeout = "${var.recognition_timeout_seconds}s"
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 1
+    }
+
+    # 1 インスタンス 1 接続。2 本目はアプリ側でも 429 にする（#189）。
+    max_instance_request_concurrency = 1
+
+    containers {
+      image = local.recognition_image
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = var.recognition_cpu
+          memory = var.recognition_memory
+        }
+      }
+
+      # 家のカメラ中継から WebSocket で受ける。
+      env {
+        name  = "INPUT_MODE"
+        value = "websocket"
+      }
+
+      env {
+        name  = "WS_HOST"
+        value = "0.0.0.0"
+      }
+
+      # Cloud Run が注入する PORT と同じ 8080 で待ち受ける（#189）。
+      env {
+        name  = "WS_PORT"
+        value = "8080"
+      }
+
+      env {
+        name  = "CAMERA_ID"
+        value = var.recognition_camera_id
+      }
+
+      env {
+        name  = "GO_API_URL"
+        value = "${google_cloud_run_v2_service.backend.uri}/internal/detections"
+      }
+
+      # 検出イベントの鍵（backend と同じ INTERNAL_API_KEY）。
+      env {
+        name = "GO_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.this["internal-api-key"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      # カメラ中継 → 認識の X-API-Key（#188 の設計。短命トークンは将来の拡張）。
+      env {
+        name = "WS_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.this["recognition-ingest-secret"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      startup_probe {
+        initial_delay_seconds = 10
+        period_seconds        = 5
+        failure_threshold     = 24
+        timeout_seconds       = 3
+
+        http_get {
+          path = "/healthz"
+          port = 8080
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_cloud_run_v2_service.backend,
+    google_project_iam_member.runtime_secrets,
+  ]
+}
+
 # ブラウザから直接呼べるようにする（認証はアプリ側の #123 で追加する）。
 resource "google_cloud_run_v2_service_iam_member" "front_public" {
   count = var.front_allow_unauthenticated ? 1 : 0
@@ -227,6 +334,18 @@ resource "google_cloud_run_v2_service_iam_member" "front_public" {
   project  = var.project_id
   location = google_cloud_run_v2_service.front.location
   name     = google_cloud_run_v2_service.front.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+# 家のカメラ中継はサービスアカウント鍵を持たないため、公開する場合は
+# WS_API_KEY（recognition-ingest-secret）で守る。
+resource "google_cloud_run_v2_service_iam_member" "recognition_public" {
+  count = var.recognition_enabled && var.recognition_allow_unauthenticated ? 1 : 0
+
+  project  = var.project_id
+  location = google_cloud_run_v2_service.recognition[0].location
+  name     = google_cloud_run_v2_service.recognition[0].name
   role     = "roles/run.invoker"
   member   = "allUsers"
 }

@@ -46,6 +46,7 @@ env:
   REGION: ${{ vars.GCP_REGION }}
   BACKEND_SERVICE: ${{ vars.BACKEND_SERVICE_NAME || 'remo-trace-backend' }}
   FRONT_SERVICE: ${{ vars.FRONT_SERVICE_NAME || 'remo-trace-front' }}
+  RECOGNITION_SERVICE: ${{ vars.RECOGNITION_SERVICE_NAME || 'remo-trace-recognition' }}
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   # 停止用の認証主体（配備権限を持たない）。deploy-app とは別の provider/SA を使う。
   STOP_WIF_PROVIDER: ${{ vars.STOP_WIF_PROVIDER }}
@@ -79,7 +80,7 @@ jobs:
           gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
             --activation-policy=NEVER \
             --quiet
-          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
+          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
               --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
@@ -122,7 +123,7 @@ jobs:
           gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
             --activation-policy=NEVER \
             --quiet
-          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
+          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
               --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
@@ -183,7 +184,7 @@ jobs:
       - name: Keep Cloud Run at min instances 0
         run: |
           set -euo pipefail
-          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}"; do
+          for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
               --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "set min instances 0: ${service}"

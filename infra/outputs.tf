@@ -13,6 +13,11 @@ output "backend_url" {
   description = "backend の URL。"
 }
 
+output "recognition_url" {
+  value       = var.recognition_enabled ? google_cloud_run_v2_service.recognition[0].uri : ""
+  description = "認識サービスの URL。家のカメラ中継の送信先（wss://.../ws/frames）。無効時は空。"
+}
+
 output "cloud_sql_connection_name" {
   value       = google_sql_database_instance.main.connection_name
   description = "Cloud SQL の接続名（PROJECT:REGION:INSTANCE）。"
