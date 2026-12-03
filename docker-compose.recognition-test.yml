@@ -58,7 +58,9 @@ services:
       CLOUD_WS_URL: ws://recognition:8080/ws/frames
       # compose のサービス名は localhost ではないため、試験に限り明示的に許可する。
       CLOUD_ALLOW_INSECURE_WS: "true"
-      CLOUD_API_KEY: e2e-ingest-key
+      # HMAC トークン（e2e 専用のダミー値）。旧鍵は使わない。
+      CLOUD_TOKEN_KID: e2ekid
+      CLOUD_TOKEN_SECRET: e2e-token-secret
       TARGET_FPS: "15"
     depends_on:
       - mock-camera
@@ -75,12 +77,16 @@ services:
       INPUT_MODE: websocket
       WS_HOST: 0.0.0.0
       WS_PORT: "8080"
+      # 旧鍵は「切替後に拒否される」ことの確認用に設定だけ残す。
       WS_API_KEY: e2e-ingest-key
+      RECOGNITION_ALLOW_LEGACY_KEY: "false"
+      RECOGNITION_INGEST_KEYS_FILE: /e2e/keys.json
       GO_API_URL: http://backend:8080/internal/detections
       GO_API_KEY: e2e-internal-key
       CAMERA_ID: e2e-cloud-camera
     volumes:
       - ./scripts/recognition-e2e/recognition_entry.py:/e2e/recognition_entry.py:ro
+      - ./scripts/recognition-e2e/keys.json:/e2e/keys.json:ro
     depends_on:
       - backend
     ports:

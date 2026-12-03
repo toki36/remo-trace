@@ -65,6 +65,7 @@ env:
   FRONT_ALLOW_UNAUTHENTICATED: ${{ vars.FRONT_ALLOW_UNAUTHENTICATED || 'false' }}
   BACKEND_ALLOW_UNAUTHENTICATED: ${{ vars.BACKEND_ALLOW_UNAUTHENTICATED || 'false' }}
   RECOGNITION_ALLOW_UNAUTHENTICATED: ${{ vars.RECOGNITION_ALLOW_UNAUTHENTICATED || 'false' }}
+  RECOGNITION_ALLOW_LEGACY_KEY: ${{ vars.RECOGNITION_ALLOW_LEGACY_KEY || 'false' }}
   IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
 
 jobs:
@@ -253,14 +254,24 @@ jobs:
         if: env.RECOGNITION_ENABLED == 'true'
         run: |
           set -euo pipefail
+          if [ "${RECOGNITION_ALLOW_LEGACY_KEY}" = "true" ] && [ "${RECOGNITION_ALLOW_UNAUTHENTICATED}" = "true" ]; then
+            echo "::error::RECOGNITION_ALLOW_LEGACY_KEY=true と RECOGNITION_ALLOW_UNAUTHENTICATED=true は同時に使えません（設計 §2.1）"
+            exit 1
+          fi
           image="${REPOSITORY}/recognition:${IMAGE_TAG}"
           # 家のカメラ中継から WebSocket で受ける。秘密は Secret Manager から。
           env_vars="INPUT_MODE=websocket,WS_HOST=0.0.0.0,WS_PORT=8080"
           env_vars="${env_vars},CAMERA_ID=${RECOGNITION_CAMERA_ID}"
           env_vars="${env_vars},GO_API_URL=${BACKEND_URL}/internal/detections"
           env_vars="${env_vars},RECOGNITION_INGEST_KEYS_FILE=/etc/recognition-keys/keys.json"
+          env_vars="${env_vars},RECOGNITION_ALLOW_LEGACY_KEY=${RECOGNITION_ALLOW_LEGACY_KEY}"
           secret_vars="GO_API_KEY=internal-api-key:latest"
-          secret_vars="${secret_vars},WS_API_KEY=recognition-ingest-secret:latest"
+          remove_secret_args=()
+          if [ "${RECOGNITION_ALLOW_LEGACY_KEY}" = "true" ]; then
+            secret_vars="${secret_vars},WS_API_KEY=recognition-ingest-secret:latest"
+          else
+            remove_secret_args=(--remove-secrets "WS_API_KEY")
+          fi
           # HMAC の kid 一覧（{kid: secret} の JSON）をファイルとしてマウントする。
           secret_vars="${secret_vars},/etc/recognition-keys/keys.json=recognition-ingest-keys:latest"
           auth_flag="--no-allow-unauthenticated"
@@ -277,6 +288,7 @@ jobs:
             --cpu "${RECOGNITION_CPU}" \
             --memory "${RECOGNITION_MEMORY}" \
             --update-secrets "${secret_vars}" \
+            "${remove_secret_args[@]}" \
             --update-env-vars "${env_vars}" \
             --timeout 3600 \
             --concurrency 1 \

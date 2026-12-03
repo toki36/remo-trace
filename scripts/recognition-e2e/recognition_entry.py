@@ -52,6 +52,11 @@ def main() -> None:
         host=os.environ.get("WS_HOST", "0.0.0.0"),
         port=int(os.environ.get("WS_PORT", "8080")),
         api_key=os.environ.get("WS_API_KEY", ""),
+        allow_legacy_key=os.environ.get(
+            "RECOGNITION_ALLOW_LEGACY_KEY", ""
+        ).strip().lower()
+        in {"1", "true", "yes", "on"},
+        keys_file=os.environ.get("RECOGNITION_INGEST_KEYS_FILE", ""),
     )
     worker = RecognitionWorker(
         camera_id=os.environ.get("CAMERA_ID", "e2e-cloud-camera"),

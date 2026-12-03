@@ -109,7 +109,7 @@ def matching_logs() -> list[dict]:
     ]
 
 
-def check_auth_rejects_wrong_key() -> bool:
+def check_auth_rejects_key(api_key: str, label: str) -> bool:
     key = secrets.token_urlsafe(16)
     request_bytes = (
         "GET /ws/frames HTTP/1.1\r\n"
@@ -118,7 +118,7 @@ def check_auth_rejects_wrong_key() -> bool:
         "Connection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\n"
         "Sec-WebSocket-Version: 13\r\n"
-        "X-API-Key: wrong-key\r\n"
+        f"X-API-Key: {api_key}\r\n"
         "\r\n"
     ).encode()
     try:
@@ -127,13 +127,13 @@ def check_auth_rejects_wrong_key() -> bool:
             response = sock.recv(512).decode("utf-8", "replace")
     except OSError as exc:
         print(f"NG: 認識の認証確認に接続できません: {exc}", file=sys.stderr)
-        failures.append("認証（誤った鍵）")
+        failures.append(f"認証（{label}）")
         return False
     if not response.startswith("HTTP/1.1 401"):
-        print(f"NG: 誤った鍵で 401 になりません: {response.splitlines()[:1]}", file=sys.stderr)
-        failures.append("認証（誤った鍵）")
+        print(f"NG: {label} で 401 になりません: {response.splitlines()[:1]}", file=sys.stderr)
+        failures.append(f"認証（{label}）")
         return False
-    print("OK: 誤った X-API-Key は 401")
+    print(f"OK: {label} は 401")
     return True
 
 
@@ -157,7 +157,8 @@ def main() -> int:
             return 1
         print(f"OK: 認識 → backend のログ（camera_id={CAMERA_ID}）")
 
-        check_auth_rejects_wrong_key()
+        check_auth_rejects_key("wrong-key", "誤った X-API-Key")
+        check_auth_rejects_key(INGEST_KEY, "切替後の正しい旧 X-API-Key")
 
         before = len(matching_logs())
         # 認識の時系列状態（保持中のジェスチャー）がリセットされるよう、

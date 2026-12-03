@@ -14,6 +14,7 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
+from gesture_recognition.config import Settings
 from gesture_recognition.stream.websocket import WebSocketFrameSource
 
 KID = "k1"
@@ -51,6 +52,7 @@ def make_source(
     keys: dict[str, str] | None = None,
     *,
     api_key: str = "",
+    allow_legacy: bool = False,
     key_check_seconds: float = 60.0,
 ) -> tuple[WebSocketFrameSource, Path]:
     path = tmp_path / "keys.json"
@@ -60,6 +62,7 @@ def make_source(
         port=0,
         api_key=api_key,
         keys_file=str(path),
+        allow_legacy_key=allow_legacy,
         key_check_seconds=key_check_seconds,
         idle_timeout_seconds=10.0,
         session_seconds=60.0,
@@ -197,8 +200,8 @@ def test_revoked_kid_closes_existing_connection_with_4401(tmp_path: Path) -> Non
         source.stop()
 
 
-def test_legacy_api_key_still_works_in_stage_one(tmp_path: Path) -> None:
-    source, _ = make_source(tmp_path, api_key="legacy-key")
+def test_migration_accepts_both_legacy_and_hmac(tmp_path: Path) -> None:
+    source, _ = make_source(tmp_path, api_key="legacy-key", allow_legacy=True)
     try:
         with connect(
             url(source),
@@ -207,8 +210,50 @@ def test_legacy_api_key_still_works_in_stage_one(tmp_path: Path) -> None:
         ) as ws:
             ws.send(jpeg())
             assert wait_until(lambda: source.read_latest() is not None)
+
+        with connect_with(source, make_token()) as ws:
+            ws.send(jpeg())
+            assert wait_until(lambda: source.read_latest(after_sequence=1) is not None)
     finally:
         source.stop()
+
+
+def test_legacy_key_is_rejected_after_migration(tmp_path: Path) -> None:
+    source, _ = make_source(tmp_path, api_key="legacy-key", allow_legacy=False)
+    try:
+        with pytest.raises(InvalidStatus) as rejected:
+            with connect(
+                url(source),
+                additional_headers={"X-API-Key": "legacy-key"},
+                open_timeout=3,
+            ):
+                pass
+        assert rejected.value.response.status_code == 401
+
+        # HMAC は引き続き通る。
+        with connect_with(source, make_token()) as ws:
+            ws.send(jpeg())
+            assert wait_until(lambda: source.read_latest() is not None)
+    finally:
+        source.stop()
+
+
+def test_config_reads_infra_keys_file_and_legacy_flag(monkeypatch) -> None:
+    monkeypatch.setenv("INPUT_MODE", "websocket")
+    monkeypatch.setenv("CAMERA_ID", "camera-1")
+    monkeypatch.setenv("GO_API_URL", "http://backend/internal/detections")
+    monkeypatch.setenv("GO_API_KEY", "key")
+    monkeypatch.setenv(
+        "RECOGNITION_INGEST_KEYS_FILE", "/etc/recognition-keys/keys.json"
+    )
+    monkeypatch.setenv("RECOGNITION_ALLOW_LEGACY_KEY", "true")
+    monkeypatch.delenv("WS_KEYS_FILE", raising=False)
+    monkeypatch.delenv("WS_API_KEY", raising=False)
+
+    settings = Settings.from_env()
+
+    assert settings.websocket_keys_file == "/etc/recognition-keys/keys.json"
+    assert settings.websocket_allow_legacy_key is True
 
 
 def test_headerless_connection_is_rejected_when_keys_file_is_set(
@@ -240,5 +285,32 @@ def test_missing_or_broken_keys_file_rejects_headerless_connection(
             with connect(url(source), open_timeout=3):
                 pass
         assert broken.value.response.status_code == 401
+    finally:
+        source.stop()
+
+
+def test_legacy_key_is_rejected_without_keys_file(tmp_path: Path) -> None:
+    """api_key があるのに旧鍵を許可しない場合、鍵ファイルが無くても通さない。"""
+    source = WebSocketFrameSource(
+        host="127.0.0.1",
+        port=0,
+        api_key="legacy-key",
+        allow_legacy_key=False,
+    )
+    source.start()
+    try:
+        with pytest.raises(InvalidStatus) as rejected:
+            with connect(
+                url(source),
+                additional_headers={"X-API-Key": "legacy-key"},
+                open_timeout=3,
+            ):
+                pass
+        assert rejected.value.response.status_code == 401
+
+        with pytest.raises(InvalidStatus) as headerless:
+            with connect(url(source), open_timeout=3):
+                pass
+        assert headerless.value.response.status_code == 401
     finally:
         source.stop()
