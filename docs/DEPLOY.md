@@ -406,6 +406,7 @@ python3 scripts/smoke/smoke_test.py \
 - **認識のイメージを Artifact Registry に push 済み**（Cloud Run は作成時にイメージを要求する。#201 の後に下の手順で push する）。
 - 家のカメラ中継（`home-camera`）を起動できる（#3 / #190）。カメラは家の LAN から届くこと。
 - 実機での動作・処理速度は、配備後の測定（#4）まで**未確認**。
+- 2026-12-03 時点で認識サービスは**未配備**（`RECOGNITION_ENABLED=false`）で、稼働中の利用者はいない。初回配備は **HMAC 専用**とする。
 
 ### 6.2 Terraform と GitHub の設定
 
@@ -473,7 +474,7 @@ gcloud run services logs read remo-trace-recognition \
 
 ### 6.4 家のカメラ中継
 
-家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・認証情報（`CLOUD_TOKEN_KID` と `CLOUD_TOKEN_SECRET` の組。旧方式の `CLOUD_API_KEY` だけでも可だが、初回配備は HMAC を使う）。
+家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・`CLOUD_TOKEN_KID`・`CLOUD_TOKEN_SECRET`。**初回配備は HMAC 専用**で、旧 `CLOUD_API_KEY` は使わない。
 
 起動の詳細は [`home-camera/README.md`](../home-camera/README.md)（#199 のマージ後に有効）を参照する。環境変数を export して実行する例:
 
@@ -544,6 +545,8 @@ home-camera
 
 **制約**: 旧 `X-API-Key` を許す間は、認識サービスを公開しない。`RECOGNITION_ALLOW_LEGACY_KEY=true` と `RECOGNITION_ALLOW_UNAUTHENTICATED=true` の同時設定は、Terraform の precondition と Deploy app が拒否する（設計 §2.1 の段階1はローカル・模擬環境だけ）。
 
+**設計判断（2026-12-03、アル）**: 認識サービスは未配備（`RECOGNITION_ENABLED=false`）で稼働中の利用者はいない。無停止は**既存の稼働環境の切替**に求め、**新規・展示前の配備は短い中断を許容**する。中断時間は**未計測**で、実配備後に計測値を記録する。旧鍵の併用は**既存の非公開環境の移行だけ**に残し、公開中は併用しない。
+
 #### ローカル・模擬環境（段階1: 両方を受け付ける）
 
 - compose など公開しない環境で `RECOGNITION_ALLOW_LEGACY_KEY=true` にし、HMAC と旧 `X-API-Key` の両方が通ることを確認する。
@@ -560,13 +563,13 @@ home-camera
 5. Cloud Run のログで HMAC（Bearer）接続と、検出が backend に届くことを確認する。失敗したらロールバックへ。
 6. 家の `CLOUD_API_KEY` を削除する。`recognition-ingest-secret` はロールバックの必要がなくなるまで残す（値は必要なら無効化する）。
 
-影響: 3 の deploy 完了から 4 の再起動までの間（通常は数十秒〜数分）は、中継が旧鍵を送るため 401 になり認識が止まる。Cloud Run の起動待ちも含む。展示中は避ける。
+影響: 3 の deploy 完了から 4 の再起動までの間、中継が旧鍵を送るため 401 になり認識が止まる。Cloud Run の起動待ちも含む。**中断時間は未計測**（実配備後に記録する）。新規・展示前はこの短い中断を許容し、展示中は避ける。既存の稼働環境では、事前に手順を検証して中断を最小化する。
 
 #### ロールバック
 
 - **原則**: HMAC 専用のまま直す。kid / secret の不一致を直して新しいリビジョンを deploy する（公開＋旧鍵の組み合わせは作らない）。
-- **旧鍵を受理する版へ戻す場合**: 手動の traffic 切替には Terraform / Deploy app のガードが掛からない。次の順で行う。
-  1. `gcloud run services update remo-trace-recognition --region <region> --no-allow-unauthenticated` で公開を解除する。
+- **旧鍵を受理する版へ戻す場合**: 次の順で行う。**手動の traffic 切替は配備側（Terraform / Deploy app）のガードの対象外**なので、順序を守る。
+  1. `recognition_allow_unauthenticated=false`（GitHub vars は `RECOGNITION_ALLOW_UNAUTHENTICATED=false`）に変更し、**Deploy app**（または同等の IAM 変更）で公開を解除する。
   2. `gcloud run services get-iam-policy remo-trace-recognition --region <region>` で `allUsers` が無いことを確認する。
   3. `gcloud run services update-traffic ...` で旧鍵を受理する版へ traffic を戻す。
   4. 非公開のまま `gcloud run services proxy` など運用者の経路で動作を確認する。家の中継は接続できない。
@@ -579,7 +582,7 @@ home-camera
 
 | 症状 | 確認点 |
 |---|---|
-| 中継が 401（invalid API key / token） | 旧方式は `CLOUD_API_KEY` と `recognition-ingest-secret`、HMAC は kid が `recognition-ingest-keys` にあり秘密が一致するか。改行が混ざっていないか（§3.3・§6.7） |
+| 中継が 401（invalid token） | HMAC は kid が `recognition-ingest-keys` にあり秘密が一致するか。改行が混ざっていないか（§3.3・§6.7）。初回配備は `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を使う。旧 `CLOUD_API_KEY` は既存の非公開環境の移行中だけ |
 | 中継が 429 | 既に別の中継が接続していないか（同時 1 接続）。前のプロセスが残っていないか |
 | 接続できない・タイムアウト | `RECOGNITION_ENABLED=true` か、`recognition_allow_unauthenticated` / `RECOGNITION_ALLOW_UNAUTHENTICATED` が true か、URL が `wss://` か。0 台からの起動待ちの可能性 |
 | サービスが起動しない | `gcloud run services describe` の conditions が `Ready=True` か、ログにエラーが無いか（外部からの `/healthz` 確認は 404 になるため使わない）。`RECOGNITION_ENABLED=true` か |
