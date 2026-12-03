@@ -71,6 +71,7 @@
    | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`） |
    | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。認証は HMAC トークン、移行中だけ `WS_API_KEY` も可） |
    | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
+   | `RECOGNITION_TIMEOUT_SECONDS` | Terraform の `recognition_timeout_seconds` と同じ値（1〜3600、既定 `3600`） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -424,7 +425,7 @@ recognition_allow_unauthenticated  = true
 recognition_allow_legacy_key       = false
 recognition_cpu                    = "2"     # GitHub の RECOGNITION_CPU と同じ値
 recognition_memory                 = "4Gi"   # GitHub の RECOGNITION_MEMORY と同じ値
-recognition_timeout_seconds        = 3600
+recognition_timeout_seconds        = 3600    # GitHub の RECOGNITION_TIMEOUT_SECONDS と同じ値
 recognition_camera_id              = "cloud-camera"
 ```
 
@@ -451,7 +452,7 @@ GitHub の vars（§2.6）:
 - `RECOGNITION_ENABLED=true`（false の間は deploy が認識を作らない）
 - `RECOGNITION_ALLOW_UNAUTHENTICATED=true`（家のカメラ中継から接続する場合）
 - `RECOGNITION_ALLOW_LEGACY_KEY=false`（公開＋旧鍵は不可。移行は §6.8）
-- `RECOGNITION_SERVICE_NAME`・`RECOGNITION_CAMERA_ID`・`RECOGNITION_CPU`・`RECOGNITION_MEMORY`
+- `RECOGNITION_SERVICE_NAME`・`RECOGNITION_CAMERA_ID`・`RECOGNITION_CPU`・`RECOGNITION_MEMORY`・`RECOGNITION_TIMEOUT_SECONDS`（Terraform と同じ値。1〜3600）
 
 秘密は deploy が Secret Manager から参照する（値は GitHub に置かない）。
 
@@ -508,7 +509,7 @@ home-camera
 ### 6.5 起動と停止
 
 - 接続が無いときは min 0。家のカメラ中継が接続したときだけ起動する。
-- WebSocket は **30 分**で正常終了（コード 1000）し、中継が新しいトークンで自動再接続する。Cloud Run のリクエストタイムアウトが既定（60 分、`recognition_timeout_seconds=3600`）なら、30 分の方が先に切れる。
+- WebSocket は **30 分**で正常終了（コード 1000）し、中継が新しいトークンで自動再接続する。Cloud Run のリクエストタイムアウトが既定（60 分、`recognition_timeout_seconds` / `RECOGNITION_TIMEOUT_SECONDS` = 3600）なら、30 分の方が先に切れる。
 - **Start / Stop app** の `stop` は認識も min 0 にする。ただし WebSocket が開いている間はインスタンスが残り課金されるため、**止めるときは家のカメラ中継も止める**。
 - 完全に止める場合は Cloud Run サービスを削除する（deploy で再作成）。`deletion_protection` に注意。
 
