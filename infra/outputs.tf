@@ -14,8 +14,8 @@ output "backend_url" {
 }
 
 output "recognition_url" {
-  value       = google_cloud_run_v2_service.recognition.uri
-  description = "認識サービスの URL。家のカメラ中継の送信先（wss://.../ws/frames）。"
+  value       = var.recognition_enabled ? google_cloud_run_v2_service.recognition[0].uri : ""
+  description = "認識サービスの URL。家のカメラ中継の送信先（wss://.../ws/frames）。無効時は空。"
 }
 
 output "cloud_sql_connection_name" {

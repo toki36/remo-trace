@@ -21,7 +21,9 @@ budget_currency_code  = "USD"
 # deploy workflow が push するイメージタグ（コミット SHA を想定）。
 # image_tag = "0123456789abcdef"
 
-# 認識サービス（#193）。min 0 / max 1・同時接続 1 は固定。
+# 認識サービス（#193）。秘密の版とイメージが揃い、#196・#200 が入ってから有効にする。
+# min 0 / max 1・同時接続 1 は固定。
+# recognition_enabled                = true
 # recognition_cpu                    = "2"
 # recognition_memory                 = "4Gi"
 # recognition_timeout_seconds        = 3600

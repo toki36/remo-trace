@@ -20,7 +20,7 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend の `DATABASE_URL` は Secret Manager の `database-url`（`latest`）を参照する。値はプライベート IP への TCP 接続（後述）。
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
-- recognition は WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
+- recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。`WS_API_KEY`（`recognition-ingest-secret`）と `GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
 - 公開設定は front / backend / recognition で別の変数に分かれている（既定はすべて `false`）。
   - `front_allow_unauthenticated`: ブラウザから開くときだけ `true`。
   - `backend_allow_unauthenticated`: 家の recognition・中継役が直接呼ぶときだけ `true`。`true` にする場合も、アプリ認証（セッション・`X-API-Key`・`X-Relay-Token`）を必須にする。

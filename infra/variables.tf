@@ -44,6 +44,12 @@ variable "recognition_image" {
   description = "認識サービスのイメージ。空なら Artifact Registry の recognition:<image_tag> を使う。"
 }
 
+variable "recognition_enabled" {
+  type        = bool
+  default     = false
+  description = "認識サービスを作るか。秘密の版とイメージが揃い、#196（入力）・#200（GL）が入ってから true にする。"
+}
+
 variable "recognition_service_name" {
   type        = string
   default     = "remo-trace-recognition"

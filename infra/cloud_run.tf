@@ -224,6 +224,8 @@ resource "google_cloud_run_v2_service" "front" {
 # 認識（#188 の設計）。WebSocket で家のカメラ中継から JPEG を受け取り、
 # 検出だけを backend の /internal/detections へ送る。映像は保存しない。
 resource "google_cloud_run_v2_service" "recognition" {
+  count = var.recognition_enabled ? 1 : 0
+
   name                = var.recognition_service_name
   location            = var.region
   ingress             = "INGRESS_TRAFFIC_ALL"
@@ -339,11 +341,11 @@ resource "google_cloud_run_v2_service_iam_member" "front_public" {
 # 家のカメラ中継はサービスアカウント鍵を持たないため、公開する場合は
 # WS_API_KEY（recognition-ingest-secret）で守る。
 resource "google_cloud_run_v2_service_iam_member" "recognition_public" {
-  count = var.recognition_allow_unauthenticated ? 1 : 0
+  count = var.recognition_enabled && var.recognition_allow_unauthenticated ? 1 : 0
 
   project  = var.project_id
-  location = google_cloud_run_v2_service.recognition.location
-  name     = google_cloud_run_v2_service.recognition.name
+  location = google_cloud_run_v2_service.recognition[0].location
+  name     = google_cloud_run_v2_service.recognition[0].name
   role     = "roles/run.invoker"
   member   = "allUsers"
 }
