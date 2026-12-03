@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import socket
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 from unittest import mock
 
 import check_network as network
@@ -68,6 +70,41 @@ class _IncompleteWebSocketHandler(BaseHTTPRequestHandler):
         # 101 だが Upgrade / Connection が無い。
         self.send_response(101)
         self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class _RedirectTargetHandler(BaseHTTPRequestHandler):
+    seen_keys: ClassVar[list[str]] = []
+
+    def do_GET(self) -> None:  # noqa: N802
+        _RedirectTargetHandler.seen_keys.append(self.headers.get("X-API-Key", ""))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class _RedirectSourceHandler(BaseHTTPRequestHandler):
+    target = ""
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_response(302)
+        self.send_header("Location", self.target)
+        self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class _OddStatusWebSocketHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        self.wfile.write(b"HTTP/1.1 Evil-Injected Text\r\n\r\n")
+        self.wfile.flush()
 
     def log_message(self, *args: object) -> None:
         return
@@ -147,6 +184,34 @@ class CameraCheckTest(unittest.TestCase):
         )
         self.assertNotIn("secret-token", result.detail)
         self.assertNotIn("127.0.0.1", result.detail)
+
+    def test_camera_rejects_credentials_in_url(self) -> None:
+        result = network.check_camera("http://user:pass@127.0.0.1:9/")
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("資格情報", result.detail)
+        self.assertNotIn("pass", result.detail)
+
+    def test_camera_rejects_query_url(self) -> None:
+        result = network.check_camera("http://127.0.0.1:9/?key=secret")
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("クエリ", result.detail)
+        self.assertNotIn("secret", result.detail)
+
+    def test_camera_does_not_forward_key_on_redirect(self) -> None:
+        target, target_port, _ = _serve(_RedirectTargetHandler)
+        _RedirectSourceHandler.target = f"http://127.0.0.1:{target_port}/health"
+        source, source_port, _ = _serve(_RedirectSourceHandler)
+        _RedirectTargetHandler.seen_keys.clear()
+        try:
+            result = network.check_camera(
+                f"http://127.0.0.1:{source_port}", api_key="cam-secret"
+            )
+        finally:
+            source.shutdown()
+            target.shutdown()
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("リダイレクト", result.detail)
+        self.assertNotIn("cam-secret", _RedirectTargetHandler.seen_keys)
 
 
 class InternetCheckTest(unittest.TestCase):
@@ -269,6 +334,7 @@ class RouteTest(unittest.TestCase):
         names = {item.name: item for item in interfaces}
         self.assertEqual(names["wlan0"].addresses, ("10.0.0.5",))
         self.assertEqual(names["wlan0"].gateways, ("10.0.0.1",))
+        self.assertEqual(names["wlan0"].networks, ("10.0.0.0/24",))
         self.assertEqual(names["lan0"].gateways, ())
 
     def test_parse_macos_interfaces(self) -> None:
@@ -289,6 +355,7 @@ class RouteTest(unittest.TestCase):
         )
         self.assertEqual(interfaces[0].name, "en0")
         self.assertEqual(interfaces[0].gateways, ("10.0.0.1",))
+        self.assertEqual(interfaces[0].networks, ("10.0.0.0/24",))
 
     def test_parse_windows_interfaces(self) -> None:
         output = (
@@ -305,6 +372,57 @@ class RouteTest(unittest.TestCase):
         names = {item.name: item for item in interfaces}
         self.assertEqual(names["Wi-Fi"].gateways, ("10.0.0.1",))
         self.assertEqual(names["LAN"].gateways, ())
+
+    def test_parse_windows_ipv6_gateway_continuation(self) -> None:
+        output = (
+            "Wireless LAN adapter Wi-Fi:\n"
+            "   IPv4 Address. . . . . . . . . . . : 10.0.0.5\n"
+            "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n"
+            "   Default Gateway . . . . . . . . . : fe80::1%12\n"
+            "                                       10.0.0.1\n"
+            "   DNS Servers . . . . . . . . . . . : 10.0.0.1\n"
+        )
+        interfaces = network.collect_interfaces(
+            platform_name="win32", runner=lambda _: output
+        )
+        names = {item.name: item for item in interfaces}
+        self.assertEqual(names["Wi-Fi"].gateways, ("10.0.0.1",))
+        self.assertEqual(names["Wi-Fi"].networks, ("10.0.0.0/24",))
+
+    def test_overlapping_subnets_are_ng(self) -> None:
+        first = network.InterfaceRoutes(
+            "wlan0", ("10.0.0.5",), ("10.0.0.1",), ("10.0.0.0/24",)
+        )
+        second = network.InterfaceRoutes(
+            "lan0", ("10.0.0.20",), (), ("10.0.0.0/24",)
+        )
+        result = network.evaluate_routes([first, second], "10.0.0.5", True)
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("重な", result.detail)
+
+    def test_exit_address_in_lan_prefix_is_ng(self) -> None:
+        venue = network.InterfaceRoutes(
+            "wlan0", ("192.168.10.5",), ("192.168.10.1",), ("192.168.10.0/24",)
+        )
+        result = network.evaluate_routes([venue], "192.168.10.5", True)
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("LAN 側", result.detail)
+
+    def test_address_collisions_ok(self) -> None:
+        venue = network.InterfaceRoutes(
+            "wlan0", ("10.0.0.5",), ("10.0.0.1",), ("10.0.0.0/24",)
+        )
+        lan = network.InterfaceRoutes(
+            "lan0", ("192.168.10.20",), (), ("192.168.10.0/24",)
+        )
+        result = network.evaluate_address_collisions(
+            [venue, lan], "10.0.0.5"
+        )
+        self.assertEqual(result.status, network.OK)
+
+    def test_address_collisions_unknown_without_data(self) -> None:
+        result = network.evaluate_address_collisions([], None)
+        self.assertEqual(result.status, network.UNKNOWN)
 
     def test_camera_key_to_public_http_is_refused(self) -> None:
         result = network.check_camera("http://example.com", api_key="secret")
@@ -365,6 +483,21 @@ class WebSocketCheckTest(unittest.TestCase):
         )
         self.assertEqual(result.status, network.NG)
 
+    def test_ws_rejects_query_url(self) -> None:
+        result = network.check_ws("wss://example.com/ws/frames?key=secret")
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("クエリ", result.detail)
+        self.assertNotIn("secret", result.detail)
+
+    def test_ws_rejects_non_numeric_status(self) -> None:
+        server, port, _ = _serve(_OddStatusWebSocketHandler)
+        try:
+            result = network.check_ws(f"ws://127.0.0.1:{port}/ws/frames")
+        finally:
+            server.shutdown()
+        self.assertEqual(result.status, network.NG)
+        self.assertNotIn("Evil", result.detail)
+
 
 class IrCheckTest(unittest.TestCase):
     def test_ir_health_ok_with_key(self) -> None:
@@ -386,6 +519,26 @@ class IrCheckTest(unittest.TestCase):
         )
         self.assertEqual(result.status, network.NG)
 
+    def test_ir_rejects_query_url(self) -> None:
+        result = network.check_ir("http://127.0.0.1:9/?key=secret")
+        self.assertEqual(result.status, network.NG)
+        self.assertIn("クエリ", result.detail)
+
+    def test_ir_does_not_forward_key_on_redirect(self) -> None:
+        target, target_port, _ = _serve(_RedirectTargetHandler)
+        _RedirectSourceHandler.target = f"http://127.0.0.1:{target_port}/api/health"
+        source, source_port, _ = _serve(_RedirectSourceHandler)
+        _RedirectTargetHandler.seen_keys.clear()
+        try:
+            result = network.check_ir(
+                f"http://127.0.0.1:{source_port}", api_key="ir-secret"
+            )
+        finally:
+            source.shutdown()
+            target.shutdown()
+        self.assertEqual(result.status, network.NG)
+        self.assertNotIn("ir-secret", _RedirectTargetHandler.seen_keys)
+
 
 class MainTest(unittest.TestCase):
     def test_exit_code_zero_when_no_ng(self) -> None:
@@ -395,6 +548,34 @@ class MainTest(unittest.TestCase):
              mock.patch.object(network, "internet_local_ip", return_value=None):
             code = network.main(["--camera-url", "http://camera"])
         self.assertEqual(code, 0)
+
+    def test_env_api_key_fallbacks(self) -> None:
+        env = {
+            "CAMERA_API_KEY": "cam-env",
+            "IR_CONTROLLER_API_KEY": "ir-env",
+            "CLOUD_API_KEY": "ws-env",
+        }
+        ok = network.CheckResult("x", network.OK, "ok")
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(network, "check_camera", return_value=ok) as camera, \
+             mock.patch.object(network, "check_internet", return_value=ok), \
+             mock.patch.object(network, "check_ir", return_value=ok) as ir, \
+             mock.patch.object(network, "check_ws", return_value=ok) as ws, \
+             mock.patch.object(network, "collect_interfaces", return_value=[]), \
+             mock.patch.object(network, "internet_local_ip", return_value=None):
+            network.main(
+                [
+                    "--camera-url",
+                    "http://camera",
+                    "--ir-url",
+                    "http://ir",
+                    "--ws-url",
+                    "ws://localhost/ws/frames",
+                ]
+            )
+        self.assertEqual(camera.call_args.kwargs["api_key"], "cam-env")
+        self.assertEqual(ir.call_args.kwargs["api_key"], "ir-env")
+        self.assertEqual(ws.call_args.kwargs["api_key"], "ws-env")
 
     def test_exit_code_one_when_camera_ng(self) -> None:
         with mock.patch.object(network, "check_camera", return_value=network.CheckResult("camera", network.NG, "down")), \

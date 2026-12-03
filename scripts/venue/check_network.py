@@ -11,9 +11,9 @@ Windows / macOS / Linux で動く標準ライブラリ中心のスクリプト�
         --ws-url wss://<認識の URL>/ws/frames
 
     # 鍵は URL に入れず、環境変数か引数で渡す（ログには出さない）
-    set VENUE_CAMERA_API_KEY=...    # カメラの X-API-Key（必要な場合）
-    set VENUE_IR_API_KEY=...        # 赤外線コントローラーの X-API-Key
-    set VENUE_WS_API_KEY=...        # クラウド認識の X-API-Key
+    set CAMERA_API_KEY=...             # カメラの X-API-Key（VENUE_CAMERA_API_KEY も可）
+    set IR_CONTROLLER_API_KEY=...      # 赤外線の X-API-Key（VENUE_IR_API_KEY も可）
+    set CLOUD_API_KEY=...              # クラウド認識の X-API-Key（VENUE_WS_API_KEY も可）
     # macOS / Linux は export
 
 終了コード: 0=NG なし / 1=NG あり。未確認（URL 未指定・判定不能）は合否に含めない。
@@ -73,6 +73,8 @@ def _classify_network_error(exc: BaseException) -> str:
 def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     if exc.code == 401:
         return "HTTP 401（到達したが鍵が違う・未設定）"
+    if exc.code in {301, 302, 303, 307, 308}:
+        return _redirect_detail(exc.code)
     return f"HTTP {exc.code}"
 
 
@@ -98,6 +100,33 @@ def _is_private_destination(host: str) -> bool:
     return True
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """リダイレクトを追わない（X-API-Key を別の宛先へ転送しない）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _reject_unsafe_url(parts, name: str) -> CheckResult | None:
+    """資格情報・クエリ付き URL は送信前に拒否する（鍵を URL に出さない）。"""
+    if parts.username or parts.password:
+        return CheckResult(
+            name, NG, "URL に資格情報（ユーザー名・パスワード）を付けないでください"
+        )
+    if parts.query:
+        return CheckResult(name, NG, "URL にクエリ（?key=... など）を付けないでください")
+    return None
+
+
+def _open_without_redirect(request, timeout: float):
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
+def _redirect_detail(code: int) -> str:
+    return f"HTTP {code}（リダイレクト。鍵は転送しない）"
+
+
 def check_camera(
     camera_url: str,
     *,
@@ -107,6 +136,9 @@ def check_camera(
     base = camera_url.rstrip("/")
     url = base if base.endswith("/health") else f"{base}/health"
     parts = urlsplit(url)
+    unsafe = _reject_unsafe_url(parts, "カメラ /health")
+    if unsafe is not None:
+        return unsafe
     if api_key and (parts.scheme != "https" and not _is_private_destination(parts.hostname or "")):
         # 平文で公開先へ鍵を送らない。URL にも鍵を入れない。
         return CheckResult(
@@ -119,7 +151,7 @@ def check_camera(
         # 鍵は URL に入れず、ヘッダーで渡す（設計 §9-2）。ログにも出さない。
         request.add_header("X-API-Key", api_key)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_without_redirect(request, timeout) as response:
             status = response.status
     except urllib.error.HTTPError as exc:
         return CheckResult("カメラ /health", NG, _http_error_detail(exc))
@@ -155,11 +187,12 @@ def check_internet(
 
 @dataclass(frozen=True)
 class InterfaceRoutes:
-    """1 つのネットワークインターフェースの住所と既定ゲートウェイ。"""
+    """1 つのネットワークインターフェースの住所・既定ゲートウェイ・住所範囲。"""
 
     name: str
     addresses: tuple[str, ...] = ()
     gateways: tuple[str, ...] = ()
+    networks: tuple[str, ...] = ()
 
 
 def _run_command(command: list[str]) -> str:
@@ -195,16 +228,37 @@ def collect_interfaces(
         return []
 
 
-def _add_address(found: dict[str, dict[str, list[str]]], name: str, address: str) -> None:
-    entry = found.setdefault(name, {"addresses": [], "gateways": []})
+def _add_address(
+    found: dict[str, dict[str, list[str]]],
+    name: str,
+    address: str,
+    network: str = "",
+) -> None:
+    entry = found.setdefault(name, {"addresses": [], "gateways": [], "networks": []})
     if address and address not in entry["addresses"]:
         entry["addresses"].append(address)
+    _add_network(found, name, network)
+
+
+def _add_network(
+    found: dict[str, dict[str, list[str]]], name: str, network: str
+) -> None:
+    entry = found.setdefault(name, {"addresses": [], "gateways": [], "networks": []})
+    if network and network not in entry["networks"]:
+        entry["networks"].append(network)
 
 
 def _add_gateway(found: dict[str, dict[str, list[str]]], name: str, gateway: str) -> None:
-    entry = found.setdefault(name, {"addresses": [], "gateways": []})
+    entry = found.setdefault(name, {"addresses": [], "gateways": [], "networks": []})
     if gateway and gateway not in entry["gateways"]:
         entry["gateways"].append(gateway)
+
+
+def _network_from(address: str, prefix: int | str) -> str:
+    try:
+        return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+    except ValueError:
+        return ""
 
 
 def _to_interfaces(found: dict[str, dict[str, list[str]]]) -> list[InterfaceRoutes]:
@@ -213,6 +267,7 @@ def _to_interfaces(found: dict[str, dict[str, list[str]]]) -> list[InterfaceRout
             name=name,
             addresses=tuple(sorted(data["addresses"])),
             gateways=tuple(sorted(data["gateways"])),
+            networks=tuple(sorted(data["networks"])),
         )
         for name, data in found.items()
     ]
@@ -226,9 +281,14 @@ def _parse_linux(address_output: str, route_output: str) -> list[InterfaceRoutes
         if match:
             current = match.group(1).strip()
             continue
-        match = re.match(r"^\s+inet\s+([0-9.]+)/", line)
+        match = re.match(r"^\s+inet\s+([0-9.]+)/(\d+)", line)
         if match and current:
-            _add_address(found, current, match.group(1))
+            _add_address(
+                found,
+                current,
+                match.group(1),
+                _network_from(match.group(1), match.group(2)),
+            )
     for line in route_output.splitlines():
         match = re.search(r"default via ([0-9.]+)(?:\s+dev\s+(\S+))?", line)
         if match:
@@ -244,9 +304,18 @@ def _parse_macos(address_output: str, route_output: str) -> list[InterfaceRoutes
         if match:
             current = match.group(1)
             continue
-        match = re.match(r"^\s+inet\s+([0-9.]+)\s", line)
+        match = re.match(
+            r"^\s+inet\s+([0-9.]+)\s+netmask\s+(0x[0-9a-fA-F]+)", line
+        )
         if match and current:
-            _add_address(found, current, match.group(1))
+            mask = int(match.group(2), 16)
+            prefix = sum(1 for bit in range(32) if mask & (1 << bit))
+            _add_address(
+                found,
+                current,
+                match.group(1),
+                _network_from(match.group(1), prefix),
+            )
     for line in route_output.splitlines():
         fields = line.split()
         if len(fields) >= 2 and fields[0] == "default":
@@ -254,28 +323,60 @@ def _parse_macos(address_output: str, route_output: str) -> list[InterfaceRoutes
     return _to_interfaces(found)
 
 
+def _is_ipv4(value: str) -> bool:
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_windows_ipconfig(output: str) -> list[InterfaceRoutes]:
     found: dict[str, dict[str, list[str]]] = {}
     current = None
+    current_ipv4 = ""
+    expect_gateway = False
     for line in output.splitlines():
         header = re.match(r"^[^\s].*adapter\s+(.+):$", line, re.IGNORECASE) or re.match(
             r"^[^\s].*アダプター\s+(.+):$", line
         )
         if header:
             current = header.group(1).strip()
+            current_ipv4 = ""
+            expect_gateway = False
             continue
         if current is None:
             continue
+        stripped = line.strip()
+        if expect_gateway:
+            # IPv6 ゲートウェイの次の継続行（ラベルなしのインデント行）に
+            # IPv4 の既定ゲートウェイが出る。ラベルのある行が来たら終了。
+            if stripped and ":" not in stripped and _is_ipv4(stripped):
+                _add_gateway(found, current, stripped)
+                continue
+            expect_gateway = False
         match = re.search(
             r"(?:IPv4 Address|IPv4 アドレス)[^:：]*[:：]\s*([0-9.]+)", line
         )
         if match:
-            _add_address(found, current, match.group(1))
+            current_ipv4 = match.group(1)
+            _add_address(found, current, current_ipv4)
         match = re.search(
-            r"(?:Default Gateway|デフォルト ゲートウェイ)[^:：]*[:：]\s*([0-9.]+)", line
+            r"(?:Subnet Mask|サブネット マスク)[^:：]*[:：]\s*([0-9.]+)", line
+        )
+        if match and current_ipv4:
+            network = _network_from(current_ipv4, match.group(1))
+            _add_network(found, current, network)
+        match = re.search(
+            r"(?:Default Gateway|デフォルト ゲートウェイ)[^:：]*[:：]\s*(\S*)", line
         )
         if match:
-            _add_gateway(found, current, match.group(1))
+            value = match.group(1).strip()
+            if _is_ipv4(value):
+                _add_gateway(found, current, value)
+            else:
+                # IPv6 だけなら、次の継続行の IPv4 を読む。
+                expect_gateway = True
     return _to_interfaces(found)
 
 
@@ -292,6 +393,119 @@ def internet_local_ip(
         return None
 
 
+def _prefix_to_network(prefix: str):
+    """'192.168.10.' のような LAN 側の接頭辞を住所範囲にする。"""
+    base = prefix.strip().rstrip(".")
+    if not base:
+        return None
+    octets = base.split(".")
+    if len(octets) > 4 or not all(
+        part.isdigit() and 0 <= int(part) <= 255 for part in octets
+    ):
+        return None
+    padded = ".".join(octets + ["0"] * (4 - len(octets)))
+    try:
+        return ipaddress.ip_network(f"{padded}/{8 * len(octets)}", strict=False)
+    except ValueError:
+        return None
+
+
+def _as_network(value: str):
+    try:
+        network = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return None
+    if not isinstance(network, ipaddress.IPv4Network):
+        return None
+    return network
+
+
+def _find_address_conflicts(
+    interfaces: list[InterfaceRoutes],
+    lan_prefixes: tuple[str, ...] = DEFAULT_LAN_PREFIXES,
+    local_ip: str | None = None,
+) -> list[str]:
+    """住所の衝突（設計 §8-2(e)）を探す。空なら衝突なし。"""
+    conflicts: list[str] = []
+    lan_networks = [
+        network
+        for network in (_prefix_to_network(prefix) for prefix in lan_prefixes)
+        if network is not None
+    ]
+
+    exit_interface = next(
+        (item for item in interfaces if local_ip and local_ip in item.addresses), None
+    )
+    if exit_interface is not None:
+        # LAN 側は 192.168.10.x が正常。会場側（インターネットの出口）が
+        # LAN 側の範囲と重なっている場合だけ衝突とする。
+        address_conflict = next(
+            (
+                address
+                for address in exit_interface.addresses
+                if address.startswith(lan_prefixes)
+            ),
+            "",
+        )
+        if address_conflict:
+            conflicts.append(
+                f"出口 {exit_interface.name} の住所（{address_conflict}）が "
+                f"LAN 側の範囲（{', '.join(lan_prefixes)}）と重なる"
+            )
+        else:
+            for value in exit_interface.networks:
+                network = _as_network(value)
+                if network is None or network.is_loopback or network.is_link_local:
+                    continue
+                if any(network.overlaps(lan) for lan in lan_networks):
+                    conflicts.append(
+                        f"出口 {exit_interface.name}（{network}）が LAN 側の範囲と重なる"
+                    )
+                    break
+
+    with_networks = [item for item in interfaces if item.networks]
+    for index, first in enumerate(with_networks):
+        for second in with_networks[index + 1:]:
+            if first.name == second.name:
+                continue
+            for first_value in first.networks:
+                first_network = _as_network(first_value)
+                if first_network is None or first_network.is_loopback or first_network.is_link_local:
+                    continue
+                for second_value in second.networks:
+                    second_network = _as_network(second_value)
+                    if second_network is None or second_network.is_link_local:
+                        continue
+                    if first_network.overlaps(second_network):
+                        conflicts.append(
+                            f"{first.name}（{first_network}）と "
+                            f"{second.name}（{second_network}）が同じ範囲"
+                        )
+    return list(dict.fromkeys(conflicts))
+
+
+def evaluate_address_collisions(
+    interfaces: list[InterfaceRoutes],
+    local_ip: str | None = None,
+    lan_prefixes: tuple[str, ...] = DEFAULT_LAN_PREFIXES,
+) -> CheckResult:
+    """インターフェース間・LAN 側との住所範囲の重なりを見る（設計 §8-2(e)）。"""
+    if not any(item.networks for item in interfaces) and not any(
+        item.addresses for item in interfaces
+    ):
+        return CheckResult("住所の衝突", UNKNOWN, "住所の範囲を取得できません")
+    conflicts = _find_address_conflicts(interfaces, lan_prefixes, local_ip)
+    if conflicts:
+        return CheckResult(
+            "住所の衝突",
+            NG,
+            f"{'、'.join(conflicts)}。LAN 側と会場側で同じ範囲を使わない",
+        )
+    return CheckResult(
+        "住所の衝突", OK, "インターフェース間・LAN 側の範囲と重ならない"
+    )
+
+
 def evaluate_routes(
     interfaces: list[InterfaceRoutes],
     local_ip: str | None,
@@ -302,6 +516,14 @@ def evaluate_routes(
     all_gateways = [gateway for item in interfaces for gateway in item.gateways]
     lan_side = [g for g in all_gateways if g.startswith(lan_prefixes)]
     detail = ", ".join(sorted(set(all_gateways))) or "取得できません"
+
+    conflicts = _find_address_conflicts(interfaces, lan_prefixes, local_ip)
+    if conflicts:
+        return CheckResult(
+            "既定ゲートウェイ",
+            NG,
+            f"住所の範囲が重なっている（{'、'.join(conflicts)}）。LAN 側と会場側を分ける",
+        )
 
     if not all_gateways:
         return CheckResult("既定ゲートウェイ", UNKNOWN, "既定ゲートウェイを取得できません")
@@ -368,6 +590,9 @@ def check_ir(
     base = ir_url.rstrip("/")
     url = base if base.endswith("/api/health") else f"{base}/api/health"
     parts = urlsplit(url)
+    unsafe = _reject_unsafe_url(parts, "赤外線 /api/health")
+    if unsafe is not None:
+        return unsafe
     if api_key and (parts.scheme != "https" and not _is_private_destination(parts.hostname or "")):
         return CheckResult(
             "赤外線 /api/health",
@@ -378,7 +603,7 @@ def check_ir(
     if api_key:
         request.add_header("X-API-Key", api_key)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_without_redirect(request, timeout) as response:
             status = response.status
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
@@ -402,6 +627,9 @@ def check_ws(
 ) -> CheckResult:
     """WSS のハンドシェイクだけを試す（フレームは送らない。鍵はログに出さない）。"""
     parts = urlsplit(ws_url)
+    unsafe = _reject_unsafe_url(parts, "クラウド認識（WSS）")
+    if unsafe is not None:
+        return unsafe
     if parts.scheme not in {"ws", "wss"}:
         return CheckResult("クラウド認識（WSS）", NG, "ws:// または wss:// を指定してください")
     host = parts.hostname
@@ -467,7 +695,12 @@ def check_ws(
         return CheckResult("クラウド認識（WSS）", OK, "HTTP 101（ハンドシェイク成功）")
     if " 401 " in f" {first} ":
         return CheckResult("クラウド認識（WSS）", NG, "HTTP 401（鍵の不一致）")
-    code = first.split(" ")[1] if len(first.split(" ")) > 1 else "?"
+    fields = first.split()
+    code = fields[1] if len(fields) > 1 and fields[1].isdigit() else ""
+    if not code:
+        return CheckResult(
+            "クラウド認識（WSS）", NG, "応答が不正（ハンドシェイク失敗）"
+        )
     return CheckResult("クラウド認識（WSS）", NG, f"HTTP {code}（ハンドシェイク失敗）")
 
 
@@ -495,6 +728,15 @@ def print_table(results: list[CheckResult]) -> None:
         )
 
 
+def _first_env(*names: str) -> str:
+    """最初に見つかった環境変数の値（設計 §7 の名前と VENUE_* の両方を受ける）。"""
+    for name in names:
+        value = os.environ.get(name, "")
+        if value:
+            return value
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -514,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--ir-api-key",
-        default=os.environ.get("VENUE_IR_API_KEY", ""),
+        default=_first_env("VENUE_IR_API_KEY", "IR_CONTROLLER_API_KEY"),
         help="赤外線の X-API-Key（環境変数推奨。ログには出しません）",
     )
     parser.add_argument(
@@ -524,12 +766,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--camera-api-key",
-        default=os.environ.get("VENUE_CAMERA_API_KEY", ""),
+        default=_first_env("VENUE_CAMERA_API_KEY", "CAMERA_API_KEY"),
         help="カメラの X-API-Key（環境変数推奨。ログには出しません）",
     )
     parser.add_argument(
         "--ws-api-key",
-        default=os.environ.get("VENUE_WS_API_KEY", ""),
+        default=_first_env("VENUE_WS_API_KEY", "CLOUD_API_KEY"),
         help="WSS の X-API-Key（環境変数推奨。ログには出しません）",
     )
     parser.add_argument(
@@ -550,12 +792,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     internet = check_internet(args.internet_url, args.timeout)
     interfaces = collect_interfaces()
+    lan_prefixes = tuple(args.lan_prefix or DEFAULT_LAN_PREFIXES)
+    local_ip = internet_local_ip()
     gateway = evaluate_routes(
         interfaces,
-        internet_local_ip(),
+        local_ip,
         internet.status == OK,
-        tuple(args.lan_prefix or DEFAULT_LAN_PREFIXES),
+        lan_prefixes,
     )
+    collisions = evaluate_address_collisions(interfaces, local_ip, lan_prefixes)
     if args.ws_url:
         ws = check_ws(args.ws_url, api_key=args.ws_api_key, timeout=args.timeout)
     else:
@@ -566,7 +811,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         ir = CheckResult("赤外線 /api/health", UNKNOWN, "URL 未指定（--ir-url）")
 
-    results = [camera, internet, gateway, ir, ws]
+    results = [camera, internet, gateway, collisions, ir, ws]
     print()
     print_table(results)
     print()
