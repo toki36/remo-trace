@@ -211,6 +211,40 @@ def test_run_self_test_does_not_print_token(monkeypatch, capsys) -> None:
     assert "Bearer" not in captured.out + captured.err
 
 
+def test_run_self_test_does_not_print_error_body(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CLOUD_WS_URL", "ws://127.0.0.1:9/ws/frames")
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    def fail(*args, **kwargs) -> Measurement:
+        raise self_test.CloudError("server said: self-test-secret?token=leak")
+
+    monkeypatch.setattr(self_test, "measure", fail)
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+
+    assert code == 1
+    assert "self-test-secret" not in captured.out + captured.err
+    assert "token=leak" not in captured.out + captured.err
+
+
+def test_run_self_test_rejects_url_credentials_and_query(monkeypatch, capsys) -> None:
+    monkeypatch.setenv(
+        "CLOUD_WS_URL",
+        "ws://user:self-test-secret@127.0.0.1:9/ws/frames?token=leak",
+    )
+    monkeypatch.setenv("CLOUD_API_KEY", "legacy-key")
+
+    code = self_test.run_self_test(1, 2048)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+
+    assert code == 2
+    assert "資格情報" in text
+    assert "self-test-secret" not in text
+    assert "token=leak" not in text
+
+
 def test_measure_computes_upload_and_rtt():
     sender = FakeSender()
     result = measure(

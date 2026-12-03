@@ -85,7 +85,7 @@ home-camera
 認証は HMAC トークン（`CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET`）を使います。旧方式だけの環境では `CLOUD_API_KEY` でも動きます。
 
 ```bash
-export CLOUD_WS_URL=wss://<recognition>/ws/frames
+export CLOUD_WS_URL="wss://recognition.example.com/ws/frames"
 export CLOUD_TOKEN_KID=...
 export CLOUD_TOKEN_SECRET=...
 home-camera --self-test --duration 20
@@ -94,7 +94,7 @@ home-camera --self-test --duration 20
 旧方式（`X-API-Key`）の環境:
 
 ```bash
-export CLOUD_WS_URL=wss://<recognition>/ws/frames
+export CLOUD_WS_URL="wss://recognition.example.com/ws/frames"
 export CLOUD_API_KEY=...
 home-camera --self-test --duration 20
 ```

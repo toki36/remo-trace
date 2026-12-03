@@ -5,6 +5,7 @@ from __future__ import annotations
 import statistics
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from .config import ConfigurationError, Settings
 from .uploader import CloudError, WebSocketSender
@@ -130,6 +131,20 @@ def measure(
     )
 
 
+def _display_url(url: str) -> str:
+    """資格情報・クエリを除いた表示用 URL。"""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return f"{parts.scheme}://{host}{parts.path or '/'}"
+
+
+def _has_unsafe_url_parts(url: str) -> bool:
+    parts = urlsplit(url)
+    return bool(parts.username or parts.password or parts.query)
+
+
 def run_self_test(duration_seconds: float, payload_size: int) -> int:
     """Run from the CLI.
 
@@ -141,8 +156,14 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
     except ConfigurationError as exc:
         print(f"NG: {exc}")
         return 2
+    if _has_unsafe_url_parts(settings.cloud_ws_url):
+        print("NG: CLOUD_WS_URL に資格情報やクエリを付けないでください")
+        return 2
     print("注意: 認識サービスは同時1接続。home-camera を動かしている場合は止めてから実行する")
-    print(f"計測: {settings.cloud_ws_url} に {payload_size} バイトを {duration_seconds:.0f} 秒送ります")
+    print(
+        f"計測: {_display_url(settings.cloud_ws_url)} に "
+        f"{payload_size} バイトを {duration_seconds:.0f} 秒送ります"
+    )
     try:
         result = measure(
             settings.cloud_ws_url,
@@ -152,8 +173,12 @@ def run_self_test(duration_seconds: float, payload_size: int) -> int:
             duration_seconds=duration_seconds,
             payload_size=payload_size,
         )
-    except (CloudError, OSError) as exc:
-        print(f"NG: 接続できません: {exc}")
+    except CloudError:
+        # 例外本文には応答ヘッダー・本文が入り得るため表示しない。
+        print("NG: 接続できません（認証または接続のエラー）。URL・鍵・回線を確認してください")
+        return 1
+    except OSError as exc:
+        print(f"NG: 接続できません（{type(exc).__name__}）。URL・回線を確認してください")
         return 1
 
     rtt = f"{result.rtt_median_ms:.0f} ms（{result.rtt_samples} 回）" if result.rtt_median_ms is not None else "未測定"
