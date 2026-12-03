@@ -13,7 +13,13 @@ Windows / macOS / Linux で動く標準ライブラリ中心のスクリプト�
     # 鍵は URL に入れず、環境変数か引数で渡す（ログには出さない）
     set CAMERA_API_KEY=...             # カメラの X-API-Key（VENUE_CAMERA_API_KEY も可）
     set IR_CONTROLLER_API_KEY=...      # 赤外線の X-API-Key（VENUE_IR_API_KEY も可）
-    set CLOUD_API_KEY=...              # クラウド認識の X-API-Key（VENUE_WS_API_KEY も可）
+
+    # クラウド認識は HMAC トークン（v1.<kid>.<exp>.<sig>）を使う。次のどちらか:
+    set VENUE_WS_TOKEN=...             # 発行済みの Bearer トークン
+    set VENUE_WS_KID=...               # kid と秘密から自動生成する場合
+    set VENUE_WS_SECRET=...
+    # 旧 X-API-Key は互換のため残るが非推奨:
+    set CLOUD_API_KEY=...              # （VENUE_WS_API_KEY も可）
     # macOS / Linux は export
 
 終了コード: 0=NG なし / 1=NG あり。未確認（URL 未指定・判定不能）は合否に含めない。
@@ -24,6 +30,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import hmac
 import ipaddress
 import os
 import re
@@ -31,6 +38,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import unicodedata
 import urllib.request
@@ -619,13 +627,32 @@ def check_ir(
     return CheckResult("赤外線 /api/health", OK, "HTTP 200")
 
 
+TOKEN_KID_PATTERN = re.compile(r"[a-z0-9]{1,16}")
+
+
+def make_ws_token(kid: str, secret: str, *, now: float | None = None, ttl: int = 300) -> str:
+    """認識の HMAC トークン（v1.<kid>.<exp>.<sig>）を作る。
+
+    秘密・トークンは戻り値以外に出さない。kid が不正、secret が空なら ValueError。
+    """
+    if not TOKEN_KID_PATTERN.fullmatch(kid or ""):
+        raise ValueError("kid must match [a-z0-9]{1,16}")
+    if not secret:
+        raise ValueError("secret is empty")
+    exp = int(now if now is not None else time.time()) + ttl
+    signed = f"v1.{kid}.{exp}".encode("ascii")
+    signature = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    return f"v1.{kid}.{exp}.{signature}"
+
+
 def check_ws(
     ws_url: str,
     *,
+    token: str = "",
     api_key: str = "",
     timeout: float = DEFAULT_TIMEOUT,
 ) -> CheckResult:
-    """WSS のハンドシェイクだけを試す（フレームは送らない。鍵はログに出さない）。"""
+    """WSS のハンドシェイクだけを試す（フレームは送らない。トークン/鍵はログに出さない）。"""
     parts = urlsplit(ws_url)
     unsafe = _reject_unsafe_url(parts, "クラウド認識（WSS）")
     if unsafe is not None:
@@ -651,7 +678,10 @@ def check_ws(
         f"Sec-WebSocket-Key: {key}",
         "Sec-WebSocket-Version: 13",
     ]
-    if api_key:
+    if token:
+        headers.append(f"Authorization: Bearer {token}")
+    elif api_key:
+        # 旧方式。認識側の移行が終わったら使わない（非推奨）。
         headers.append(f"X-API-Key: {api_key}")
     request = ("\r\n".join(headers) + "\r\n\r\n").encode()
     try:
@@ -694,7 +724,7 @@ def check_ws(
             )
         return CheckResult("クラウド認識（WSS）", OK, "HTTP 101（ハンドシェイク成功）")
     if " 401 " in f" {first} ":
-        return CheckResult("クラウド認識（WSS）", NG, "HTTP 401（鍵の不一致）")
+        return CheckResult("クラウド認識（WSS）", NG, "HTTP 401（トークン/鍵の不一致）")
     fields = first.split()
     code = fields[1] if len(fields) > 1 and fields[1].isdigit() else ""
     if not code:
@@ -770,9 +800,24 @@ def main(argv: list[str] | None = None) -> int:
         help="カメラの X-API-Key（環境変数推奨。ログには出しません）",
     )
     parser.add_argument(
+        "--ws-token",
+        default=_first_env("VENUE_WS_TOKEN"),
+        help="WSS の Bearer トークン（v1.<kid>.<exp>.<sig>。環境変数 VENUE_WS_TOKEN）",
+    )
+    parser.add_argument(
+        "--ws-kid",
+        default=_first_env("VENUE_WS_KID"),
+        help="HMAC トークンを生成する kid（VENUE_WS_SECRET と組で指定）",
+    )
+    parser.add_argument(
+        "--ws-secret",
+        default=_first_env("VENUE_WS_SECRET"),
+        help="HMAC トークンを生成する秘密（ログには出しません）",
+    )
+    parser.add_argument(
         "--ws-api-key",
         default=_first_env("VENUE_WS_API_KEY", "CLOUD_API_KEY"),
-        help="WSS の X-API-Key（環境変数推奨。ログには出しません）",
+        help="旧 WSS の X-API-Key（非推奨。トークンが優先）",
     )
     parser.add_argument(
         "--lan-prefix",
@@ -782,6 +827,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
+
+    ws_kid = (args.ws_kid or "").strip()
+    ws_secret = (args.ws_secret or "").strip()
+    ws_token = (args.ws_token or "").strip()
+    if not ws_token:
+        if bool(ws_kid) != bool(ws_secret):
+            print("NG: --ws-kid と --ws-secret は両方指定してください", file=sys.stderr)
+            return 1
+        if ws_kid:
+            try:
+                ws_token = make_ws_token(ws_kid, ws_secret)
+            except ValueError as exc:
+                print(f"NG: トークンを生成できません: {exc}", file=sys.stderr)
+                return 1
+    if args.ws_url and not ws_token and args.ws_api_key:
+        print(
+            "注意: 旧 X-API-Key（--ws-api-key / CLOUD_API_KEY）は非推奨です。"
+            "--ws-token か --ws-kid/--ws-secret を使ってください。",
+            file=sys.stderr,
+        )
 
     if not args.camera_url:
         print("NG: --camera-url（または VENUE_CAMERA_URL）が必要です", file=sys.stderr)
@@ -802,7 +867,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     collisions = evaluate_address_collisions(interfaces, local_ip, lan_prefixes)
     if args.ws_url:
-        ws = check_ws(args.ws_url, api_key=args.ws_api_key, timeout=args.timeout)
+        ws = check_ws(
+            args.ws_url,
+            token=ws_token,
+            api_key=args.ws_api_key,
+            timeout=args.timeout,
+        )
     else:
         ws = CheckResult("クラウド認識（WSS）", UNKNOWN, "URL 未指定（--ws-url）")
 
