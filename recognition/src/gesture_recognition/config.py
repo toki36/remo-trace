@@ -25,6 +25,7 @@ class Settings:
     websocket_host: str = "0.0.0.0"
     websocket_port: int = 8090
     websocket_api_key: str = ""
+    websocket_keys_file: str = ""
     websocket_max_frame_bytes: int = 300 * 1024
     camera_api_key: str = ""
     go_api_key: str = ""
@@ -77,6 +78,7 @@ class Settings:
         websocket_host = values.get("WS_HOST", "0.0.0.0").strip() or "0.0.0.0"
         websocket_port = _bounded_int(values, "WS_PORT", 8090, minimum=1, maximum=65535)
         websocket_api_key = values.get("WS_API_KEY", "").strip()
+        websocket_keys_file = values.get("WS_KEYS_FILE", "").strip()
         websocket_max_frame_bytes = _bounded_int(
             values,
             "WS_MAX_FRAME_BYTES",
@@ -163,6 +165,7 @@ class Settings:
             websocket_host=websocket_host,
             websocket_port=websocket_port,
             websocket_api_key=websocket_api_key,
+            websocket_keys_file=websocket_keys_file,
             websocket_max_frame_bytes=websocket_max_frame_bytes,
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
