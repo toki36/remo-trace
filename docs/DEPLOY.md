@@ -140,7 +140,7 @@ printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key
 RELAY_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
 
-# クラウド認識を使う場合だけ（§6）。家のカメラ中継の WS_API_KEY と同じ値にする
+# クラウド認識を使う場合だけ（§6）。家のカメラ中継の CLOUD_API_KEY と同じ値にする
 RECOGNITION_INGEST_KEY="$(openssl rand -hex 32)"
 printf '%s' "${RECOGNITION_INGEST_KEY}" | gcloud secrets versions add recognition-ingest-secret --data-file=-
 
@@ -167,7 +167,7 @@ gcloud secrets versions access latest --secret=internal-api-key | wc -c
 ```
 
 - `internal-api-key` は recognition の `GO_API_KEY`、`relay-token` は home-relay の `RELAY_TOKEN` に**同じ値**を設定する。家側へも `printf '%s'` で改行を付けずに渡す。
-- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合に家のカメラ中継の `WS_API_KEY` と同じ値を設定する。
+- `recognition-ingest-secret` は、クラウド認識（§6）を使う場合に家のカメラ中継の `CLOUD_API_KEY` と同じ値を設定する（`WS_API_KEY` は認識サービス側の環境変数名）。
 - `$(openssl rand -hex 32)` はコマンド置換が末尾の改行を除くため、そのまま `printf '%s'` に渡せる。`openssl rand -hex 32 | ...` と直接つなぐ場合は `tr -d '\n'` を挟む。
 - 値はこの文書・リポジトリ・チャットに書かない。`ADMIN_PASSWORD` は `read -rsp` で入力し、コマンドライン履歴に残さない。
 
@@ -425,26 +425,35 @@ GitHub の vars（§2.6）:
 
 **Deploy app** を実行する。認識は backend・front の後に配備され、min 0 で待機する。
 
+Cloud Run の外から `/healthz` を直接叩く確認はしない（Cloud Run の入口では 404 になる。#175）。代わりに、サービスの Ready 状態とログで起動を確認する。
+
 ```bash
-URL="$(gcloud run services describe remo-trace-recognition \
-  --region asia-northeast1 --format='value(status.url)')"
-curl -fsS "${URL}/healthz"        # ok（認識を公開した場合）
-# 非公開の場合は proxy で確認する
-gcloud run services proxy remo-trace-recognition --region asia-northeast1 --port 8083
-curl -fsS http://127.0.0.1:8083/healthz
+gcloud run services describe remo-trace-recognition \
+  --region asia-northeast1 \
+  --format='value(status.url,status.conditions[0].type,status.conditions[0].status)'
+# 例: https://remo-trace-recognition-xxxx.a.run.app  Ready  True
+
+gcloud run services logs read remo-trace-recognition \
+  --region asia-northeast1 --limit 50
 ```
+
+- 起動していれば `Ready=True` になる。`Recognition` のログに WebSocket の待受が出る。
+- サービスが持つパスは `/healthz` と `/ws/frames` だけ。家のカメラ中継は `/ws/frames` に接続する。
 
 家のカメラ中継の送信先は **`wss://<認識の URL>/ws/frames`**。Cloud Run の URL は `https://` なので、WebSocket は `wss://` に読み替える。
 
 ### 6.4 家のカメラ中継
 
-家の PC で `home-camera`（#3 / #190）を起動する。設定の例（変数名は実装に合わせる）:
+家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・`CLOUD_API_KEY`（どれか欠けると設定エラーで終了する）。
 
 ```bash
+CAMERA_URL="http://<ESP32 カメラ>/stream"
 CLOUD_WS_URL="wss://<認識の URL>/ws/frames"
-WS_API_KEY="<recognition-ingest-secret と同じ値>"
-CAMERA_SOURCE="http://<ESP32 カメラ>/stream"
-# fps・解像度・JPEG 品質は実装の変数に合わせて下げる（設計は 15 fps・640x480・q70）
+CLOUD_API_KEY="<recognition-ingest-secret と同じ値>"
+# 既定のまま始める（15 fps・640x480・q70）。fps は下げない:
+# 現行の手本・TARGET_FPS=15・WINDOW_FRAMES=30 に合わせているため
+# TARGET_FPS=15
+# MAX_WIDTH=640 / MAX_HEIGHT=480 / JPEG_QUALITY=70
 ```
 
 - 起動ログで「接続」「送信フレーム数」「切断時の再接続」を確認する。
@@ -455,7 +464,7 @@ CAMERA_SOURCE="http://<ESP32 カメラ>/stream"
 ### 6.5 起動と停止
 
 - 接続が無いときは min 0。家のカメラ中継が接続したときだけ起動する。
-- WebSocket は Cloud Run のリクエスト上限（最大 60 分）で切れる。サーバーは 30 分で区切る設計で、中継が自動で再接続する。
+- WebSocket は Cloud Run のリクエスト上限（最大 60 分）で切れる。30 分で区切る処理は未実装。切れたら中継が自動で再接続する。
 - **Stop app** は認識も min 0 にする。ただし WebSocket が開いている間はインスタンスが残り課金されるため、**止めるときは家のカメラ中継も止める**。
 - 完全に止める場合は Cloud Run サービスを削除する（deploy で再作成）。`deletion_protection` に注意。
 
@@ -469,12 +478,12 @@ CAMERA_SOURCE="http://<ESP32 カメラ>/stream"
 
 | 症状 | 確認点 |
 |---|---|
-| 中継が 401（invalid API key） | 中継の `WS_API_KEY` と Secret `recognition-ingest-secret` の値が同じか。改行が混ざっていないか（§3.3） |
+| 中継が 401（invalid API key） | 中継の `CLOUD_API_KEY` と Secret `recognition-ingest-secret` の値が同じか。改行が混ざっていないか（§3.3） |
 | 中継が 429 | 既に別の中継が接続していないか（同時 1 接続）。前のプロセスが残っていないか |
 | 接続できない・タイムアウト | `RECOGNITION_ENABLED=true` か、`recognition_allow_unauthenticated` / `RECOGNITION_ALLOW_UNAUTHENTICATED` が true か、URL が `wss://` か。0 台からの起動待ちの可能性 |
-| `/healthz` が 404 | URL とパス（`/healthz`）を確認。サービスが認識のものか |
+| サービスが起動しない | `gcloud run services describe` の conditions が `Ready=True` か、ログにエラーが無いか（外部からの `/healthz` 確認は 404 になるため使わない）。`RECOGNITION_ENABLED=true` か |
 | 接続するが検出が出ない | 中継の fps・解像度、Cloud Run のログ（フレーム受信・モデル読み込み）、backend の `/internal/detections` が 401 でないか（`GO_API_KEY`）、`CAMERA_ID` とモーションの紐付け |
-| しばらくすると切れる | 60 分のリクエスト上限。中継の再接続ログを確認（30 分で区切る設計） |
+| しばらくすると切れる | Cloud Run のリクエスト上限（最大 60 分）。中継の再接続ログを確認（30 分で区切る処理は未実装） |
 | 認識が再起動を繰り返す | Cloud Run のログで OOM・起動プローブ・モデル読み込みを確認。CPU / メモリを上げる（`recognition_cpu` / `recognition_memory`） |
 
 ## 7. 費用の注意
