@@ -35,7 +35,13 @@
    - `compute.googleapis.com`
    - `iam.googleapis.com` / `iamcredentials.googleapis.com`
    - `cloudresourcemanager.googleapis.com`
-3. **Terraform state の置き場**（任意）: GCS バケット。使う場合は `infra/versions.tf` の `backend "gcs"` を有効にする。state はコミットしない。
+3. **Terraform state の置き場（GCS バケット。初回に必須）**: ローカルの state は Cloud Shell のリセットで失われるため、初回から GCS に置く（`infra/versions.tf` で `backend "gcs"` を有効済み）。state はコミットしない。バケットは state 専用にし、公開アクセスを禁止する。
+   ```bash
+   gsutil mb -l asia-northeast1 -b on gs://YOUR_PROJECT_ID-remo-trace-tfstate
+   gsutil versioning set on gs://YOUR_PROJECT_ID-remo-trace-tfstate
+   gsutil iam ch -d allUsers -d allAuthenticatedUsers gs://YOUR_PROJECT_ID-remo-trace-tfstate
+   ```
+   `infra/backend.hcl.example` をコピーして `infra/backend.hcl` を作り、`bucket` を自分のバケット名に書き換える（`backend.hcl` はコミットしない）。
 4. **Terraform の変数**: `infra/terraform.tfvars`（`project_id`、`billing_account`、`budget_currency_code` など）。`terraform.tfvars` はコミットしない。
 5. **GitHub の environment と承認者**（必須）
    - `production`: 承認者（Required reviewers）を軍曹にする。**手動の deploy / stop / start はこの environment を使う**ため、承認なしでは実行されない。
@@ -75,7 +81,8 @@
 ```bash
 cd infra
 cp terraform.tfvars.example terraform.tfvars   # 値を書く（コミットしない）
-terraform init
+cp backend.hcl.example backend.hcl             # bucket を自分の state バケット名に書き換える
+terraform init -backend-config=backend.hcl     # GCS の state を使う（-backend-config は必須）
 terraform fmt -check
 terraform validate
 ```

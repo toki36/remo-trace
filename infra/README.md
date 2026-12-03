@@ -78,6 +78,8 @@ Terraform は次を作らない（担当の禁止事項）。
    1. state 用のバケットを作る（例: `gsutil mb -l asia-northeast1 -b on gs://YOUR_PROJECT_ID-remo-trace-tfstate`）。
    2. バージョニングを有効にする（例: `gsutil versioning set on gs://YOUR_PROJECT_ID-remo-trace-tfstate`）。
    3. `cp infra/backend.hcl.example infra/backend.hcl` でコピーし、`bucket` を自分のバケット名に書き換える。`infra/backend.hcl` はコミットしない（`.gitignore` 済み）。
+   4. バケットは state 専用にし、公開アクセスを禁止する（例: `gsutil iam ch -d allUsers -d allAuthenticatedUsers gs://...`）。書き込めるのは Terraform を実行する軍曹のアカウントだけにし、必要ならバケット単位の IAM で最小権限にする（例: `roles/storage.objectAdmin` を実行者に付ける）。
+   5. バケットのバージョニングを有効にし、state を消さない（state を失うと復旧できない。`prevent_destroy` は Terraform 管理外のバケットには効かない）。`deletion_protection` は Cloud SQL / Cloud Run 用で、state バケットには効かない。
 4. **DB ユーザーとパスワード**（インスタンス作成後。下の手順 3）。
 5. **秘密の値**（器は Terraform が作る。下の手順 4）。
 6. **初回のイメージ push**（Cloud Run の作成前に必要。下の手順 5）。
