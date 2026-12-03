@@ -225,8 +225,10 @@ home-relay
 
 ### 8.2 当日（会場 Wi-Fi・到達確認）
 
-- [ ] **PC-A の共有**: 会場 Wi-Fi 側から ESP32 側の LAN へのインターネット共有が有効。`ipconfig` で LAN 側が `192.168.137.x` などになり、カメラから PC-A に届く（§6.4）。
-- [ ] **起動順の前に**: ルーター・ESP32・PC-A の電源と共有を確認する。
+- [ ] **PC-A の接続（設計 §3〜§4）**: 次のどちらかで、**PC-A からカメラ・赤外線へ直接届く**こと。WAN 側への共有だけでは NAT で届かない。
+  - 案1（ルーター AP モード・DHCP 無効）: PC-A が ICS の `192.168.137.x` でカメラと同じネットワークにいる。
+  - 案2（USB アダプター2）: LAN 側を**固定 IP**（例 `192.168.10.250/24`）にし、**ゲートウェイと DNS は空欄**。WAN 側は ICS（`192.168.137.1/24`）。`ipconfig` で両方を確認する。
+- [ ] **起動順の前に**: ルーター・ESP32・PC-A の電源と、上記の接続を確認する。
 
 1. **会場 Wi-Fi**: 接続し、ブラウザーで `https://www.google.com` が開く。`ipconfig` で PC-A の住所を確認し、設計 §4.2 の衝突（会場の範囲、ICS の `192.168.137.x`、ルーター LAN の `192.168.10.x` など）が無いことを確認する。
 2. **カメラの IP**: ルーターを起動し、機器一覧またはシリアルモニターで ESP32 カメラの IP を確認する。
@@ -235,7 +237,7 @@ home-relay
 5. **クラウドへの経路**: 認識のホスト名を解決し、`Find-NetRoute -RemoteIPAddress <IP>` が会場 Wi-Fi を通ること（インターネットが開くだけでは足りない）。
 6. **回線測定**: `home-camera` を止めて `home-camera --self-test --duration 20`。上り帯域・RTT と推奨 fps / 解像度を確認し、前日と大きく変わったら設定を下げる。測定後に `home-camera` を再起動する。
 7. **赤外線コントローラー**: `GET /api/health` を鍵付きで確認する（[esp32-ir-http-contract.md](./esp32-ir-http-contract.md)。読み取りのみ。`X-API-Key` または `Authorization: Bearer`）。401 と到達不能を区別する。
-8. **WSS（443）**: `python scripts/venue/check_network.py --ws-url wss://<recognition>/ws/frames` が OK。または `home-camera` のログで `cloud connected` を確認する。
+8. **WSS（443）**: 下のまとめ実行（`--camera-url` を含む）に `--ws-url wss://<recognition>/ws/frames` を付けて OK。または `home-camera` のログで `cloud connected` を確認する。
 9. **Tuya**: 画面またはアプリからプラグを操作できる（実機モードのとき）。
 10. **PC-A の設定**: 時刻同期（`w32tm /resync`）、画面ロック、クラッシュダンプの設定（[security-cloud-recognition.md](./security-cloud-recognition.md) §5.1）。スリープ・休止は無効にする。
 11. **掲示**: 来場者向けの掲示を出す（[security-cloud-recognition.md](./security-cloud-recognition.md) §8。保存に関する確認が済んでから）。
@@ -275,7 +277,15 @@ python scripts/venue/check_network.py `
 - [ ] `home-relay` を `Ctrl-C`
 - [ ] 認識サービスを min 0 / 停止する（`deploy-stop` または `gcloud run services update remo-trace-recognition --region asia-northeast1 --min-instances=0`）
 - [ ] Cloud SQL を停止する（`deploy-stop` の `stop`）。**停止忘れが一番高い**
-- [ ] `gcloud run services list` で認識が 0 台、`gcloud sql instances describe remo-trace-db --format='value(settings.activationPolicy)'` が `NEVER` を確認
+- [ ] 認識が 0 台であることを確認する。`gcloud run services list` だけでは min が分からないため、describe で `minScale` を見る:
+
+  ```bash
+  gcloud run services describe remo-trace-recognition --region asia-northeast1 \
+    --format='yaml(spec.template.metadata.annotations)'
+  # autoscaling.knative.dev/minScale: '0' を確認（空欄なら 0 の既定。不明なら --min-instances=0 を実行）
+  ```
+
+- [ ] `gcloud sql instances describe remo-trace-db --format='value(settings.activationPolicy)'` が `NEVER` を確認
 - [ ] 画面・Actions の実行履歴に、残っている実行が無いことを確認
 - [ ] PC-A の `.env` / 環境変数から鍵を消す（[security-cloud-recognition.md](./security-cloud-recognition.md) §5.1。展示後）
 
