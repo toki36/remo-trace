@@ -52,10 +52,19 @@ def recommend(mbps: float) -> Recommendation:
 
 
 def make_test_payload(size: int) -> bytes:
-    """Synthetic JPEG-sized payload for a bandwidth test."""
+    """Synthetic JPEG-sized payload with a valid 1x1 SOF0 header.
+
+    Recognition rejects frames whose JPEG dimensions cannot be read (#211),
+    so the payload carries a SOF0 segment with 1x1 dimensions. The remaining
+    bytes are padding; recognition reads only the header and never decodes
+    the self-test frames.
+    """
     if size < 1024:
         raise ValueError("payload size must be at least 1024 bytes")
-    return b"\xff\xd8" + b"\x00" * (size - 4) + b"\xff\xd9"
+    # SOI, SOF0 (length 7: precision + height + width), 1x1, EOI.
+    header = b"\xff\xd8\xff\xc0\x00\x07\x08\x00\x01\x00\x01"
+    footer = b"\xff\xd9"
+    return header + b"\x00" * (size - len(header) - len(footer)) + footer
 
 
 def measure(
