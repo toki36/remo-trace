@@ -64,7 +64,8 @@
    | `BACKEND_SERVICE_NAME` | `remo-trace-backend` |
    | `FRONT_SERVICE_NAME` | `remo-trace-front` |
    | `TUYA_DRY_RUN` | `true`（実機を使うときだけ `false`） |
-   | `ALLOW_UNAUTHENTICATED` | `false` のまま（公開は #141 / #142 の解決後。#123 と合わせて確定する） |
+   | `FRONT_ALLOW_UNAUTHENTICATED` | `true`（画面を公開する。アプリのログインは必須） |
+   | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（家の recognition・中継役が IAM トークンを持たないため公開し、`X-API-Key` / `X-Relay-Token` / セッションで守る） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -202,7 +203,7 @@ gcloud run services describe remo-trace-front --region asia-northeast1 \
   --format='value(status.url)'
 ```
 
-非公開（`ALLOW_UNAUTHENTICATED=false`）の Cloud Run は、認証なしの `curl` では 403 になる。呼び出し権限のあるアカウントで、認証付きのプロキシか ID トークンを使う。
+`FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED` を `false` にしたサービスは、認証なしの `curl` では 403 になる。呼び出し権限のあるアカウントで、認証付きのプロキシか ID トークンを使う。現在の運用は両方 `true`（front は公開＋ログイン、backend は公開＋アプリ鍵）なので、通常は URL へ直接アクセスして確認できる。プロキシはフラグを `false` にしたときや、切り替え前の確認に使う。
 
 端末を分けて、プロキシの起動と確認を順に行う。
 
@@ -232,14 +233,14 @@ TOKEN="$(gcloud auth print-identity-token)"
 curl -fsS -H "Authorization: Bearer ${TOKEN}" "<URL>/healthz"
 ```
 
-画面の確認は、認証が入るまで**一般公開しない**（`ALLOW_UNAUTHENTICATED=false` のまま）。軍曹の手元から IAM で許可したうえで確認する（例: `gcloud run services proxy remo-trace-front --region asia-northeast1`）。公開の手順は #141 / #142 の解決後に確定する。
+画面の確認は、front の URL をブラウザで開き、管理画面のパスワードでログインする（未ログインでは管理 API が 401）。backend は公開だが、`/api/*` はセッション、`/internal/detections` は `X-API-Key`、`/api/relay/*` は `X-Relay-Token` が無いと 401 になる。IAM で閉じた構成に戻した場合だけ、`gcloud run services proxy` か ID トークンを使う。
 
 ## 4. 日常の deploy
 
 1. GitHub の Actions → **Deploy app** → Run workflow。
 2. `image_tag` は空でよい（この実行のコミット SHA がタグになる）。タグは「今回ビルドしたイメージの名前」で、過去のイメージを指すものではない（旧版へ戻すのは §7.1 のリビジョン切り替え）。
 3. `production` の承認を押す。
-4. 完了後、Actions の Summary に front / backend の URL が出る。`/healthz` と画面は §3.8 と同じ認証付きの方法（プロキシまたは ID トークン）で確認する。
+4. 完了後、Actions の Summary に front / backend の URL が出る。現在は両方公開（`FRONT_ALLOW_UNAUTHENTICATED` / `BACKEND_ALLOW_UNAUTHENTICATED` = `true`）なので、`/healthz` はその URL へ直接 `curl` し、画面は front の URL を開いてログインで確認する（§3.8）。フラグを `false` にした構成だけ、§3.8 のプロキシか ID トークンを使う。
 
 deploy は次を行う。
 
@@ -266,23 +267,39 @@ Actions → **Stop app** → Run workflow → `action: stop` → `production` �
 1. Actions → **Stop app** → `action: start`（DB だけ起動）。
 2. **Deploy app** を実行（停止したままでも deploy が DB を起動して待つ）。
 
-### 5.4 公開前に確認する認証（#123 / #141 / #142）
+### 5.4 公開時の認証確認（#123 / #141 / #142 は解決済み）
 
-**この文書の手順のまま公開しない。** 次の2件が未解決のため、公開・認証の手順は解決後に確定する。
+現在の運用は、**front と backend の両方を Cloud Run で公開**し、backend はアプリの鍵で守る構成です（#161/#162 で公開フラグを front/backend に分離、#149 で認証用の秘密を配線済み）。front はログイン必須、backend はセッション・`X-API-Key`・`X-Relay-Token` で守ります。
 
-- #141: Cloud Run に認証用の秘密が渡っていない。
-- #142: 公開フラグが front / backend で共通になっている。
+デプロイ前に確認する:
 
-現時点の既定は非公開（`ALLOW_UNAUTHENTICATED=false`）で、公開を前提とした確認はしない。解決後に、次のチェックリストを満たすことを確認する。
+- [ ] GitHub vars の `FRONT_ALLOW_UNAUTHENTICATED` と `BACKEND_ALLOW_UNAUTHENTICATED` が両方 `true`（Terraform は `front_allow_unauthenticated` / `backend_allow_unauthenticated`。片方だけ変えない）
+- [ ] `admin-password` / `admin-session-secret` / `internal-api-key` / `relay-token` の版を Secret Manager に入れた（Tuya は実機モードだけ）
+- [ ] 画面ログインのパスワードを決め、`admin-password` に入れた
 
-- [ ] front を公開する場合もアプリのログインが必須で、backend は未認証で呼べない（#142 の分離後）。
-- [ ] 画面のログインが有効（未ログインで管理 API を叩くと 401/403 になる）。
-- [ ] 認識イベント送信の鍵（`internal-api-key`）を Secret Manager に入れ、家の recognition の設定（`GO_API_URL` と鍵）に反映した。
-- [ ] 中継役の `relay-token` を Secret Manager に入れ、中継役に渡した。
-- [ ] `admin-session-secret` を設定した。
-- [ ] #123 で環境変数名・秘密名が変わった場合は、`infra/variables.tf` の `secret_names` と Cloud Run の参照を合わせて再 apply した。
+デプロイ後に確認する:
 
-認証の具体的な確認手順は #123 の成果物に従う（この文書作成時点では未実装・未確認）。
+- [ ] front の URL を開くとログイン画面。ログイン後にダッシュボードと操作ログが表示される
+- [ ] 未ログインで `front/api/cameras` が 401（front の proxy 経由）
+- [ ] `POST /internal/detections` が鍵なしで 401、`X-API-Key` 一致で 200
+- [ ] `POST /api/relay/ir/commands/claim`（本文 `{"controllerId":"main-ir"}`）がトークンなしで 401、`X-Relay-Token` 一致で 200
+- [ ] 家の recognition と中継役が、backend の URL とそれぞれの鍵で動く
+
+この2つの API は `POST` と `Content-Type: application/json` が必要（本文なし・空 JSON は 400、鍵違いは 401）。確認例（`BACKEND_URL` は backend の URL）:
+
+```bash
+curl -fsS -X POST "${BACKEND_URL}/internal/detections" \
+  -H "Content-Type: application/json" -H "X-API-Key: ${INTERNAL_API_KEY}" \
+  -d '{"event_id":"deploy-check-1","camera_id":"smoke-test-camera","motion_code":"SMOKE_TEST_UNBOUND","confidence":0.5,"detected_at":"2026-01-01T00:00:00Z"}'
+
+curl -fsS -X POST "${BACKEND_URL}/api/relay/ir/commands/claim" \
+  -H "Content-Type: application/json" -H "X-Relay-Token: ${RELAY_TOKEN}" \
+  -d '{"controllerId":"main-ir"}'
+```
+
+検出の例は未登録のカメラ・モーションなので実機は動かず、操作ログに FAILED が1行残る。
+
+スモークテスト（§5.5）で、ログイン・401・検出と記録をまとめて確認できます。
 
 ### 5.5 配備後のスモークテスト（1コマンド）
 
@@ -355,4 +372,4 @@ backend も同様。
 - WIF の `environment` クレームの実値と信頼条件の一致。
 - Cloud Run（Direct VPC egress）から TLS 必須の Cloud SQL への実接続。
 - 予算通知の到達、東京リージョンの実費用。
-- 認証（#123）の追加後の画面ログインと環境変数名（変わる可能性がある）。
+- 実際の Cloud Run（両方公開・アプリ鍵）での画面ログイン、`X-API-Key` / `X-Relay-Token` の一致、front の proxy 経由の 401。§5.5 のスモークテストも実環境では未実行。環境変数名と秘密の配線は #123・#141/#142・#149・#161/#162 で確定済み。
