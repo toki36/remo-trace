@@ -145,9 +145,8 @@ printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-fi
 # 秘密は画面に出さず、権限 600 の recognition-token-secret-<kid>.txt に書く。
 # 前提: infra の terraform apply で recognition-ingest-keys が作成済み。
 bash scripts/cloud/register-recognition-keys.sh --kid k1
-# 表示されたファイルの中身（改行なし）を、家の CLOUD_TOKEN_SECRET に設定する。
-# 家へ渡したら削除する。
-rm -f recognition-token-secret-k1.txt
+# 表示されたファイル recognition-token-secret-k1.txt の中身（改行なし）を、
+# 家の CLOUD_TOKEN_SECRET に設定する。削除は家へ渡したあとに行う（下記）。
 
 SESSION_SECRET="$(openssl rand -hex 32)"
 printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
@@ -163,7 +162,7 @@ read -rsp "Tuya secret key: " TUYA_SECRET_KEY; echo
 printf '%s' "${TUYA_SECRET_KEY}" | gcloud secrets versions add tuya-secret-key --data-file=-
 ```
 
-HMAC 鍵の追加・確認の詳細は [scripts/cloud/README.md](../scripts/cloud/README.md)。別プロジェクトでは、登録と確認の両方に `--project <ID>` を付ける。
+HMAC 鍵の追加・確認の詳細は [scripts/cloud/README.md](../scripts/cloud/README.md)。別プロジェクトでは、登録と確認の両方に `--project <ID>` を付ける。`recognition-token-secret-k1.txt` は、中身を家の `CLOUD_TOKEN_SECRET` に設定したあとで `rm -f recognition-token-secret-k1.txt` により削除する（先に消さない）。
 
 確認:
 
@@ -538,27 +537,41 @@ home-camera
 
 2. 認識に反映する。設計では最大 60 秒で読み直すが、**ボリュームの反映遅延は未確認**。急ぐ場合は **Deploy app** で新しいリビジョンを作る（`RECOGNITION_ENABLED=true`）。
 3. 家のカメラ中継を次期 kid に切り替える。`CLOUD_TOKEN_KID=k2` とし、`CLOUD_TOKEN_SECRET` には `recognition-token-secret-k2.txt` の中身（改行なし）を設定する。設定後にファイルを削除する。接続ログで成功を確認する。
-4. 旧 kid を一覧から外す。失効には専用オプションが無いため、最新の一覧を手元に取り、旧 kid を外して新しい版を追加する。**値を表示せず、`umask 077`・権限 600・末尾改行なし**で扱う。
+4. 旧 kid を一覧から外す。失効には専用オプションが無いため、最新の一覧から旧 kid を削除して新しい版を追加する。次の例は `k1` を外す（`KID_TO_REMOVE` を変える）。**値を表示せず、`umask 077`・権限 600・末尾改行なし**で扱う。
 
    ```bash
-   umask 077
-   gcloud secrets versions access latest --secret=recognition-ingest-keys > keys.json
-   chmod 600 keys.json
-   # エディタで旧 kid（k1）を外す。値は画面・チャットに出さない。末尾改行を入れない
-   gcloud secrets versions add recognition-ingest-keys --data-file=keys.json
-   rm -f keys.json
+   (
+     set -euo pipefail
+     umask 077
+     keys_file="$(mktemp)"
+     trap 'rm -f "${keys_file}"' EXIT
+     gcloud secrets versions access latest --secret=recognition-ingest-keys > "${keys_file}"
+     chmod 600 "${keys_file}"
+     KID_TO_REMOVE=k1 python3 -c '
+   import json, os, sys
+   data = json.load(open(sys.argv[1], encoding="utf-8"))
+   if not isinstance(data, dict) or not data:
+       raise SystemExit("鍵一覧が空、または JSON オブジェクトではありません。中止します。")
+   data.pop(os.environ["KID_TO_REMOVE"], None)
+   if not data:
+       raise SystemExit("最後の kid は削除できません。先に次の kid を追加してください。")
+   with open(sys.argv[1], "w", encoding="utf-8") as f:
+       f.write(json.dumps(data, separators=(",", ":")))
+   ' "${keys_file}"
+     gcloud secrets versions add recognition-ingest-keys --data-file="${keys_file}"
+   )
    ```
 
-   手作業では、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。追加と確認はスクリプトを推奨する。
+   取得に失敗した場合は `set -e` で版を追加せず、空・不正な JSON や最後の1件を消す操作は `python3` の検査で止まる。手作業で編集する場合も、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。追加と確認はスクリプトを推奨する。
 
 5. 確認: 次期 kid で接続できる、旧 kid の新規接続が 401、旧 kid の既存接続が 4401 で閉じる（Cloud Run のログ）。
 
-#### ロールバック（旧 kid を再度有効にする）
+#### ロールバック（鍵を切り替える必要があるとき）
 
-- 旧 kid を再度有効にする場合も、`bash scripts/cloud/register-recognition-keys.sh --kid k1 --add` で新しい秘密を発行し、`--verify --kid k1` で確認する。家の `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` もその新しい値に更新する（失効前の秘密は使わない）。
+- **失効した kid と秘密は元に戻さない。** 戻す必要がある場合は、新しい kid（例 `k3`）を `bash scripts/cloud/register-recognition-keys.sh --kid k3 --add` で追加し、`--verify --kid k3` で確認して、家の `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を新しい値に更新する。
 - 一覧を手作業で編集する場合は、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。
-- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らないため、鍵一覧も同じ状態に戻す。
-- 旧 kid の secret は Secret Manager の版履歴に残る（確認するときも値を画面に出さない）。
+- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らない。鍵一覧も巻き戻さず、失効済みの kid を戻さない（古いリビジョンも同じ Secret を読む）。
+- 失効した kid の秘密は Secret Manager の版履歴に残るが、再使用しない（確認するときも値を画面に出さない）。
 
 ### 6.8 旧 X-API-Key からの移行（#232）
 
