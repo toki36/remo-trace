@@ -230,43 +230,72 @@ Secret の値・イメージ・実行用 SA の権限がそろってから作る
 - [ ] `image_tag` は front / backend / recognition の**3サービス共通**の既定タグ。再 apply では、現在配備中の各サービスのタグを確認し、共通で揃っているならそのタグを入れる。揃っていない場合は `front_image` / `backend_image` / `recognition_image` で**サービスごとに明示**する（認識が無効なら recognition は不要）。初回は §3.4 で push したタグ（例 `latest`）。未設定のまま既定 `latest` で apply すると、`:latest` に戻る。
 - [ ] `allowed_origins` に現在の front URL を入れる。初回は front がまだ無いので空でよい（§3.7 で入れて再 apply する）。**2回目以降**は空のまま apply すると、backend の CORS 許可が空になる。
 - [ ] traffic を分割している、またはリビジョンを切り戻している場合は、サービス定義の image ではなく、**traffic が向いているすべてのリビジョン**の image を確認する（任意の1つを代表にしない）。
-- [ ] 下の確認コマンドが失敗したら、apply に進まない（未配備で skip してよいのは「サービスが無い」場合だけ）。
+- [ ] 再 apply 時の確認コマンドが失敗したら、apply に進まない（必須サービスの未検出、traffic 一覧の取得・解析失敗、空一覧も止める）。
 
-現在のイメージと front URL を調べる例:
+**初回（Cloud Run をまだ作っていない）**: 配備中のイメージは無い。§3.4 で push したタグを `image_tag` に入れる（例 `latest`）。`allowed_origins` は空でよい（§3.7 で入れる）。
+
+```bash
+terraform plan     # image_tag が意図したタグか
+terraform apply
+```
+
+**再 apply（Deploy app で配備済み）**: 次の確認がすべて成功してから apply する。`services` は必須サービス。認識が有効なら `remo-trace-recognition` を追加する。
 
 ```bash
 (
   set -euo pipefail
   region="asia-northeast1"
+  services=(remo-trace-front remo-trace-backend)
+  # 認識が有効なら次を有効にする
+  # services+=(remo-trace-recognition)
 
-  # 3サービスの現在イメージ（未配備のサービスだけ skip。取得失敗は止める）
-  for service in remo-trace-front remo-trace-backend remo-trace-recognition; do
-    if output="$(gcloud run services describe "${service}" --region "${region}" \
+  # 必須サービスの現在イメージ（未検出・取得失敗は止める）
+  for service in "${services[@]}"; do
+    if ! output="$(gcloud run services describe "${service}" --region "${region}" \
       --format='value(spec.template.spec.containers[0].image)' 2>&1)"; then
-      printf '%s: %s\n' "${service}" "${output}"
-    elif printf '%s' "${output}" | grep -qE "NOT_FOUND|not found|404|Cannot find service"; then
-      printf '%s: 未配備（skip）\n' "${service}"
-    else
-      printf '取得に失敗: %s: %s\n' "${service}" "${output}" >&2
+      printf '取得に失敗（必須）: %s: %s\n' "${service}" "${output}" >&2
       exit 1
     fi
+    printf '%s: %s\n' "${service}" "${output}"
   done
 
   # front の URL（CORS）
   gcloud run services describe remo-trace-front --region "${region}" \
     --format='value(status.url)'
 
-  # 分割配信・切り戻し時: traffic が向いている全リビジョンの image
-  for revision in $(gcloud run services describe remo-trace-front --region "${region}" \
-    --format='value(status.traffic[].revisionName)'); do
-    printf 'front / %s: ' "${revision}"
-    gcloud run revisions describe "${revision}" --region "${region}" \
-      --format='value(spec.containers[0].image)'
+  # traffic が向いている全リビジョンの image（分割・切り戻し）
+  for service in "${services[@]}"; do
+    if ! traffic_json="$(gcloud run services describe "${service}" --region "${region}" \
+      --format=json 2>&1)"; then
+      printf '配信先一覧の取得に失敗: %s: %s\n' "${service}" "${traffic_json}" >&2
+      exit 1
+    fi
+    if ! revisions="$(printf '%s' "${traffic_json}" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+for item in (data.get("status", {}).get("traffic") or []):
+    name = item.get("revisionName")
+    if name:
+        print(name)
+' 2>/dev/null)"; then
+      printf '配信先一覧を解析できません: %s\n' "${service}" >&2
+      exit 1
+    fi
+    if [ -z "${revisions}" ]; then
+      printf '配信先リビジョンが空です: %s\n' "${service}" >&2
+      exit 1
+    fi
+    while IFS= read -r revision; do
+      [ -n "${revision}" ] || continue
+      printf '%s / %s: ' "${service}" "${revision}"
+      gcloud run revisions describe "${revision}" --region "${region}" \
+        --format='value(spec.containers[0].image)'
+    done <<< "${revisions}"
   done
 )
 ```
 
-front 以外のサービスも配信している場合は、最後のループのサービス名を変えて同じ確認をする。
+traffic 一覧が空・取得失敗・解析失敗のいずれでも apply に進まない。表示されたタグが揃っていれば `image_tag` にその値、揃わなければ `front_image` / `backend_image` / `recognition_image` で個別に指定する。
 
 ```bash
 terraform plan     # 差分を見る（イメージが :latest や CORS 空に戻っていないか）

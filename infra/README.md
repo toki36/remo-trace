@@ -165,7 +165,7 @@ terraform plan    # 差分を確認（担当は実行しない）
 terraform apply   # 軍曹が実行
 ```
 
-**再 apply の注意**: `image_tag` は front / backend / recognition の3サービス共通。再 apply では現在配備中のタグを入れ、揃っていない場合は `front_image` / `backend_image` / `recognition_image` で個別に明示する。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。`allowed_origins` も初回を除き空のまま apply しない（backend の CORS が空になる）。分割配信・切り戻し時は、サービス定義ではなく traffic が向いている**すべての**リビジョンの image を確認する（任意の1つを代表にしない）。取得に失敗したら apply に進まない（未配備で skip してよいのはサービスが無い場合だけ）。現在値は `gcloud run services describe <service> --format='value(spec.template.spec.containers[0].image)'`、URL は `--format='value(status.url)'`、traffic は `--format='value(status.traffic)'` で確認する。
+**再 apply の注意**: `image_tag` は front / backend / recognition の3サービス共通。初回は §3.4 のタグでよいが、再 apply では現在配備中のタグを入れ、揃っていない場合は `front_image` / `backend_image` / `recognition_image` で個別に明示する。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。`allowed_origins` も初回を除き空のまま apply しない（backend の CORS が空になる）。再 apply では必須サービス（front / backend、認識が有効なら recognition）の未検出・取得失敗を止め、traffic 一覧の取得失敗・解析失敗・空一覧も止める。分割配信・切り戻し時は、traffic が向いている**すべての**リビジョンの image を確認する（任意の1つを代表にしない）。現在値は `gcloud run services describe <service> --format='value(spec.template.spec.containers[0].image)'`、URL は `--format='value(status.url)'`、traffic は `--format='value(status.traffic)'` で確認する。
 
 ### 5. front の URL を CORS に反映
 
