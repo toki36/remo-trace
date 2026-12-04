@@ -165,4 +165,26 @@ jobs:
           gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
             --activation-policy=ALWAYS \
             --quiet
+          # Deploy app と同じく、RUNNABLE になるまで待つ（10 秒 × 最大 60 回）。
+          # 停止中のインスタンスも state は RUNNABLE のままなので、
+          # settings.activationPolicy も合わせて確認する。
+          read_sql() {
+            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
+              --format='value(settings.activationPolicy,state)'
+          }
+          for attempt in $(seq 1 60); do
+            read_values="$(read_sql)"
+            policy="$(echo "${read_values}" | awk '{print $1}')"
+            state="$(echo "${read_values}" | awk '{print $2}')"
+            if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
+              break
+            fi
+            echo "waiting for Cloud SQL (policy=${policy} state=${state}) ${attempt}/60"
+            sleep 10
+          done
+          if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ]; then
+            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} is not ready within 10 minutes (policy=${policy} state=${state})"
+            exit 1
+          fi
+          echo "Cloud SQL is ready (policy=${policy} state=${state})"
           echo "Cloud Run は最小 0 のまま。必要なら deploy を実行する。"
