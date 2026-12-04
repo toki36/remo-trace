@@ -543,26 +543,34 @@ home-camera
    (
      set -euo pipefail
      umask 077
+     PROJECT_ID=""   # 登録時と同じプロジェクト。既定プロジェクトなら空のまま
+     project_args=()
+     if [ -n "${PROJECT_ID}" ]; then project_args=(--project "${PROJECT_ID}"); fi
      keys_file="$(mktemp)"
      trap 'rm -f "${keys_file}"' EXIT
-     gcloud secrets versions access latest --secret=recognition-ingest-keys > "${keys_file}"
+     gcloud "${project_args[@]}" secrets versions access latest \
+       --secret=recognition-ingest-keys > "${keys_file}"
      chmod 600 "${keys_file}"
      KID_TO_REMOVE=k1 python3 -c '
    import json, os, sys
    data = json.load(open(sys.argv[1], encoding="utf-8"))
    if not isinstance(data, dict) or not data:
        raise SystemExit("鍵一覧が空、または JSON オブジェクトではありません。中止します。")
-   data.pop(os.environ["KID_TO_REMOVE"], None)
+   kid = os.environ["KID_TO_REMOVE"]
+   if kid not in data:
+       raise SystemExit("指定した kid は一覧にありません。何も変更しません。")
+   data.pop(kid)
    if not data:
        raise SystemExit("最後の kid は削除できません。先に次の kid を追加してください。")
    with open(sys.argv[1], "w", encoding="utf-8") as f:
        f.write(json.dumps(data, separators=(",", ":")))
    ' "${keys_file}"
-     gcloud secrets versions add recognition-ingest-keys --data-file="${keys_file}"
+     gcloud "${project_args[@]}" secrets versions add recognition-ingest-keys \
+       --data-file="${keys_file}"
    )
    ```
 
-   取得に失敗した場合は `set -e` で版を追加せず、空・不正な JSON や最後の1件を消す操作は `python3` の検査で止まる。手作業で編集する場合も、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。追加と確認はスクリプトを推奨する。
+   `PROJECT_ID` は登録時と同じ値にし、`access` と `add` の両方に付ける。この `access` から `add` までの区間は、他の端末・Cloud Shell・手動の鍵更新と並行しない（スクリプトのロックとは別）。取得に失敗した場合は `set -e` で版を追加しない。空・不正な JSON、最後の1件を消す操作、**対象の kid が一覧に無い場合**も `python3` の検査で止まり、版は追加されない。手作業で編集する場合も、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。追加と確認はスクリプトを推奨する。
 
 5. 確認: 次期 kid で接続できる、旧 kid の新規接続が 401、旧 kid の既存接続が 4401 で閉じる（Cloud Run のログ）。
 
