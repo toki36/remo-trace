@@ -230,12 +230,17 @@ Secret の値・イメージ・実行用 SA の権限がそろってから作る
 - [ ] `image_tag` は front / backend / recognition の**3サービス共通**の既定タグ。再 apply では、現在配備中の各サービスのタグを確認し、共通で揃っているならそのタグを入れる。揃っていない場合は `front_image` / `backend_image` / `recognition_image` で**サービスごとに明示**する（認識が無効なら recognition は不要）。初回は §3.4 で push したタグ（例 `latest`）。未設定のまま既定 `latest` で apply すると、`:latest` に戻る。
 - [ ] `allowed_origins` に現在の front URL を入れる。初回は front がまだ無いので空でよい（§3.7 で入れて再 apply する）。**2回目以降**は空のまま apply すると、backend の CORS 許可が空になる。
 - [ ] traffic を分割している、またはリビジョンを切り戻している場合は、サービス定義の image ではなく、**traffic が向いているすべてのリビジョン**の image を確認する（任意の1つを代表にしない）。
-- [ ] 再 apply 時の確認コマンドが失敗したら、apply に進まない（必須サービスの未検出、traffic 一覧の取得・解析失敗、空一覧も止める）。
+- [ ] 再 apply 時の確認コマンドが失敗したら、apply に進まない（必須サービスの未検出、traffic 一覧の取得・解析失敗、空一覧、イメージ・URL の空も止める）。同一サービス内で複数イメージが配信されている場合は、維持方針を決めるまで止める。plan が失敗したら apply しない。
 
 **初回（Cloud Run をまだ作っていない）**: 配備中のイメージは無い。§3.4 で push したタグを `image_tag` に入れる（例 `latest`）。`allowed_origins` は空でよい（§3.7 で入れる）。
 
 ```bash
 terraform plan     # image_tag が意図したタグか
+```
+
+plan が成功し、差分を確認してから apply する。plan が失敗したら apply しない。
+
+```bash
 terraform apply
 ```
 
@@ -249,19 +254,31 @@ terraform apply
   # 認識が有効なら次を有効にする
   # services+=(remo-trace-recognition)
 
-  # 必須サービスの現在イメージ（未検出・取得失敗は止める）
+  # 必須サービスの現在イメージ（未検出・取得失敗・空は止める）
   for service in "${services[@]}"; do
     if ! output="$(gcloud run services describe "${service}" --region "${region}" \
       --format='value(spec.template.spec.containers[0].image)' 2>&1)"; then
       printf '取得に失敗（必須）: %s: %s\n' "${service}" "${output}" >&2
       exit 1
     fi
+    if [ -z "${output}" ]; then
+      printf 'イメージが空です: %s\n' "${service}" >&2
+      exit 1
+    fi
     printf '%s: %s\n' "${service}" "${output}"
   done
 
-  # front の URL（CORS）
-  gcloud run services describe remo-trace-front --region "${region}" \
-    --format='value(status.url)'
+  # front の URL（CORS）。取得失敗・空は止める
+  if ! front_url="$(gcloud run services describe remo-trace-front --region "${region}" \
+    --format='value(status.url)')"; then
+    printf 'front URL の取得に失敗\n' >&2
+    exit 1
+  fi
+  if [ -z "${front_url}" ]; then
+    printf 'front URL が空です\n' >&2
+    exit 1
+  fi
+  printf 'front URL: %s\n' "${front_url}"
 
   # traffic が向いている全リビジョンの image（分割・切り戻し）
   for service in "${services[@]}"; do
@@ -285,20 +302,39 @@ for item in (data.get("status", {}).get("traffic") or []):
       printf '配信先リビジョンが空です: %s\n' "${service}" >&2
       exit 1
     fi
+    serving_image=""
     while IFS= read -r revision; do
       [ -n "${revision}" ] || continue
-      printf '%s / %s: ' "${service}" "${revision}"
-      gcloud run revisions describe "${revision}" --region "${region}" \
-        --format='value(spec.containers[0].image)'
+      if ! image="$(gcloud run revisions describe "${revision}" --region "${region}" \
+        --format='value(spec.containers[0].image)')"; then
+        printf 'リビジョンの image 取得に失敗: %s / %s\n' "${service}" "${revision}" >&2
+        exit 1
+      fi
+      if [ -z "${image}" ]; then
+        printf 'リビジョンの image が空です: %s / %s\n' "${service}" "${revision}" >&2
+        exit 1
+      fi
+      printf '%s / %s: %s\n' "${service}" "${revision}" "${image}"
+      if [ -z "${serving_image}" ]; then
+        serving_image="${image}"
+      elif [ "${image}" != "${serving_image}" ]; then
+        printf '同じサービス内で複数イメージが配信中です: %s。維持方針を決めるまで apply しない\n' "${service}" >&2
+        exit 1
+      fi
     done <<< "${revisions}"
   done
 )
 ```
 
-traffic 一覧が空・取得失敗・解析失敗のいずれでも apply に進まない。表示されたタグが揃っていれば `image_tag` にその値、揃わなければ `front_image` / `backend_image` / `recognition_image` で個別に指定する。
+traffic 一覧が空・取得失敗・解析失敗、イメージや URL が空、同じサービス内で複数イメージが配信されている場合は、apply に進まない。表示されたタグが揃っていれば `image_tag` にその値、揃わなければ `front_image` / `backend_image` / `recognition_image` で個別に指定する（同一サービス内の複数イメージは、どれを残すか決めてから apply する）。
 
 ```bash
 terraform plan     # 差分を見る（イメージが :latest や CORS 空に戻っていないか）
+```
+
+plan が成功し、差分を確認してから apply する。plan が失敗したら apply しない。
+
+```bash
 terraform apply
 ```
 
