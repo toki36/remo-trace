@@ -107,7 +107,7 @@ resource "google_project_iam_member" "deployer_stop_role" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
-# 停止用 SA は custom role だけを持つ（配備権限は渡さない）。
+# 停止用 SA は custom role と images リポジトリ限定の reader だけを持つ（配備権限は渡さない）。
 resource "google_project_iam_member" "stopper_stop_role" {
   project = var.project_id
   role    = google_project_iam_custom_role.stop.name
