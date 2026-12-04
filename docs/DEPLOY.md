@@ -229,27 +229,44 @@ Secret の値・イメージ・実行用 SA の権限がそろってから作る
 
 - [ ] `image_tag` は front / backend / recognition の**3サービス共通**の既定タグ。再 apply では、現在配備中の各サービスのタグを確認し、共通で揃っているならそのタグを入れる。揃っていない場合は `front_image` / `backend_image` / `recognition_image` で**サービスごとに明示**する（認識が無効なら recognition は不要）。初回は §3.4 で push したタグ（例 `latest`）。未設定のまま既定 `latest` で apply すると、`:latest` に戻る。
 - [ ] `allowed_origins` に現在の front URL を入れる。初回は front がまだ無いので空でよい（§3.7 で入れて再 apply する）。**2回目以降**は空のまま apply すると、backend の CORS 許可が空になる。
-- [ ] traffic を分割している、またはリビジョンを切り戻している場合は、サービス定義の image ではなく、**traffic が向いているリビジョン**の image を確認する。
+- [ ] traffic を分割している、またはリビジョンを切り戻している場合は、サービス定義の image ではなく、**traffic が向いているすべてのリビジョン**の image を確認する（任意の1つを代表にしない）。
+- [ ] 下の確認コマンドが失敗したら、apply に進まない（未配備で skip してよいのは「サービスが無い」場合だけ）。
 
 現在のイメージと front URL を調べる例:
 
 ```bash
-# 3サービスの現在イメージ（無いサービスは skip）
-for service in remo-trace-front remo-trace-backend remo-trace-recognition; do
-  gcloud run services describe "${service}" --region asia-northeast1 \
-    --format='value(spec.template.spec.containers[0].image)' 2>/dev/null || true
-done
+(
+  set -euo pipefail
+  region="asia-northeast1"
 
-# front の URL（CORS）
-gcloud run services describe remo-trace-front --region asia-northeast1 \
-  --format='value(status.url)'
+  # 3サービスの現在イメージ（未配備のサービスだけ skip。取得失敗は止める）
+  for service in remo-trace-front remo-trace-backend remo-trace-recognition; do
+    if output="$(gcloud run services describe "${service}" --region "${region}" \
+      --format='value(spec.template.spec.containers[0].image)' 2>&1)"; then
+      printf '%s: %s\n' "${service}" "${output}"
+    elif printf '%s' "${output}" | grep -qE "NOT_FOUND|not found|404|Cannot find service"; then
+      printf '%s: 未配備（skip）\n' "${service}"
+    else
+      printf '取得に失敗: %s: %s\n' "${service}" "${output}" >&2
+      exit 1
+    fi
+  done
 
-# 分割配信・切り戻し時: traffic の向き先と、そのリビジョンのイメージ
-gcloud run services describe remo-trace-front --region asia-northeast1 \
-  --format='value(status.traffic)'
-gcloud run revisions describe <REVISION> --region asia-northeast1 \
-  --format='value(spec.containers[0].image)'
+  # front の URL（CORS）
+  gcloud run services describe remo-trace-front --region "${region}" \
+    --format='value(status.url)'
+
+  # 分割配信・切り戻し時: traffic が向いている全リビジョンの image
+  for revision in $(gcloud run services describe remo-trace-front --region "${region}" \
+    --format='value(status.traffic[].revisionName)'); do
+    printf 'front / %s: ' "${revision}"
+    gcloud run revisions describe "${revision}" --region "${region}" \
+      --format='value(spec.containers[0].image)'
+  done
+)
 ```
+
+front 以外のサービスも配信している場合は、最後のループのサービス名を変えて同じ確認をする。
 
 ```bash
 terraform plan     # 差分を見る（イメージが :latest や CORS 空に戻っていないか）
@@ -277,7 +294,7 @@ terraform output cloud_sql_connection_name
 terraform output front_url
 ```
 
-`terraform.tfvars` の `allowed_origins` に front の URL を入れ、`image_tag` も現在配備中のタグのままか確認して再 apply する（§3.5 のチェック。認識が有効なら recognition も含める。個別イメージを指定している場合は `front_image` / `backend_image` / `recognition_image` を維持する）。`allowed_origins` が空、または `image_tag` が違うまま apply すると、CORS と配備済みイメージが巻き戻る。
+`terraform.tfvars` の `allowed_origins` に front の URL を入れ、`image_tag` も現在配備中のタグのままか確認して再 apply する（§3.5 のチェック。認識が有効なら recognition も含める。個別イメージを指定している場合は `front_image` / `backend_image` / `recognition_image` を維持する）。分割配信・切り戻し時は、§3.5 の手順で traffic が向いている全リビジョンを確認する。`allowed_origins` が空、または `image_tag` が違うまま apply すると、CORS と配備済みイメージが巻き戻る。
 
 ```bash
 terraform apply

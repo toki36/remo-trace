@@ -32,7 +32,8 @@ budget_currency_code  = "USD"
 # recognition_timeout_seconds        = 3600
 # recognition_camera_id              = "cloud-camera"
 
-# イメージを Artifact Registry の外に置く場合だけ指定する。
+# サービスごとにイメージを固定する場合に指定する（タグが揃わないときや、
+# Artifact Registry の外に置く場合）。空なら image_tag を使う。
 # front_image       = "..."
 # backend_image     = "..."
 # recognition_image = "..."
