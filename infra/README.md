@@ -165,7 +165,7 @@ terraform plan    # 差分を確認（担当は実行しない）
 terraform apply   # 軍曹が実行
 ```
 
-**再 apply の注意**: `image_tag` に現在配備中のタグを入れる（または `front_image` / `backend_image` を明示する）。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。`allowed_origins` も空のまま apply しない（backend の CORS が空になる）。現在値は `gcloud run services describe remo-trace-front --format='value(spec.template.spec.containers[0].image)'` と `--format='value(status.url)'` で確認する。
+**再 apply の注意**: `image_tag` は front / backend / recognition の3サービス共通。再 apply では現在配備中のタグを入れ、揃っていない場合は `front_image` / `backend_image` / `recognition_image` で個別に明示する。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。`allowed_origins` も初回を除き空のまま apply しない（backend の CORS が空になる）。分割配信・切り戻し時は、サービス定義ではなく traffic が向いているリビジョンの image を確認する。現在値は `gcloud run services describe <service> --format='value(spec.template.spec.containers[0].image)'`、URL は `--format='value(status.url)'`、traffic は `--format='value(status.traffic)'` で確認する。
 
 ### 5. front の URL を CORS に反映
 

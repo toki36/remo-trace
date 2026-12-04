@@ -16,11 +16,12 @@ budget_currency_code  = "USD"
 # recognition_allow_unauthenticated = true
 
 # 任意。apply 後に front の URL を入れて CORS を許可する。
-# 空のまま apply しない（backend の CORS 許可が空になる）。
+# 初回を除き、空のまま apply しない（backend の CORS 許可が空になる）。
 # allowed_origins = "https://remo-trace-front-xxxxx.a.run.app"
 
-# deploy workflow が push するイメージタグ（コミット SHA を想定）。
-# 再 apply では現在配備中のタグを入れる。未設定だと既定の latest に戻る。
+# front / backend / recognition の共通イメージタグ（コミット SHA を想定）。
+# 再 apply では現在配備中のタグを入れ、揃っていなければ各 *_image で個別に明示する。
+# 未設定だと既定の latest に戻る。
 # image_tag = "0123456789abcdef"
 
 # 認識サービス（#193）。秘密の版とイメージが揃い、#196・#200 が入ってから有効にする。
@@ -32,5 +33,6 @@ budget_currency_code  = "USD"
 # recognition_camera_id              = "cloud-camera"
 
 # イメージを Artifact Registry の外に置く場合だけ指定する。
-# front_image   = "..."
-# backend_image = "..."
+# front_image       = "..."
+# backend_image     = "..."
+# recognition_image = "..."

@@ -227,18 +227,28 @@ docker push "${REPO}/front:latest"
 
 Secret の値・イメージ・実行用 SA の権限がそろってから作る。**apply の前に、現在の配備を巻き戻さないことを確認する。**
 
-- [ ] `image_tag` に、初回は §3.4 で push したタグ（例 `latest`）、deploy 後の再 apply では**現在配備中のタグ**を入れる（または `front_image` / `backend_image` を明示する）。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。
+- [ ] `image_tag` は front / backend / recognition の**3サービス共通**の既定タグ。再 apply では、現在配備中の各サービスのタグを確認し、共通で揃っているならそのタグを入れる。揃っていない場合は `front_image` / `backend_image` / `recognition_image` で**サービスごとに明示**する（認識が無効なら recognition は不要）。初回は §3.4 で push したタグ（例 `latest`）。未設定のまま既定 `latest` で apply すると、`:latest` に戻る。
 - [ ] `allowed_origins` に現在の front URL を入れる。初回は front がまだ無いので空でよい（§3.7 で入れて再 apply する）。**2回目以降**は空のまま apply すると、backend の CORS 許可が空になる。
+- [ ] traffic を分割している、またはリビジョンを切り戻している場合は、サービス定義の image ではなく、**traffic が向いているリビジョン**の image を確認する。
 
 現在のイメージと front URL を調べる例:
 
 ```bash
-gcloud run services describe remo-trace-front --region asia-northeast1 \
-  --format='value(spec.template.spec.containers[0].image)'
-gcloud run services describe remo-trace-backend --region asia-northeast1 \
-  --format='value(spec.template.spec.containers[0].image)'
+# 3サービスの現在イメージ（無いサービスは skip）
+for service in remo-trace-front remo-trace-backend remo-trace-recognition; do
+  gcloud run services describe "${service}" --region asia-northeast1 \
+    --format='value(spec.template.spec.containers[0].image)' 2>/dev/null || true
+done
+
+# front の URL（CORS）
 gcloud run services describe remo-trace-front --region asia-northeast1 \
   --format='value(status.url)'
+
+# 分割配信・切り戻し時: traffic の向き先と、そのリビジョンのイメージ
+gcloud run services describe remo-trace-front --region asia-northeast1 \
+  --format='value(status.traffic)'
+gcloud run revisions describe <REVISION> --region asia-northeast1 \
+  --format='value(spec.containers[0].image)'
 ```
 
 ```bash
@@ -267,7 +277,7 @@ terraform output cloud_sql_connection_name
 terraform output front_url
 ```
 
-`terraform.tfvars` の `allowed_origins` に front の URL を入れ、`image_tag` も現在配備中のタグのままか確認して再 apply する（§3.5 のチェック）。`allowed_origins` が空、または `image_tag` が違うまま apply すると、CORS と配備済みイメージが巻き戻る。
+`terraform.tfvars` の `allowed_origins` に front の URL を入れ、`image_tag` も現在配備中のタグのままか確認して再 apply する（§3.5 のチェック。認識が有効なら recognition も含める。個別イメージを指定している場合は `front_image` / `backend_image` / `recognition_image` を維持する）。`allowed_origins` が空、または `image_tag` が違うまま apply すると、CORS と配備済みイメージが巻き戻る。
 
 ```bash
 terraform apply
