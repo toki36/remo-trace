@@ -141,13 +141,13 @@ printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key
 RELAY_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
 
-# HMAC の kid 一覧（security §2.1）。{"kid": "secret"} の JSON。値は画面に出さない。
-# 複数 kid を持つので、初期は1件でも、ローテーション時は既存の JSON に追記する（§6.7）。
-read -rsp "kid (例 k1): " RECOGNITION_KID; echo
-RECOGNITION_KID_SECRET="$(openssl rand -hex 32)"
-printf '{"%s":"%s"}' "${RECOGNITION_KID}" "${RECOGNITION_KID_SECRET}" > recognition-keys.json
-gcloud secrets versions add recognition-ingest-keys --data-file=recognition-keys.json
-rm -f recognition-keys.json
+# HMAC の kid 一覧（security §2.1）。kid は小文字英数字 1〜16 文字（例 k1）。
+# 秘密は画面に出さず、権限 600 の recognition-token-secret-<kid>.txt に書く。
+# 前提: infra の terraform apply で recognition-ingest-keys が作成済み。
+bash scripts/cloud/register-recognition-keys.sh --kid k1
+# 表示されたファイルの中身（改行なし）を、家の CLOUD_TOKEN_SECRET に設定する。
+# 家へ渡したら削除する。
+rm -f recognition-token-secret-k1.txt
 
 SESSION_SECRET="$(openssl rand -hex 32)"
 printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
@@ -162,6 +162,8 @@ printf '%s' "${TUYA_ACCESS_ID}" | gcloud secrets versions add tuya-access-id --d
 read -rsp "Tuya secret key: " TUYA_SECRET_KEY; echo
 printf '%s' "${TUYA_SECRET_KEY}" | gcloud secrets versions add tuya-secret-key --data-file=-
 ```
+
+HMAC 鍵の追加・確認の詳細は [scripts/cloud/README.md](../scripts/cloud/README.md)。別プロジェクトでは、登録と確認の両方に `--project <ID>` を付ける。
 
 確認:
 
@@ -525,24 +527,37 @@ home-camera
 
 #### 現行を残したまま次期 kid を追加する
 
-1. 現在の一覧を手元に取り、**値を表示しない**まま次期 kid を追記する（例: `k1` を残して `k2` を足す）。
+1. 次期 kid を追記する（例: `k1` を残して `k2` を足す）。スクリプトが kid を検証し、最新の一覧に追記して、秘密を権限 600 のファイルに書く。値は画面に出ない。
 
    ```bash
+   bash scripts/cloud/register-recognition-keys.sh --kid k2 --add
+   bash scripts/cloud/register-recognition-keys.sh --verify --kid k2
+   ```
+
+   別プロジェクトでは、登録と確認の両方に `--project <ID>` を付ける。詳細は [scripts/cloud/README.md](../scripts/cloud/README.md)。
+
+2. 認識に反映する。設計では最大 60 秒で読み直すが、**ボリュームの反映遅延は未確認**。急ぐ場合は **Deploy app** で新しいリビジョンを作る（`RECOGNITION_ENABLED=true`）。
+3. 家のカメラ中継を次期 kid に切り替える。`CLOUD_TOKEN_KID=k2` とし、`CLOUD_TOKEN_SECRET` には `recognition-token-secret-k2.txt` の中身（改行なし）を設定する。設定後にファイルを削除する。接続ログで成功を確認する。
+4. 旧 kid を一覧から外す。失効には専用オプションが無いため、最新の一覧を手元に取り、旧 kid を外して新しい版を追加する。**値を表示せず、`umask 077`・権限 600・末尾改行なし**で扱う。
+
+   ```bash
+   umask 077
    gcloud secrets versions access latest --secret=recognition-ingest-keys > keys.json
-   # エディタで {"k1":"...","k2":"..."} にする。値は画面・チャットに出さない
+   chmod 600 keys.json
+   # エディタで旧 kid（k1）を外す。値は画面・チャットに出さない。末尾改行を入れない
    gcloud secrets versions add recognition-ingest-keys --data-file=keys.json
    rm -f keys.json
    ```
 
-2. 認識に反映する。設計では最大 60 秒で読み直すが、**ボリュームの反映遅延は未確認**。急ぐ場合は **Deploy app** で新しいリビジョンを作る（`RECOGNITION_ENABLED=true`）。
-3. 家のカメラ中継を次期 kid に切り替える（#232 の設定。旧 `CLOUD_API_KEY` からの移行手順に従う）。接続ログで成功を確認する。
-4. 旧 kid を一覧から外す（同じく新しい版を追加）。新しい接続は 401、既存の接続は最大 60 秒の再確認で 4401 になる。
+   手作業では、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。追加と確認はスクリプトを推奨する。
+
 5. 確認: 次期 kid で接続できる、旧 kid の新規接続が 401、旧 kid の既存接続が 4401 で閉じる（Cloud Run のログ）。
 
 #### ロールバック（旧 kid を再度有効にする）
 
-- 一覧の JSON に旧 kid を戻して新しい版を追加し、家のカメラ中継も旧 kid に戻す。反映は新しいインスタンス、または最大 60 秒（未確認）。
-- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らないため、JSON も戻す。
+- 旧 kid を再度有効にする場合も、`bash scripts/cloud/register-recognition-keys.sh --kid k1 --add` で新しい秘密を発行し、`--verify --kid k1` で確認する。家の `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` もその新しい値に更新する（失効前の秘密は使わない）。
+- 一覧を手作業で編集する場合は、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。
+- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らないため、鍵一覧も同じ状態に戻す。
 - 旧 kid の secret は Secret Manager の版履歴に残る（確認するときも値を画面に出さない）。
 
 ### 6.8 旧 X-API-Key からの移行（#232）
