@@ -328,7 +328,9 @@ deploy は次を行う。
 Actions → **Start / Stop app** → Run workflow → `action: stop` → `production` の承認。
 
 - Cloud SQL を停止する（`activationPolicy=NEVER`）。
-- Cloud Run を最小 0 にする（サービスは残す）。認識サービスも対象（無い場合は skip）。
+- Cloud Run を最小 0 にする（サービスは残す）。
+
+Cloud SQL の起動・停止は **Start / Stop app** が行い、Terraform は `activation_policy` を管理しない（`infra/sql.tf` の `ignore_changes`）。`terraform apply` しても夜間停止の `NEVER` は `ALWAYS` に戻らない。認識サービスも対象（無い場合は skip）。
 - 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
 
 ### 5.2 夜間の自動停止

@@ -8,6 +8,12 @@ resource "google_sql_database_instance" "main" {
 
   depends_on = [google_service_networking_connection.private_services]
 
+  # 起動・停止は Start / Stop app（gcloud）が行う。Terraform は activation_policy を
+  # 管理しない（apply で夜間停止の NEVER を既定の ALWAYS に戻さない）。#278
+  lifecycle {
+    ignore_changes = [settings[0].activation_policy]
+  }
+
   settings {
     # 新規インスタンスの既定は ENTERPRISE_PLUS で、db-f1-micro は使えない。
     # 設計・費用（docs/cloud-architecture.md §4.2/§8）に合わせて ENTERPRISE を明示する。
