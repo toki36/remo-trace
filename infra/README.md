@@ -165,6 +165,8 @@ terraform plan    # 差分を確認（担当は実行しない）
 terraform apply   # 軍曹が実行
 ```
 
+**再 apply の注意**: `image_tag` に現在配備中のタグを入れる（または `front_image` / `backend_image` を明示する）。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。`allowed_origins` も空のまま apply しない（backend の CORS が空になる）。現在値は `gcloud run services describe remo-trace-front --format='value(spec.template.spec.containers[0].image)'` と `--format='value(status.url)'` で確認する。
+
 ### 5. front の URL を CORS に反映
 
 `terraform output front_url` を確認し、`allowed_origins` に入れて再 apply する（deploy workflow でも更新される）。

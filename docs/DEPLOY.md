@@ -225,10 +225,24 @@ docker push "${REPO}/front:latest"
 
 ### 3.5 全体を apply
 
-Secret の値・イメージ・実行用 SA の権限がそろってから作る。
+Secret の値・イメージ・実行用 SA の権限がそろってから作る。**apply の前に、現在の配備を巻き戻さないことを確認する。**
+
+- [ ] `image_tag` に、初回は §3.4 で push したタグ（例 `latest`）、deploy 後の再 apply では**現在配備中のタグ**を入れる（または `front_image` / `backend_image` を明示する）。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。
+- [ ] `allowed_origins` に現在の front URL を入れる。初回は front がまだ無いので空でよい（§3.7 で入れて再 apply する）。**2回目以降**は空のまま apply すると、backend の CORS 許可が空になる。
+
+現在のイメージと front URL を調べる例:
 
 ```bash
-terraform plan     # 差分を見る
+gcloud run services describe remo-trace-front --region asia-northeast1 \
+  --format='value(spec.template.spec.containers[0].image)'
+gcloud run services describe remo-trace-backend --region asia-northeast1 \
+  --format='value(spec.template.spec.containers[0].image)'
+gcloud run services describe remo-trace-front --region asia-northeast1 \
+  --format='value(status.url)'
+```
+
+```bash
+terraform plan     # 差分を見る（イメージが :latest や CORS 空に戻っていないか）
 terraform apply
 ```
 
@@ -253,7 +267,7 @@ terraform output cloud_sql_connection_name
 terraform output front_url
 ```
 
-`terraform.tfvars` の `allowed_origins` に front の URL を入れて再 apply する。
+`terraform.tfvars` の `allowed_origins` に front の URL を入れ、`image_tag` も現在配備中のタグのままか確認して再 apply する（§3.5 のチェック）。`allowed_origins` が空、または `image_tag` が違うまま apply すると、CORS と配備済みイメージが巻き戻る。
 
 ```bash
 terraform apply
