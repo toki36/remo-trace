@@ -59,6 +59,8 @@ resource "google_project_iam_custom_role" "stop" {
     "run.services.get",
     "run.services.update",
     "run.operations.get",
+    # gcloud run services update --min-instances=0 が既存リビジョンを参照するため。
+    "run.revisions.list",
   ]
 }
 
