@@ -331,6 +331,8 @@ Actions → **Start / Stop app** → Run workflow → `action: stop` → `produc
 - Cloud Run を最小 0 にする（サービスは残す）。認識サービスも対象（無い場合は skip）。
 - 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
 
+停止用 SA には、Cloud Run の min-instances 更新がイメージを参照するため、**images リポジトリ限定**の `roles/artifactregistry.reader` が付く。Terraform の `_iam_member` は非 authoritative で、手動で付けた同じ role と衝突しない。
+
 ### 5.2 夜間の自動停止
 
 毎日 **23:00 JST**（cron は UTC で `0 14 * * *`）に `production-nightly`（承認なし）で停止する。夜間停止を止める場合は、この workflow の schedule を外す（手動の start / stop は残す）。**朝の自動起動は無い。** 夜間停止のあとは、軍曹が `start` を押す（または Deploy app を実行する）まで DB は止まったままになる。
