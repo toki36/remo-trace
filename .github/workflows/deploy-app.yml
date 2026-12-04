@@ -58,6 +58,7 @@ env:
   RECOGNITION_ENABLED: ${{ vars.RECOGNITION_ENABLED || 'false' }}
   RECOGNITION_CPU: ${{ vars.RECOGNITION_CPU || '2' }}
   RECOGNITION_MEMORY: ${{ vars.RECOGNITION_MEMORY || '4Gi' }}
+  RECOGNITION_TIMEOUT_SECONDS: ${{ vars.RECOGNITION_TIMEOUT_SECONDS || '3600' }}
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
@@ -78,6 +79,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate recognition settings
+        if: env.RECOGNITION_ENABLED == 'true'
+        run: |
+          set -euo pipefail
+          if ! [[ "${RECOGNITION_TIMEOUT_SECONDS}" =~ ^[0-9]{1,4}$ ]]; then
+            echo "::error::RECOGNITION_TIMEOUT_SECONDS must be an integer between 1 and 3600"
+            exit 1
+          fi
+          if (( 10#${RECOGNITION_TIMEOUT_SECONDS} < 1 || 10#${RECOGNITION_TIMEOUT_SECONDS} > 3600 )); then
+            echo "::error::RECOGNITION_TIMEOUT_SECONDS must be between 1 and 3600"
+            exit 1
+          fi
 
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         uses: google-github-actions/auth@v2
@@ -290,7 +304,7 @@ jobs:
             --update-secrets "${secret_vars}" \
             "${remove_secret_args[@]}" \
             --update-env-vars "${env_vars}" \
-            --timeout 3600 \
+            --timeout "${RECOGNITION_TIMEOUT_SECONDS}" \
             --concurrency 1 \
             --min-instances 0 \
             --max-instances 1 \
