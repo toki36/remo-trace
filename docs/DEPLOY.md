@@ -655,15 +655,15 @@ gcloud run services logs read remo-trace-recognition \
 - **Action** 列が紐づけた操作（例: プラグA オン）。
 - **Camera** 列が「クラウド認識」（API は `cameraName`）。
 
-失敗し、Camera 列が `cloud-camera` のまま（名前が出ない）ときは、camera_id が**未登録**か、**登録済みだが無効**のどちらか。backend は `cameras` の行の有無と `is_enabled` の両方を見て、どちらも同じ `camera is not registered or enabled` で拒否する。次の順で切り分ける。
+失敗したときは、まずログの行を開き（Log Detail）、**Error Message** が `camera is not registered or enabled` であることを確認する。このエラーのときだけ、次の順で切り分ける（他のエラーでは行わない）。
 
-1. 登録状態を確認する。front の proxy にログインしたブラウザの開発者ツール（Console）で次を実行し、`cloud-camera` の `isEnabled` を見る（API は `GET /api/cameras`）。
+1. 対象イベントの **Camera** が `cloud-camera` であること、`GET /api/cameras` が 200 で返ることを確認する。前回の検出ではなく、いま送った検出の Event ID・時刻が最新のログに出ていることも確認する。front の proxy にログインしたブラウザの開発者ツール（Console）で次を実行し、`cameras` に対象 ID があるか、`isEnabled` を見る。
 
    ```js
    await (await fetch("/api/cameras")).json()
    ```
 
-2. `cloud-camera` の行が無い: 登録する。DB に接続できる手段（Cloud SQL Studio など）で次を実行するか、新しい migration を追加する。
+2. 対象 ID の行が無い場合: 既定 `cloud-camera` なら、まず backend を配備し、起動時に migration 010 が適用されたことを確認する（通常の手順）。それでも無い場合、または既定以外の ID の場合だけ、対象 ID を登録する。DB に接続できる手段（Cloud SQL Studio など）で下の SQL を実行するか、新しい migration を追加する（下の SQL は `cloud-camera` の例。別 ID は読み替える）。
 
    ```sql
    INSERT INTO cameras (id, name, location)
@@ -671,13 +671,21 @@ gcloud run services logs read remo-trace-recognition \
    ON CONFLICT (id) DO NOTHING;
    ```
 
-3. 行があり `isEnabled: false`: 有効化する。migration 010 は `ON CONFLICT (id) DO NOTHING` なので、**再実行しても既存行は有効にならない**。
+3. 行があり `isEnabled: false`: そのカメラを運用上有効にする意図がある場合だけ有効化する。**意図的に無効にしている行は変更しない。** migration 010 は `ON CONFLICT (id) DO NOTHING` なので、再実行しても既存行は有効にならない。
 
    ```sql
    UPDATE cameras SET is_enabled = true WHERE id = 'cloud-camera';
    ```
 
-4. 行があり `isEnabled: true`: migration 010 が未適用か、backend が別の DB を見ている可能性がある。backend の起動ログ（migration の適用）と `schema_migrations` を確認する。
+4. 行があり `isEnabled: true`: 同じ backend・同じ ID なら camera の検査は通る（migration 010 の適用履歴には依存しない）。まだ拒否される場合は、認識が実際に送っている `CAMERA_ID` と送信先 `GO_API_URL` を確認し、手順1で確認した ID・backend と照合する（別の backend や別の CAMERA_ID に送っている可能性）。値は最後に deploy / apply した方が反映されるので、GitHub vars と Terraform の設定も確認する。
+
+   ```bash
+   gcloud run services describe remo-trace-recognition --region asia-northeast1 --format=json \
+     | jq -r '.. | objects | select(.name? == "CAMERA_ID" or .name? == "GO_API_URL") | "\(.name)=\(.value)"'
+   gcloud run services describe remo-trace-backend --region asia-northeast1 --format='value(status.url)'
+   ```
+
+    `GO_API_URL` のホスト部分が backend の URL と同じで、`CAMERA_ID` が対象 ID と同じかを確認する。
 
 motion_name や Action が空のときは、モーションの紐づけ（画面の設定）を確認する。検出の通しは §6.4 のカメラ中継を起動して行う。
 
@@ -931,7 +939,7 @@ backend も同様。
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
 | クラウド認識に接続できない | §6.9（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
-| クラウド認識の検出がすべて「失敗」（`camera is not registered or enabled`） | Camera 列が `cloud-camera` のままなら、未登録か登録済みで無効。§6.3 の手順で `GET /api/cameras` の `isEnabled` を確認し、行が無ければ追加、`false` なら有効化する。migration 010 の再実行では無効は直らない |
+| クラウド認識の検出が「失敗」で Error Message が `camera is not registered or enabled` | まず対象イベントの Error Message・Camera を確認する。`GET /api/cameras` が 200 で対象 ID が無ければ未登録、`isEnabled: false` なら運用上有効にする場合だけ UPDATE する。既定 `cloud-camera` が無いときの通常手順は backend の配備と migration 010 の適用確認。行が有効なのに拒否される場合は、認識の `CAMERA_ID` / `GO_API_URL` と照合する（§6.3） |
 
 ## 10. 確認状況
 
