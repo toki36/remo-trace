@@ -770,15 +770,18 @@ home-camera
 
 4. **停止後の復帰**: 夜間の自動停止（23:00 JST）と手動 `stop` は backend を min 0 にする（max は変えない）。手動 `start` は Cloud SQL だけを起動する。展示中に停止したあとは、次の順で戻す。
 
-   1. Cloud SQL を起動し、`RUNNABLE` を待つ。**Start / Stop app** の `action: start`、または次を実行する。
+   1. Cloud SQL を起動し、`activationPolicy=ALWAYS` かつ `state=RUNNABLE` を待つ。**Start / Stop app** の `action: start`、または次を実行する。
 
       ```bash
-      gcloud sql instances patch <INSTANCE> --activation-policy=ALWAYS --quiet
-      gcloud sql instances describe <INSTANCE> \
-        --format='value(settings.activationPolicy,state)'   # ALWAYS / RUNNABLE を確認
+      CLOUD_SQL_INSTANCE="remo-trace-db"
+      gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --quiet
+      gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
+        --format='value(settings.activationPolicy,state)'   # ALWAYS かつ RUNNABLE を確認
       ```
 
-   2. backend を 1 / 1 に戻す。**Deploy app**（GitHub vars 1 / 1）は DB の起動も待つため、これ1回でもよい。Cloud Run だけを戻す場合は、DB が `RUNNABLE` になってから次を実行する。
+      停止中でも `state` は `RUNNABLE` のことがあるため、`activationPolicy` も見る。
+
+   2. backend を 1 / 1 に戻す。**Deploy app**（GitHub vars 1 / 1）は DB の起動も待つため、これ1回でもよい。Cloud Run だけを戻す場合は、DB が `activationPolicy=ALWAYS` かつ `state=RUNNABLE` になってから次を実行する。
 
       ```bash
       gcloud run services update remo-trace-backend --region asia-northeast1 \
