@@ -24,6 +24,8 @@ export interface ApplianceSwitchState {
 export interface UseApplianceStateResult {
   data: ApplianceState | undefined;
   isLoading: boolean;
+  isError: boolean;
+  error: Error | null;
   /** 最後にフェッチが完了した時刻 (ms epoch)。値が変わるたび invalidate / 再フェッチを検知できる。 */
   dataUpdatedAt: number;
 }
@@ -49,6 +51,8 @@ export function useApplianceState(applianceId: string | undefined): UseAppliance
   return {
     data: query.data,
     isLoading: query.isLoading,
+    isError: query.isError,
+    error: query.error instanceof Error ? query.error : null,
     dataUpdatedAt: query.dataUpdatedAt,
   };
 }

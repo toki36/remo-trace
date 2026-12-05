@@ -6,7 +6,6 @@ import {
   Space,
   Switch,
   Table,
-  Tag,
   Typography,
   message,
 } from "antd";
@@ -21,6 +20,7 @@ import {
   useUpdateBinding,
 } from "~/hooks/useBindings";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
+import { ApplianceStatusTag } from "~/components/appliance/ApplianceStatusTag";
 import { getMotionClip, MotionThumb } from "~/components/motion-preview";
 import { NewMotionModal } from "../components/dashboard/NewMotionModal";
 import type { MotionBinding, Appliance, Motion, Action } from "~/types/backendApi";
@@ -69,7 +69,9 @@ export function BindingsPage() {
       title: "Status",
       key: "status",
       width: 120,
-      render: () => <Tag color="success">オンライン</Tag>,
+      render: (_: unknown, record: Appliance) => (
+        <ApplianceStatusTag applianceId={record.id} />
+      ),
     },
   ];
 
