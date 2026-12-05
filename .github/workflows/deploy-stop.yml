@@ -208,13 +208,16 @@ jobs:
           }
           read_operation() {
             gcloud sql operations describe "${operation}" \
-              --format='value(status,error.code,error.message)' 2>/dev/null
+              --format=json 2>/dev/null
           }
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "::error::jq is required to read the Cloud SQL operation errors"
+            exit 1
+          fi
           policy=""
           state=""
           op_status=""
-          op_error_code=""
-          op_error_message=""
+          op_error=""
           operation_succeeded=false
           attempt=0
           deadline=$(( SECONDS + 1200 ))
@@ -223,13 +226,23 @@ jobs:
             read_values="$(read_sql)"
             policy="$(echo "${read_values}" | awk '{print $1}')"
             state="$(echo "${read_values}" | awk '{print $2}')"
-            if ! operation_values="$(read_operation)"; then
+            if ! operation_json="$(read_operation)"; then
               echo "::error::failed to describe Cloud SQL operation ${operation}"
               exit 1
             fi
-            IFS=$'\t' read -r op_status op_error_code op_error_message <<< "${operation_values}"
+            # Cloud SQL の操作エラーは error.errors[] に入る（code と message）。
+            op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
+            op_error="$(printf '%s' "${operation_json}" | jq -r '
+              . as $op
+              | [ $op.error.errors[]?
+                  | ((.code // "") + (if (.message // "") != "" then ": " + .message else "" end)) ]
+              | if length > 0 then join("; ")
+                elif ($op.error.message // "") != "" then ((($op.error.code // "") + ": " + $op.error.message) | ltrimstr(": "))
+                elif ($op.error.code // "") != "" then $op.error.code
+                else "" end
+            ')"
             operation_succeeded=false
-            if [ "${op_status}" = "DONE" ] && [ -z "${op_error_code}" ] && [ -z "${op_error_message}" ]; then
+            if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ]; then
               operation_succeeded=true
             fi
             if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ] \
@@ -237,24 +250,23 @@ jobs:
               break
             fi
             # エラー付き DONE は待っても変わらないので、すぐ失敗させる。
-            if [ "${op_status}" = "DONE" ] \
-              && { [ -n "${op_error_code}" ] || [ -n "${op_error_message}" ]; }; then
+            if [ "${op_status}" = "DONE" ] && [ -n "${op_error}" ]; then
               break
             fi
-            echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${op_status} error=${op_error_code}${op_error_message:+: ${op_error_message}}) attempt=${attempt} remaining=$(( deadline - SECONDS ))s"
+            echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${op_status} error=${op_error}) attempt=${attempt} remaining=$(( deadline - SECONDS ))s"
             sleep 10
           done
           if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ] \
             || [ "${operation_succeeded}" != true ]; then
-            if [ -n "${op_error_code}${op_error_message}" ]; then
-              echo "::error::Cloud SQL start operation ${operation} failed (status=${op_status} error=${op_error_code}: ${op_error_message})."
+            if [ -n "${op_error}" ]; then
+              echo "::error::Cloud SQL start operation ${operation} failed (status=${op_status} error=${op_error})."
             elif [ "${op_status}" != "DONE" ]; then
               echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} is not ready within 20 minutes (policy=${policy} state=${state} operation=${operation} status=${op_status}). The start operation may still be running."
             else
               echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} is not ready within 20 minutes (policy=${policy} state=${state} operation=${operation} status=${op_status}). The operation finished but the instance is not RUNNABLE."
             fi
-            echo "check the operation:"
-            echo "  gcloud sql operations describe ${operation} --format='value(status,error.code,error.message)'"
+            echo "check the operation (errors are in error.errors[]):"
+            echo "  gcloud sql operations describe ${operation} --format=json"
             echo "check the instance:"
             echo "  gcloud sql instances describe ${CLOUD_SQL_INSTANCE} --format='value(settings.activationPolicy,state)'"
             exit 1
