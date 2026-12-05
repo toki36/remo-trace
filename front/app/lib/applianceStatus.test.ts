@@ -106,6 +106,21 @@ describe("resolveApplianceStatus", () => {
     );
   });
 
+  it("shows 不明 when all listed switches are online but a top-level error exists", () => {
+    const base = state({ online: false, switchCode: "", value: null, source: "tuya" });
+    const mixed = {
+      ...base,
+      error: "resolve device failed",
+      states: [
+        { switchCode: "switch_1", online: true, value: true, source: "tuya" },
+      ],
+    };
+    assert.equal(
+      resolveApplianceStatus({ state: mixed, isLoading: false, isError: false }).label,
+      "不明",
+    );
+  });
+
   it("prioritizes a confirmed offline switch over an error in another switch", () => {
     const base = state({ online: false, switchCode: "", value: null, source: "mixed" });
     const mixed = {

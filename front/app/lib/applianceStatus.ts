@@ -44,11 +44,15 @@ export function resolveApplianceStatus({
     if (known.some((item) => !item.online)) {
       return { label: "オフライン", color: "error" };
     }
+    // オンラインの項目だけでも、トップレベルにエラーがあれば状態は確定しない。
+    if (state.error) {
+      return { ...UNKNOWN, detail: state.error };
+    }
     if (
       known.length === 0 ||
       known.length !== state.states.length
     ) {
-      return { ...UNKNOWN, detail: state.error };
+      return UNKNOWN;
     }
     return { label: "オンライン", color: "success" };
   }
