@@ -26,6 +26,9 @@ func TestLoadDryRunDefaults(t *testing.T) {
 	if cfg.IR.ControllerID != "main-ir" || cfg.IR.RequestTimeout != 3*time.Second || cfg.IR.LearningTimeout != 30*time.Second {
 		t.Fatalf("unexpected IR defaults: %+v", cfg.IR)
 	}
+	if cfg.IR.RelayMode {
+		t.Fatal("IR_RELAY_MODE should default to false")
+	}
 }
 
 func TestLoadRequiresTuyaCredentialsOutsideDryRun(t *testing.T) {
@@ -69,6 +72,33 @@ func TestLoadIRControllerConfiguration(t *testing.T) {
 	}
 }
 
+func TestLoadIRRelayModeAllowsNoController(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("IR_RELAY_MODE", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.IR.RelayMode || cfg.IR.BaseURL != "" || cfg.IR.APIKey != "" {
+		t.Fatalf("unexpected relay configuration: %+v", cfg.IR)
+	}
+}
+
+func TestLoadRejectsIRRelayModeWithURL(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("IR_RELAY_MODE", "true")
+	t.Setenv("IR_CONTROLLER_URL", "http://192.168.1.50")
+	t.Setenv("IR_CONTROLLER_API_KEY", "secret")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "IR_RELAY_MODE") {
+		t.Fatalf("Load() error = %v, want relay/url conflict", err)
+	}
+}
+
 func TestLoadRequiresIRAPIKeyWhenURLIsSet(t *testing.T) {
 	clearEnvironment(t)
 	t.Setenv("TUYA_DRY_RUN", "true")
@@ -87,7 +117,7 @@ func clearEnvironment(t *testing.T) {
 		"TUYA_ACCESS_ID", "TUYA_SECRET_KEY", "TUYA_REGION", "TUYA_DEBUG", "TUYA_DRY_RUN",
 		"PLUG_A_ID", "PLUG_B_ID", "PLUG_C_ID",
 		"IR_CONTROLLER_ID", "IR_CONTROLLER_URL", "IR_CONTROLLER_API_KEY",
-		"IR_REQUEST_TIMEOUT_MS", "IR_LEARNING_TIMEOUT_SECONDS",
+		"IR_RELAY_MODE", "IR_REQUEST_TIMEOUT_MS", "IR_LEARNING_TIMEOUT_SECONDS",
 	} {
 		t.Setenv(key, "")
 	}

@@ -62,6 +62,7 @@ env:
   RECOGNITION_TIMEOUT_SECONDS: ${{ vars.RECOGNITION_TIMEOUT_SECONDS || '3600' }}
   BACKEND_MIN_INSTANCES: ${{ vars.BACKEND_MIN_INSTANCES || '0' }}
   BACKEND_MAX_INSTANCES: ${{ vars.BACKEND_MAX_INSTANCES || '3' }}
+  IR_RELAY_MODE: ${{ vars.IR_RELAY_MODE || 'true' }}
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
@@ -107,6 +108,13 @@ jobs:
             echo "::error::BACKEND_MIN_INSTANCES must be less than or equal to BACKEND_MAX_INSTANCES"
             exit 1
           fi
+          case "${IR_RELAY_MODE}" in
+            true|false) ;;
+            *)
+              echo "::error::IR_RELAY_MODE must be true or false"
+              exit 1
+              ;;
+          esac
 
       - name: Validate recognition settings
         if: env.RECOGNITION_ENABLED == 'true'
@@ -216,7 +224,7 @@ jobs:
               exit 1
               ;;
           esac
-          env_vars="TUYA_DRY_RUN=${tuya_dry_run_value},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
+          env_vars="TUYA_DRY_RUN=${tuya_dry_run_value},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true,IR_RELAY_MODE=${IR_RELAY_MODE}"
           # 実機の Tuya プラグ device ID（#292）。空なら渡さない（Terraform 側で
           # 設定した値を消さないよう、--remove-env-vars は使わない）。
           # backend と同じ形式（英数字・_・-）だけを受け付け、不正値は値を出さず

@@ -75,6 +75,7 @@
    | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
    | `RECOGNITION_TIMEOUT_SECONDS` | Terraform の `recognition_timeout_seconds` と同じ値（1〜3600、既定 `3600`） |
    | `BACKEND_MIN_INSTANCES` / `BACKEND_MAX_INSTANCES` | backend の台数（既定 `0` / `3`）。展示中は `1` / `1`、展示後は `0` / `3` に戻す（§6.10） |
+   | `IR_RELAY_MODE` | `true`（クラウドは home-relay 経由。ローカルで直接送る場合だけ `false`。§6.11） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -849,6 +850,15 @@ home-camera
 
 - 画面のログ再取得は 5 秒のまま。リビジョン切替中は旧新が並び、SSE が届かない場合があるため、その間の遅れを約 5 秒に抑える保険です。**表示の最大時間を保証するものではありません。**
 - Cloud Run の上限はリビジョンごとです。旧リビジョンが最大 3 台のまま切り替えると、一時的に合計 4 台になり得ます。
+
+### 6.11 赤外線（ESP32 IR）を home-relay 経由にする
+
+クラウドの backend は家の ESP32 IR に直接届かないため、既定で `IR_RELAY_MODE=true` にする。このとき ESP32 IR の命令は backend のキューに保存され、home-relay が取得して送信する。`IR_CONTROLLER_URL` / `IR_CONTROLLER_API_KEY` は不要（クラウドに赤外線の鍵を置かない）。
+
+- Terraform: `ir_relay_mode = true`（既定）。GitHub vars: `IR_RELAY_MODE=true`（未設定時 `true`）。**Deploy app** が backend に渡す。
+- ローカルで直接送る場合だけ `IR_RELAY_MODE=false` と `IR_CONTROLLER_URL` / `IR_CONTROLLER_API_KEY` を設定する（従来どおり）。
+- 確認: 画面の赤外線状態が「クラウドからは直接使えません（home-relay 経由）」と出る（赤い not configured ではない）。IR ボタンを実行すると操作ログが成功になり、home-relay が動いていれば `POST /api/relay/ir/commands/claim` で命令が取れる。
+- 中継役が動いていないとキューに溜まる。画面が成功でも実際には送信されないため、home-relay の稼働と送信結果を確認する。
 
 ## 7. 費用の注意
 

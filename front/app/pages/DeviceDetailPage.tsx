@@ -25,7 +25,7 @@ import { useActions } from "~/hooks/useActions";
 import { useMotions } from "~/hooks/useMotions";
 import { useExecuteAction } from "~/hooks/useExecuteAction";
 import { useApplianceState } from "~/hooks/useApplianceState";
-import { useTestIR } from "~/hooks/useIRController";
+import { useIRHealth, useTestIR } from "~/hooks/useIRController";
 import { queryKeys } from "~/hooks/queryKeys";
 import { IRControllerStatus } from "~/components/ir/IRControllerStatus";
 import { IRActionButtonGrid } from "~/components/ir/IRActionButtonGrid";
@@ -460,6 +460,8 @@ function IRManualControl({
   onLearn: () => void;
 }) {
   const testIR = useTestIR();
+  const irHealth = useIRHealth(applianceId);
+  const relayOnly = irHealth.data?.relayMode === true;
   const [testing, setTesting] = useState(false);
 
   const handleTest = async () => {
@@ -484,10 +486,23 @@ function IRManualControl({
           <Text type="secondary" style={{ fontSize: 12 }}>
             登録済みの赤外線ボタン
           </Text>
-          <Button size="small" loading={testing} onClick={handleTest}>
+          <Button
+            size="small"
+            loading={testing}
+            disabled={relayOnly}
+            title={relayOnly ? "クラウドから直接は使えません（home-relay 経由）" : undefined}
+            onClick={handleTest}
+          >
             LEDテスト
           </Button>
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={onLearn}>
+          <Button
+            type="primary"
+            size="small"
+            icon={<PlusOutlined />}
+            disabled={relayOnly}
+            title={relayOnly ? "クラウドから直接は使えません（home-relay 経由）" : undefined}
+            onClick={onLearn}
+          >
             ボタンを登録
           </Button>
         </Space>

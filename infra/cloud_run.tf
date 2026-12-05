@@ -122,6 +122,11 @@ resource "google_cloud_run_v2_service" "backend" {
         value = var.tuya_dry_run ? "true" : "false"
       }
 
+      env {
+        name  = "IR_RELAY_MODE"
+        value = var.ir_relay_mode ? "true" : "false"
+      }
+
       # 実機の Tuya プラグ device ID（#292）。未設定の項目は env を作らない。
       dynamic "env" {
         for_each = local.plug_device_env

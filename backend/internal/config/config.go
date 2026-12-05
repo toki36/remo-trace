@@ -48,7 +48,10 @@ type TuyaConfig struct {
 }
 
 type IRConfig struct {
-	ControllerID    string
+	ControllerID string
+	// RelayMode が true なら、ESP32 IR の命令は常に home-relay のキューへ
+	// 保存し、backend からは直接送らない。URL / 鍵は不要。
+	RelayMode       bool
 	BaseURL         string
 	APIKey          string
 	RequestTimeout  time.Duration
@@ -91,6 +94,10 @@ func Load() (Config, error) {
 	}
 	if irLearningTimeoutSeconds < 5 || irLearningTimeoutSeconds > 120 {
 		return Config{}, errors.New("IR_LEARNING_TIMEOUT_SECONDS must be between 5 and 120")
+	}
+	irRelayMode, err := boolValue("IR_RELAY_MODE", false)
+	if err != nil {
+		return Config{}, err
 	}
 	authRequired, err := boolValue("AUTH_REQUIRED", false)
 	if err != nil {
@@ -138,6 +145,7 @@ func Load() (Config, error) {
 		},
 		IR: IRConfig{
 			ControllerID:    value("IR_CONTROLLER_ID", "main-ir"),
+			RelayMode:       irRelayMode,
 			BaseURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("IR_CONTROLLER_URL")), "/"),
 			APIKey:          strings.TrimSpace(os.Getenv("IR_CONTROLLER_API_KEY")),
 			RequestTimeout:  time.Duration(irRequestTimeoutMS) * time.Millisecond,
@@ -171,7 +179,10 @@ func Load() (Config, error) {
 	if !controllerIDPattern.MatchString(cfg.IR.ControllerID) {
 		return Config{}, errors.New("IR_CONTROLLER_ID may contain only letters, numbers, underscores, and hyphens")
 	}
-	if cfg.IR.BaseURL != "" {
+	if cfg.IR.RelayMode && cfg.IR.BaseURL != "" {
+		return Config{}, errors.New("IR_RELAY_MODE=true cannot be combined with IR_CONTROLLER_URL")
+	}
+	if !cfg.IR.RelayMode && cfg.IR.BaseURL != "" {
 		parsed, err := url.Parse(cfg.IR.BaseURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
 			return Config{}, errors.New("IR_CONTROLLER_URL must be an absolute http or https URL without user information")

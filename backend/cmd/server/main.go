@@ -88,7 +88,7 @@ func run(logger *slog.Logger) error {
 	registry := executor.NewRegistry(tuyaExecutor, irExecutor)
 	logHub := events.NewLogHub()
 	defer logHub.Close()
-	appService := service.New(repository, registry, cfg.Cooldown, logHub)
+	appService := service.New(repository, registry, cfg.Cooldown, logHub, service.WithIRRelayMode(cfg.IR.RelayMode))
 	e := api.NewWithAuth(repository, appService, logger, cfg.AllowedOrigins, logHub, api.AuthOptions{
 		Password:       cfg.Auth.Password,
 		SessionSecret:  cfg.Auth.SessionSecret,
@@ -106,6 +106,7 @@ func run(logger *slog.Logger) error {
 			"tuya_dry_run", cfg.Tuya.DryRun,
 			"ir_controller_id", cfg.IR.ControllerID,
 			"ir_configured", irExecutor.Configured(),
+			"ir_relay_mode", cfg.IR.RelayMode,
 			"auth_enabled", cfg.Auth.Password != "",
 			"internal_api_key_enabled", cfg.Auth.InternalAPIKey != "",
 		)
