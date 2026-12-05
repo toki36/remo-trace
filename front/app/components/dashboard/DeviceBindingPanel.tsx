@@ -7,7 +7,6 @@ import {
   Space,
   Switch,
   Table,
-  Tag,
   Typography,
 } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
@@ -22,6 +21,7 @@ import { useMotions } from "~/hooks/useMotions";
 import { useActions } from "~/hooks/useActions";
 import { useAppliances } from "~/hooks/useAppliances";
 import { NewMotionModal } from "./NewMotionModal";
+import { ApplianceStatusTag } from "~/components/appliance/ApplianceStatusTag";
 import type { MotionBinding, Appliance, Motion, Action } from "~/types/backendApi";
 
 interface BindingRow {
@@ -66,7 +66,9 @@ export function DeviceBindingPanel({
     {
       title: "Status",
       key: "status",
-      render: () => <Tag color="default">オンライン</Tag>,
+      render: (_: unknown, record: Appliance) => (
+        <ApplianceStatusTag applianceId={record.id} />
+      ),
     },
   ];
 
