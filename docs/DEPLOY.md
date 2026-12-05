@@ -650,9 +650,34 @@ gcloud run services logs read remo-trace-recognition \
 
 家のカメラ中継からジェスチャを送り、画面の操作ログで次を確認する。
 
-- ステータスが **SUCCESS**（FAILED ではない）。
-- camera が **クラウド認識**、motion_name がジェスチャ名（例: 右手上げ）、Action が紐づけた操作（例: プラグA オン）。
-- FAILED で `camera is not registered or enabled` と出る場合は、`RECOGNITION_CAMERA_ID` が cameras に無い。既定以外を使う場合は、その ID を cameras に登録する（新しい migration を追加する。既存 DB を直接書き換えない）。
+- **Status** 列が「成功」（API の `status` は `SUCCESS`）。「失敗」なら `FAILED`。
+- **Motion** 列がジェスチャ名（例: 右手上げ。API は `motionName`、空なら `motionCode`）。
+- **Action** 列が紐づけた操作（例: プラグA オン）。
+- **Camera** 列が「クラウド認識」（API は `cameraName`）。
+
+失敗し、Camera 列が `cloud-camera` のまま（名前が出ない）ときは、camera_id が**未登録**か、**登録済みだが無効**のどちらか。backend は `cameras` の行の有無と `is_enabled` の両方を見て、どちらも同じ `camera is not registered or enabled` で拒否する。次の順で切り分ける。
+
+1. 登録状態を確認する。front の proxy にログインしたブラウザの開発者ツール（Console）で次を実行し、`cloud-camera` の `isEnabled` を見る（API は `GET /api/cameras`）。
+
+   ```js
+   await (await fetch("/api/cameras")).json()
+   ```
+
+2. `cloud-camera` の行が無い: 登録する。DB に接続できる手段（Cloud SQL Studio など）で次を実行するか、新しい migration を追加する。
+
+   ```sql
+   INSERT INTO cameras (id, name, location)
+   VALUES ('cloud-camera', 'クラウド認識', 'クラウド')
+   ON CONFLICT (id) DO NOTHING;
+   ```
+
+3. 行があり `isEnabled: false`: 有効化する。migration 010 は `ON CONFLICT (id) DO NOTHING` なので、**再実行しても既存行は有効にならない**。
+
+   ```sql
+   UPDATE cameras SET is_enabled = true WHERE id = 'cloud-camera';
+   ```
+
+4. 行があり `isEnabled: true`: migration 010 が未適用か、backend が別の DB を見ている可能性がある。backend の起動ログ（migration の適用）と `schema_migrations` を確認する。
 
 motion_name や Action が空のときは、モーションの紐づけ（画面の設定）を確認する。検出の通しは §6.4 のカメラ中継を起動して行う。
 
@@ -906,7 +931,7 @@ backend も同様。
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
 | クラウド認識に接続できない | §6.9（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
-| クラウド認識の検出がすべて FAILED（`camera is not registered or enabled`） | `RECOGNITION_CAMERA_ID` が cameras に無い。既定 `cloud-camera` は migration 010 で登録済み。カスタム ID は登録する（§6.3） |
+| クラウド認識の検出がすべて「失敗」（`camera is not registered or enabled`） | Camera 列が `cloud-camera` のままなら、未登録か登録済みで無効。§6.3 の手順で `GET /api/cameras` の `isEnabled` を確認し、行が無ければ追加、`false` なら有効化する。migration 010 の再実行では無効は直らない |
 
 ## 10. 確認状況
 

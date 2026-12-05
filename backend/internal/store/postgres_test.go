@@ -140,6 +140,23 @@ func TestPostgresClaimDetectionCameraRegistration(t *testing.T) {
 		t.Fatalf("accepted log = %+v, want camera and motion names", accepted.Log)
 	}
 
+	if _, err := repository.pool.Exec(ctx, `UPDATE cameras SET is_enabled = false WHERE id = 'cloud-camera'`); err != nil {
+		t.Fatalf("disable cloud-camera: %v", err)
+	}
+	disabled, err := repository.ClaimDetection(ctx, domain.DetectionEvent{
+		EventID: "event-pg-disabled-camera", CameraID: "cloud-camera",
+		MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now,
+	}, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection(disabled) error = %v", err)
+	}
+	if disabled.Action != nil {
+		t.Fatalf("disabled claim = %+v, want no action", disabled)
+	}
+	if disabled.Log == nil || disabled.Log.Status != domain.LogFailed || disabled.Log.ErrorMessage != "camera is not registered or enabled" {
+		t.Fatalf("disabled log = %+v, want camera rejection", disabled.Log)
+	}
+
 	rejected, err := repository.ClaimDetection(ctx, domain.DetectionEvent{
 		EventID: "event-pg-unregistered-camera", CameraID: "unregistered-camera",
 		MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now,
