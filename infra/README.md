@@ -10,7 +10,7 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 |---|---|
 | `artifact_registry.tf` | Artifact Registry の Docker リポジトリ（直近 5 世代を保持し、30 日を超えた古い世代は削除） |
 | `network.tf` | Cloud SQL 用の VPC・サブネット・プライベートサービス接続（プライベート IP 用） |
-| `sql.tf` | Cloud SQL for PostgreSQL 16（Enterprise・`db-f1-micro`・SSD 10GB・単一ゾーン・自動バックアップ・プライベート IP のみ）とデータベース |
+| `sql.tf` | Cloud SQL for PostgreSQL 16（Enterprise・`db-f1-micro`・SSD 10GB・単一ゾーン・自動バックアップ・プライベート IP のみ）とデータベース。起動・停止は Start / Stop app が行い、Deploy app も停止中の DB を起動する。`activation_policy` は既存インスタンスの更新時に `ignore_changes` で変更しない（新規作成は既定の ALWAYS） |
 | `secrets.tf` | Secret Manager の秘密の「器」（`database-url` など。値は入れない） |
 | `cloud_run.tf` | Cloud Run の front / backend / recognition、実行用サービスアカウント、起動プローブ（`/healthz`）、backend の Direct VPC egress、公開設定 |
 | `budget.tf` | 月額予算と通知（金額・通貨・しきい値は変数） |
