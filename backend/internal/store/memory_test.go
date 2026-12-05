@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +47,93 @@ func TestMemoryClaimDetectionIsIdempotentAndEnforcesCooldown(t *testing.T) {
 	ready, err := repository.ClaimDetection(context.Background(), event, 5*time.Second, now.Add(5*time.Second))
 	if err != nil || ready.Action == nil {
 		t.Fatalf("ready claim = %+v, error = %v", ready, err)
+	}
+}
+
+func TestMemoryClaimDetectionAcceptsCloudCamera(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	repository := NewMemory(DefaultSeed(now))
+	if _, err := repository.CreateBinding(context.Background(), domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+
+	cameras, err := repository.ListCameras(context.Background())
+	if err != nil {
+		t.Fatalf("ListCameras() error = %v", err)
+	}
+	found := false
+	for _, camera := range cameras {
+		if camera.ID == "cloud-camera" && camera.IsEnabled {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("ListCameras() = %+v, want enabled cloud-camera", cameras)
+	}
+
+	event := domain.DetectionEvent{EventID: "event-cloud-camera", CameraID: "cloud-camera", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: .9, DetectedAt: now}
+	claim, err := repository.ClaimDetection(context.Background(), event, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection() error = %v", err)
+	}
+	if claim.Action == nil || claim.Action.ID != "action-plug-a-on" {
+		t.Fatalf("claim = %+v, want action for cloud-camera", claim)
+	}
+	if claim.Log == nil || claim.Log.CameraName != "クラウド認識" || claim.Log.MotionName != "右手上げ" {
+		t.Fatalf("claim log = %+v, want camera and motion names", claim.Log)
+	}
+}
+
+func TestMemoryClaimDetectionRejectsUnregisteredCamera(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	repository := NewMemory(DefaultSeed(now))
+	if _, err := repository.CreateBinding(context.Background(), domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+
+	event := domain.DetectionEvent{EventID: "event-unregistered-camera", CameraID: "unregistered-camera", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: .9, DetectedAt: now}
+	claim, err := repository.ClaimDetection(context.Background(), event, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection() error = %v", err)
+	}
+	if claim.Action != nil {
+		t.Fatalf("claim = %+v, want no action for unregistered camera", claim)
+	}
+	if claim.Log == nil || claim.Log.Status != domain.LogFailed || !strings.Contains(claim.Log.ErrorMessage, "not registered or enabled") {
+		t.Fatalf("claim log = %+v, want FAILED for unregistered camera", claim.Log)
+	}
+}
+
+func TestMemoryClaimDetectionRejectsDisabledCamera(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	seed := DefaultSeed(now)
+	for i := range seed.Cameras {
+		if seed.Cameras[i].ID == "cloud-camera" {
+			seed.Cameras[i].IsEnabled = false
+		}
+	}
+	repository := NewMemory(seed)
+	if _, err := repository.CreateBinding(context.Background(), domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+
+	event := domain.DetectionEvent{EventID: "event-disabled-camera", CameraID: "cloud-camera", MotionCode: "POSE_RIGHT_HAND_UP", Confidence: .9, DetectedAt: now}
+	claim, err := repository.ClaimDetection(context.Background(), event, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection() error = %v", err)
+	}
+	if claim.Action != nil {
+		t.Fatalf("claim = %+v, want no action for disabled camera", claim)
+	}
+	if claim.Log == nil || claim.Log.Status != domain.LogFailed || !strings.Contains(claim.Log.ErrorMessage, "not registered or enabled") {
+		t.Fatalf("claim log = %+v, want FAILED for disabled camera", claim.Log)
 	}
 }
 

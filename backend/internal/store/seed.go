@@ -30,6 +30,8 @@ func DefaultSeed(now time.Time) SeedData {
 		Cameras: []domain.Camera{
 			{ID: "demo-camera-1", Name: "カメラ1", Location: "デモエリア1", IsEnabled: true, CreatedAt: now},
 			{ID: "demo-camera-2", Name: "カメラ2", Location: "デモエリア2", IsEnabled: true, CreatedAt: now},
+			// クラウド認識の既定 camera_id（#298）。migrations/010 と同じ。
+			{ID: "cloud-camera", Name: "クラウド認識", Location: "クラウド", IsEnabled: true, CreatedAt: now},
 		},
 		Motions: []domain.Motion{
 			{ID: "motion-pose-right-hand-up", Code: "POSE_RIGHT_HAND_UP", Name: "右手上げ", Description: "右手首を右肩より上で0.45秒保持"},

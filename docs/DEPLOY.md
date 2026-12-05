@@ -70,7 +70,7 @@
    | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（**必須**。家の recognition・中継役は Cloud Run の IAM トークンを持たないため、backend を公開し、セッション・`X-API-Key`・`X-Relay-Token` で守る） |
    | `RECOGNITION_ENABLED` | `false`（認識をクラウドで動かすときだけ `true`。§6） |
    | `RECOGNITION_SERVICE_NAME` | `remo-trace-recognition` |
-   | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`） |
+   | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`）。既定値は migration 010 で cameras に登録済み。別の ID にする場合は cameras への登録が必要（§6.3） |
    | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。認証は HMAC トークン、移行中だけ `WS_API_KEY` も可） |
    | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
    | `RECOGNITION_TIMEOUT_SECONDS` | Terraform の `recognition_timeout_seconds` と同じ値（1〜3600、既定 `3600`） |
@@ -644,6 +644,51 @@ gcloud run services logs read remo-trace-recognition \
 
 家のカメラ中継の送信先は **`wss://<認識の URL>/ws/frames`**。Cloud Run の URL は `https://` なので、WebSocket は `wss://` に読み替える。
 
+#### クラウド認識の camera_id（#298）
+
+クラウド認識は検出イベントに `RECOGNITION_CAMERA_ID`（既定 `cloud-camera`）を付けて backend に送る。backend は cameras に無い、または無効な camera_id を `camera is not registered or enabled` で拒否する。既定の `cloud-camera` は migration 010 で登録される（backend の起動時に適用。既存のデモカメラは変更しない）。
+
+家のカメラ中継からジェスチャを送り、画面の操作ログで次を確認する。
+
+- **Status** 列が「成功」（API の `status` は `SUCCESS`）。「失敗」なら `FAILED`。
+- **Motion** 列がジェスチャ名（例: 右手上げ。API は `motionName`、空なら `motionCode`）。
+- **Action** 列が紐づけた操作（例: プラグA オン）。
+- **Camera** 列が「クラウド認識」（API は `cameraName`）。
+
+失敗したときは、まずログの行を開き（Log Detail）、**Error Message** が `camera is not registered or enabled` であることを確認する。このエラーのときだけ、次の順で切り分ける（他のエラーでは行わない）。
+
+1. 対象イベントの **Camera** が `cloud-camera` であること、`GET /api/cameras` が 200 で返ることを確認する。前回の検出ではなく、いま送った検出の Event ID・時刻が最新のログに出ていることも確認する。front の proxy にログインしたブラウザの開発者ツール（Console）で次を実行し、`cameras` に対象 ID があるか、`isEnabled` を見る。
+
+   ```js
+   await (await fetch("/api/cameras")).json()
+   ```
+
+2. 対象 ID の行が無い場合: 既定 `cloud-camera` なら、まず backend を配備し、起動時に migration 010 が適用されたことを確認する（通常の手順）。それでも無い場合、または既定以外の ID の場合だけ、対象 ID を登録する。DB に接続できる手段（Cloud SQL Studio など）で下の SQL を実行するか、新しい migration を追加する（下の SQL は `cloud-camera` の例。別 ID は読み替える）。
+
+   ```sql
+   INSERT INTO cameras (id, name, location)
+   VALUES ('cloud-camera', 'クラウド認識', 'クラウド')
+   ON CONFLICT (id) DO NOTHING;
+   ```
+
+3. 行があり `isEnabled: false`: そのカメラを運用上有効にする意図がある場合だけ有効化する。**意図的に無効にしている行は変更しない。** migration 010 は `ON CONFLICT (id) DO NOTHING` なので、再実行しても既存行は有効にならない。
+
+   ```sql
+   UPDATE cameras SET is_enabled = true WHERE id = 'cloud-camera';
+   ```
+
+4. 行があり `isEnabled: true`: 同じ backend・同じ ID なら camera の検査は通る（migration 010 の適用履歴には依存しない）。まだ拒否される場合は、認識が実際に送っている `CAMERA_ID` と送信先 `GO_API_URL` を確認し、手順1で確認した ID・backend と照合する（別の backend や別の CAMERA_ID に送っている可能性）。値は最後に deploy / apply した方が反映されるので、GitHub vars と Terraform の設定も確認する。
+
+   ```bash
+   gcloud run services describe remo-trace-recognition --region asia-northeast1 --format=json \
+     | jq -r '.. | objects | select(.name? == "CAMERA_ID" or .name? == "GO_API_URL") | "\(.name)=\(.value)"'
+   gcloud run services describe remo-trace-backend --region asia-northeast1 --format='value(status.url)'
+   ```
+
+    `GO_API_URL` のホスト部分が backend の URL と同じで、`CAMERA_ID` が対象 ID と同じかを確認する。
+
+motion_name や Action が空のときは、モーションの紐づけ（画面の設定）を確認する。検出の通しは §6.4 のカメラ中継を起動して行う。
+
 ### 6.4 家のカメラ中継
 
 家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・`CLOUD_TOKEN_KID`・`CLOUD_TOKEN_SECRET`。**初回配備は HMAC 専用**で、旧 `CLOUD_API_KEY` は使わない。
@@ -894,6 +939,7 @@ backend も同様。
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
 | クラウド認識に接続できない | §6.9（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
+| クラウド認識の検出が「失敗」で Error Message が `camera is not registered or enabled` | まず対象イベントの Error Message・Camera を確認する。`GET /api/cameras` が 200 で対象 ID が無ければ未登録、`isEnabled: false` なら運用上有効にする場合だけ UPDATE する。既定 `cloud-camera` が無いときの通常手順は backend の配備と migration 010 の適用確認。行が有効なのに拒否される場合は、認識の `CAMERA_ID` / `GO_API_URL` と照合する（§6.3） |
 
 ## 10. 確認状況
 

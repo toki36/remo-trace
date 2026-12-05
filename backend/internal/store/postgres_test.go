@@ -101,6 +101,77 @@ func TestPostgresAppliesMigrationsAndSeed(t *testing.T) {
 	}
 }
 
+func TestPostgresClaimDetectionCameraRegistration(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+
+	cameras, err := repository.ListCameras(ctx)
+	if err != nil {
+		t.Fatalf("ListCameras() error = %v", err)
+	}
+	found := false
+	for _, camera := range cameras {
+		if camera.ID == "cloud-camera" && camera.IsEnabled {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("ListCameras() = %+v, want enabled cloud-camera", cameras)
+	}
+
+	if _, err := repository.CreateBinding(ctx, domain.CreateBindingInput{
+		MotionID: "motion-pose-right-hand-up", ActionID: "action-plug-a-on",
+	}); err != nil {
+		t.Fatalf("CreateBinding() error = %v", err)
+	}
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	accepted, err := repository.ClaimDetection(ctx, domain.DetectionEvent{
+		EventID: "event-pg-cloud-camera", CameraID: "cloud-camera",
+		MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now,
+	}, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection(cloud-camera) error = %v", err)
+	}
+	if accepted.Action == nil || accepted.Action.ID != "action-plug-a-on" {
+		t.Fatalf("accepted claim = %+v, want action for cloud-camera", accepted)
+	}
+	if accepted.Log == nil || accepted.Log.CameraName != "クラウド認識" || accepted.Log.MotionName != "右手上げ" {
+		t.Fatalf("accepted log = %+v, want camera and motion names", accepted.Log)
+	}
+
+	if _, err := repository.pool.Exec(ctx, `UPDATE cameras SET is_enabled = false WHERE id = 'cloud-camera'`); err != nil {
+		t.Fatalf("disable cloud-camera: %v", err)
+	}
+	disabled, err := repository.ClaimDetection(ctx, domain.DetectionEvent{
+		EventID: "event-pg-disabled-camera", CameraID: "cloud-camera",
+		MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now,
+	}, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection(disabled) error = %v", err)
+	}
+	if disabled.Action != nil {
+		t.Fatalf("disabled claim = %+v, want no action", disabled)
+	}
+	if disabled.Log == nil || disabled.Log.Status != domain.LogFailed || disabled.Log.ErrorMessage != "camera is not registered or enabled" {
+		t.Fatalf("disabled log = %+v, want camera rejection", disabled.Log)
+	}
+
+	rejected, err := repository.ClaimDetection(ctx, domain.DetectionEvent{
+		EventID: "event-pg-unregistered-camera", CameraID: "unregistered-camera",
+		MotionCode: "POSE_RIGHT_HAND_UP", Confidence: 0.9, DetectedAt: now,
+	}, 5*time.Second, now)
+	if err != nil {
+		t.Fatalf("ClaimDetection(unregistered) error = %v", err)
+	}
+	if rejected.Action != nil {
+		t.Fatalf("rejected claim = %+v, want no action", rejected)
+	}
+	if rejected.Log == nil || rejected.Log.Status != domain.LogFailed || rejected.Log.ErrorMessage != "camera is not registered or enabled" {
+		t.Fatalf("rejected log = %+v, want camera rejection", rejected.Log)
+	}
+}
+
 func TestPostgresClaimDetectionIsIdempotentAndEnforcesCooldown(t *testing.T) {
 	repository := newPostgresTestStore(t)
 	ctx := context.Background()
