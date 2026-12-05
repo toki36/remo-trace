@@ -60,6 +60,8 @@ env:
   RECOGNITION_CPU: ${{ vars.RECOGNITION_CPU || '2' }}
   RECOGNITION_MEMORY: ${{ vars.RECOGNITION_MEMORY || '4Gi' }}
   RECOGNITION_TIMEOUT_SECONDS: ${{ vars.RECOGNITION_TIMEOUT_SECONDS || '3600' }}
+  BACKEND_MIN_INSTANCES: ${{ vars.BACKEND_MIN_INSTANCES || '0' }}
+  BACKEND_MAX_INSTANCES: ${{ vars.BACKEND_MAX_INSTANCES || '3' }}
   CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
@@ -85,6 +87,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate backend instance settings
+        run: |
+          set -euo pipefail
+          if ! [[ "${BACKEND_MIN_INSTANCES}" =~ ^[0-9]{1,3}$ ]]; then
+            echo "::error::BACKEND_MIN_INSTANCES must be a non-negative integer"
+            exit 1
+          fi
+          if ! [[ "${BACKEND_MAX_INSTANCES}" =~ ^[0-9]{1,3}$ ]]; then
+            echo "::error::BACKEND_MAX_INSTANCES must be a non-negative integer"
+            exit 1
+          fi
+          if (( 10#${BACKEND_MAX_INSTANCES} < 1 )); then
+            echo "::error::BACKEND_MAX_INSTANCES must be 1 or greater"
+            exit 1
+          fi
+          if (( 10#${BACKEND_MIN_INSTANCES} > 10#${BACKEND_MAX_INSTANCES} )); then
+            echo "::error::BACKEND_MIN_INSTANCES must be less than or equal to BACKEND_MAX_INSTANCES"
+            exit 1
+          fi
 
       - name: Validate recognition settings
         if: env.RECOGNITION_ENABLED == 'true'
@@ -238,6 +260,8 @@ jobs:
             --region "${REGION}" \
             --platform managed \
             --port 8080 \
+            --min-instances "${BACKEND_MIN_INSTANCES}" \
+            --max-instances "${BACKEND_MAX_INSTANCES}" \
             --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
             --update-secrets "${secret_vars}" \
             "${remove_secret_args[@]}" \

@@ -74,6 +74,7 @@
    | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。認証は HMAC トークン、移行中だけ `WS_API_KEY` も可） |
    | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
    | `RECOGNITION_TIMEOUT_SECONDS` | Terraform の `recognition_timeout_seconds` と同じ値（1〜3600、既定 `3600`） |
+   | `BACKEND_MIN_INSTANCES` / `BACKEND_MAX_INSTANCES` | backend の台数（既定 `0` / `3`）。展示中は `1` / `1`、展示後は `0` / `3` に戻す（§6.10） |
 
    秘密（GitHub secrets）は使わない。認証は WIF で行う。
 
@@ -777,6 +778,57 @@ home-camera
 | 接続するが検出が出ない | 中継の fps・解像度、Cloud Run のログ（フレーム受信・モデル読み込み）、backend の `/internal/detections` が 401 でないか（`GO_API_KEY`）、`CAMERA_ID` とモーションの紐付け |
 | しばらくすると切れる | 30 分のセッション上限で正常終了（コード 1000）し、中継が新しいトークンで再接続する。中継の再接続ログを確認。30 分未満で切れる場合は、設定済みの Cloud Run リクエストタイムアウト（`recognition_timeout_seconds`、アプリ側の30分上限とは別）も確認する |
 | 認識が再起動を繰り返す | Cloud Run のログで OOM・起動プローブ・モデル読み込みを確認。CPU / メモリを上げる（`recognition_cpu` / `recognition_memory`） |
+
+### 6.10 展示中の backend 台数（min 1 / max 1）
+
+ログの SSE は backend のプロセス内 `LogHub` で配信するため、複数台だと保存側と SSE の接続先が別になり届かない。展示中は backend を **min 1 / max 1** にして、即時反映とコールドスタート対策を両立する。
+
+1. `terraform.tfvars` に次を入れて `terraform apply` する。
+
+   ```hcl
+   backend_min_instances = 1
+   backend_max_instances = 1
+   ```
+
+2. GitHub vars を `BACKEND_MIN_INSTANCES=1`、`BACKEND_MAX_INSTANCES=1` にして **Deploy app** を実行する。
+3. 確認: 最新リビジョンの annotations を見る。
+
+   ```bash
+   latest_revision="$(gcloud run services describe remo-trace-backend \
+     --region asia-northeast1 --format='value(status.latestCreatedRevisionName)')"
+   gcloud run revisions describe "${latest_revision}" --region asia-northeast1 \
+     --format='value(metadata.annotations)' | tr ';' '\n' \
+     | grep -E 'autoscaling\.knative\.dev/(min|max)Scale'
+   ```
+
+   `autoscaling.knative.dev/minScale=1` と `maxScale=1` を確認する。
+
+4. **停止後の復帰**: 夜間の自動停止（23:00 JST）と手動 `stop` は backend を min 0 にする（max は変えない）。手動 `start` は Cloud SQL だけを起動する。展示中に停止したあとは、次の順で戻す。
+
+   1. Cloud SQL を起動し、`activationPolicy=ALWAYS` かつ `state=RUNNABLE` を待つ。**Start / Stop app** の `action: start`、または次を実行する。
+
+      ```bash
+      CLOUD_SQL_INSTANCE="remo-trace-db"
+      gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --quiet
+      gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
+        --format='value(settings.activationPolicy,state)'   # ALWAYS かつ RUNNABLE を確認
+      ```
+
+      停止中でも `state` は `RUNNABLE` のことがあるため、`activationPolicy` も見る。
+
+   2. backend を 1 / 1 に戻す。**Deploy app**（GitHub vars 1 / 1）は DB の起動も待つため、これ1回でもよい。Cloud Run だけを戻す場合は、DB が `activationPolicy=ALWAYS` かつ `state=RUNNABLE` になってから次を実行する。
+
+      ```bash
+      gcloud run services update remo-trace-backend --region asia-northeast1 \
+        --min-instances=1 --max-instances=1 --quiet
+      ```
+
+   朝に自動で戻したい場合は、夜間停止を止めるか、展示用の起動操作を別途用意する（現状は朝の自動起動なし）。
+
+5. **展示後**は、`terraform.tfvars` と GitHub vars を `0` / `3` に戻し、`terraform apply` と **Deploy app** を実行する（費用と可用性を通常に戻す）。
+
+- 画面のログ再取得は 5 秒のまま。リビジョン切替中は旧新が並び、SSE が届かない場合があるため、その間の遅れを約 5 秒に抑える保険です。**表示の最大時間を保証するものではありません。**
+- Cloud Run の上限はリビジョンごとです。旧リビジョンが最大 3 台のまま切り替えると、一時的に合計 4 台になり得ます。
 
 ## 7. 費用の注意
 

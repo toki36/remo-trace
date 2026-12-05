@@ -67,8 +67,11 @@ resource "google_cloud_run_v2_service" "backend" {
     timeout = "3600s"
 
     scaling {
-      min_instance_count = 0
-      max_instance_count = 3
+      # ログの SSE は backend のプロセス内 LogHub で配信するため、複数
+      # インスタンスだと POST と SSE が別インスタンスに当たり届かない。
+      # 展示中は tfvars で min=1 / max=1 にする（コールドスタートも避ける）。
+      min_instance_count = var.backend_min_instances
+      max_instance_count = var.backend_max_instances
     }
 
     # Cloud SQL のプライベート IP（10.x）へは Direct VPC egress で届く。
@@ -158,6 +161,13 @@ resource "google_cloud_run_v2_service" "backend" {
           port = 8080
         }
       }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.backend_min_instances <= var.backend_max_instances
+      error_message = "backend_min_instances は backend_max_instances 以下にしてください。"
     }
   }
 
