@@ -63,7 +63,9 @@
    | `CLOUD_SQL_INSTANCE` | インスタンス名 `remo-trace-db`（`gcloud sql instances patch/describe` が受け取る名前。接続名 `project:region:instance` ではない） |
    | `BACKEND_SERVICE_NAME` | `remo-trace-backend` |
    | `FRONT_SERVICE_NAME` | `remo-trace-front` |
+   | `TUYA_REGION` | Tuya のデータセンター（`jp` / `us` / `eu` / `cn` / `in`。実機の登録先に合わせる） |
    | `TUYA_DRY_RUN` | `true`（実機を使うときだけ `false`） |
+   | `PLUG_A_ID` / `PLUG_B_ID` / `PLUG_C_ID` | 実機の Tuya プラグの device ID（§3.3 の「実機の Tuya プラグを使う」）。使わないプラグは空。実値はこの文書・リポジトリに書かない |
    | `FRONT_ALLOW_UNAUTHENTICATED` | `false`（front は非公開のまま。確認は §3.8 の `gcloud run services proxy` で行う。一般公開する場合だけ `true` にするが、ログインは必須） |
    | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（**必須**。家の recognition・中継役は Cloud Run の IAM トークンを持たないため、backend を公開し、セッション・`X-API-Key`・`X-Relay-Token` で守る） |
    | `RECOGNITION_ENABLED` | `false`（認識をクラウドで動かすときだけ `true`。§6） |
@@ -210,6 +212,39 @@ gcloud secrets versions list internal-api-key   # 新しい版が ENABLED で先
 - `TUYA_REGION` と `TUYA_DRY_RUN` は通常の env で渡す。`TUYA_DRY_RUN` は backend と同じ真偽値（true/false/1/0/t/f など）を受け付け、それ以外は deploy が早期に失敗する。
 - recognition は家側で `GO_API_KEY`、home-relay は `RELAY_TOKEN` に同じ値を設定する（Secret Manager を直接は読まない）。
 
+#### 実機の Tuya プラグを使う（#292）
+
+dry-run（既定）では実機は動かない。実機のプラグA/B/Cを操作するには、Tuya の Access ID・Secret Key に加えて、各プラグの device ID を backend に渡す。
+
+1. Tuya IoT Platform のプロジェクトに対象のプラグをリンクし、Access ID・Secret Key・各プラグの device ID を確認する。`TUYA_REGION` はプロジェクトのデータセンター（`jp`/`us`/`eu`/`cn`/`in`）に合わせる。
+2. Access ID と Secret Key を Secret Manager に入れる（§3.3 の `tuya-access-id` / `tuya-secret-key`）。値はコマンドライン履歴・文書・チャットに残さない。
+3. device ID（秘密ではない）を次のどちらかで渡す。**両方を使う場合は同じ値にし、片方を正とする**（deploy と `terraform apply` の後勝ちになる）。
+   - GitHub の vars（deploy で渡す）: `TUYA_DRY_RUN=false`、`TUYA_REGION`、`PLUG_A_ID`、`PLUG_B_ID`、`PLUG_C_ID`。空の項目は backend の env に含めない。device ID は英数字・`_`・`-` だけ（backend と同じ形式）。登録後に Deploy app を実行する。
+   - Terraform（`terraform apply` で渡す）: `infra/terraform.tfvars` に `tuya_dry_run = false`、`tuya_region`、`plug_a_id`、`plug_b_id`、`plug_c_id` を入れて apply する（例は `terraform.tfvars.example`）。空の項目は env を作らない。実値はコミットしない。
+     **この経路でも、通常の Deploy app を続けるなら GitHub vars の `TUYA_DRY_RUN=false` と `TUYA_REGION` を同じ値にする**。Deploy app は未設定時に既定（`true` / `us`）を適用するため、設定しないと次の deploy で dry-run に戻り、Tuya の秘密参照も外れる。device ID は deploy では空のままにしておけば Terraform の値を消さない。
+4. deploy 後に backend の env を確認する（device ID は秘密ではないが、値は画面に出さず名前だけ確認する）。
+
+   ```bash
+   gcloud run services describe remo-trace-backend --region asia-northeast1 --format=json \
+     | jq -r '.. | objects | select((.name? // "") == "TUYA_DRY_RUN" or ((.name? // "") | startswith("PLUG_")))
+              | if .name == "TUYA_DRY_RUN" then "\(.name)=\(.value)" else .name end'
+   ```
+
+   `PLUG_A_ID` / `PLUG_B_ID` / `PLUG_C_ID` のうち設定したものだけが出て、`TUYA_DRY_RUN=false` も確認できる。
+5. 画面にログインし、プラグA/B/Cのオン・オフを実行する。実機が切り替わり、操作ログが `SUCCESS` になれば配線できている。`FAILED` のときは操作ログの詳細を見る。
+   - `Tuya device ID is not configured`: そのプラグの `PLUG_*_ID` が backend に渡っていない。
+   - `Tuya device ID contains invalid characters`: device ID の打ち間違い。
+   - Tuya 側の認証エラー: `tuya-access-id` / `tuya-secret-key` の値と `TUYA_REGION` がプロジェクトと一致するか確認する。
+6. 認識から動かす場合も、同じ操作ログで `SUCCESS` / `FAILED` を確認できる。dry-run の間は実機を操作せず成功として記録されるため、実機の確認にはならない。
+7. device ID を外すときは、外す変数だけを指定する。GitHub vars を空にするだけでは現在のリビジョンの env は残るため、次のどちらかで解除する。
+   - deploy で設定した値: 対象の変数だけを `--remove-env-vars` で外す（残すプラグは指定しない。例は B のみ）。
+
+     ```bash
+     gcloud run services update remo-trace-backend --region asia-northeast1 --remove-env-vars PLUG_B_ID
+     ```
+
+     そのあと GitHub vars の `PLUG_B_ID` も空にする（残っていると次の deploy で戻る）。
+   - Terraform で設定した値: `terraform.tfvars` の対象だけを空（例: `plug_b_id = ""`）にして apply する。Terraform がその env だけを外す。GitHub vars 側も空にしておく。
 
 ### 3.4 初回イメージの push
 

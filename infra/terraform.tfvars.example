@@ -24,6 +24,14 @@ budget_currency_code  = "USD"
 # 未設定だと既定の latest に戻る。
 # image_tag = "0123456789abcdef"
 
+# 実機の Tuya プラグ（#292）。dry-run のままなら不要。実値はコミットしない。
+# device ID は秘密ではないが、この例には書かず自分の terraform.tfvars にだけ入れる。
+# tuya_dry_run = false
+# tuya_region  = "jp"   # Tuya のデータセンター（jp/us/eu/cn/in）
+# plug_a_id    = "..."  # プラグAの device ID
+# plug_b_id    = "..."
+# plug_c_id    = "..."
+
 # 認識サービス（#193）。秘密の版とイメージが揃い、#196・#200 が入ってから有効にする。
 # min 0 / max 1・同時接続 1 は固定。
 # recognition_enabled                = true
