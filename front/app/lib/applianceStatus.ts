@@ -36,30 +36,28 @@ export function resolveApplianceStatus({
   if (isError || !state) {
     return { ...UNKNOWN, detail: error?.message };
   }
+  if (state.states?.length) {
+    const known = state.states.filter(
+      (item) => item.source === "tuya" || item.source === "esp32-ir",
+    );
+    // 20404 などで確定したオフラインは、別 switch の取得エラーより優先する。
+    if (known.some((item) => !item.online)) {
+      return { label: "オフライン", color: "error" };
+    }
+    if (
+      known.length === 0 ||
+      known.length !== state.states.length
+    ) {
+      return { ...UNKNOWN, detail: state.error };
+    }
+    return { label: "オンライン", color: "success" };
+  }
+
   if (state.error) {
     return { ...UNKNOWN, detail: state.error };
   }
   if (state.source === "dry-run" || state.source === "no-action") {
     return UNKNOWN;
-  }
-  if (state.states?.some((item) => item.source === "dry-run")) {
-    return UNKNOWN;
-  }
-  if (state.states?.some((item) => item.source === "error")) {
-    return { ...UNKNOWN, detail: state.error };
-  }
-
-  if (state.states?.length) {
-    const known = state.states.filter(
-      (item) => item.source === "tuya" || item.source === "esp32-ir",
-    );
-    if (known.length === 0) {
-      return UNKNOWN;
-    }
-    if (known.some((item) => !item.online)) {
-      return { label: "オフライン", color: "error" };
-    }
-    return { label: "オンライン", color: "success" };
   }
 
   return state.online

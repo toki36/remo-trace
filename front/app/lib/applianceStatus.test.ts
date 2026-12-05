@@ -106,6 +106,22 @@ describe("resolveApplianceStatus", () => {
     );
   });
 
+  it("prioritizes a confirmed offline switch over an error in another switch", () => {
+    const base = state({ online: false, switchCode: "", value: null, source: "mixed" });
+    const mixed = {
+      ...base,
+      error: "switch_2: denied",
+      states: [
+        { switchCode: "switch_1", online: false, value: null, source: "tuya" },
+        { switchCode: "switch_2", online: false, value: null, source: "error", error: "denied" },
+      ],
+    };
+    assert.equal(
+      resolveApplianceStatus({ state: mixed, isLoading: false, isError: false }).label,
+      "オフライン",
+    );
+  });
+
   it("shows 不明 for mixed dry-run or error states", () => {
     const base = state({ online: false, switchCode: "", value: null, source: "mixed" });
     assert.equal(
