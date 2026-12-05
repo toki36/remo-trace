@@ -70,7 +70,7 @@
    | `BACKEND_ALLOW_UNAUTHENTICATED` | `true`（**必須**。家の recognition・中継役は Cloud Run の IAM トークンを持たないため、backend を公開し、セッション・`X-API-Key`・`X-Relay-Token` で守る） |
    | `RECOGNITION_ENABLED` | `false`（認識をクラウドで動かすときだけ `true`。§6） |
    | `RECOGNITION_SERVICE_NAME` | `remo-trace-recognition` |
-   | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`） |
+   | `RECOGNITION_CAMERA_ID` | 検出イベントの camera_id（既定 `cloud-camera`）。既定値は migration 010 で cameras に登録済み。別の ID にする場合は cameras への登録が必要（§6.3） |
    | `RECOGNITION_ALLOW_UNAUTHENTICATED` | `true`（家のカメラ中継から接続する場合。認証は HMAC トークン、移行中だけ `WS_API_KEY` も可） |
    | `RECOGNITION_CPU` / `RECOGNITION_MEMORY` | Terraform の `recognition_cpu` / `recognition_memory` と同じ値（既定 `2` / `4Gi`） |
    | `RECOGNITION_TIMEOUT_SECONDS` | Terraform の `recognition_timeout_seconds` と同じ値（1〜3600、既定 `3600`） |
@@ -644,6 +644,18 @@ gcloud run services logs read remo-trace-recognition \
 
 家のカメラ中継の送信先は **`wss://<認識の URL>/ws/frames`**。Cloud Run の URL は `https://` なので、WebSocket は `wss://` に読み替える。
 
+#### クラウド認識の camera_id（#298）
+
+クラウド認識は検出イベントに `RECOGNITION_CAMERA_ID`（既定 `cloud-camera`）を付けて backend に送る。backend は cameras に無い、または無効な camera_id を `camera is not registered or enabled` で拒否する。既定の `cloud-camera` は migration 010 で登録される（backend の起動時に適用。既存のデモカメラは変更しない）。
+
+家のカメラ中継からジェスチャを送り、画面の操作ログで次を確認する。
+
+- ステータスが **SUCCESS**（FAILED ではない）。
+- camera が **クラウド認識**、motion_name がジェスチャ名（例: 右手上げ）、Action が紐づけた操作（例: プラグA オン）。
+- FAILED で `camera is not registered or enabled` と出る場合は、`RECOGNITION_CAMERA_ID` が cameras に無い。既定以外を使う場合は、その ID を cameras に登録する（新しい migration を追加する。既存 DB を直接書き換えない）。
+
+motion_name や Action が空のときは、モーションの紐づけ（画面の設定）を確認する。検出の通しは §6.4 のカメラ中継を起動して行う。
+
 ### 6.4 家のカメラ中継
 
 家の PC で `home-camera`（#3 / #190 / PR #199）を起動する。必須の環境変数は `CAMERA_URL`・`CLOUD_WS_URL`・`CLOUD_TOKEN_KID`・`CLOUD_TOKEN_SECRET`。**初回配備は HMAC 専用**で、旧 `CLOUD_API_KEY` は使わない。
@@ -894,6 +906,7 @@ backend も同様。
 | マイグレーションが詰まる | 複数インスタンスでも `schema_migrations` を排他ロックして直列化する。起動ログを確認 |
 | クラウド認識に接続できない | §6.9（鍵・公開設定・URL・0 台からの起動待ち）を確認 |
 | 認識は動くが画面に検出が出ない | 認識 → backend の `GO_API_KEY`（`internal-api-key`）と `CAMERA_ID`、モーションの紐付けを確認 |
+| クラウド認識の検出がすべて FAILED（`camera is not registered or enabled`） | `RECOGNITION_CAMERA_ID` が cameras に無い。既定 `cloud-camera` は migration 010 で登録済み。カスタム ID は登録する（§6.3） |
 
 ## 10. 確認状況
 
