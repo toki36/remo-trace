@@ -217,6 +217,8 @@ jobs:
             --region "${REGION}" \
             --platform managed \
             --port 8080 \
+            --min-instances 0 \
+            --max-instances 1 \
             --service-account "${RUNTIME_SERVICE_ACCOUNT}" \
             --update-secrets "${secret_vars}" \
             "${remove_secret_args[@]}" \
