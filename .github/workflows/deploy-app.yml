@@ -197,11 +197,18 @@ jobs:
           env_vars="TUYA_DRY_RUN=${tuya_dry_run_value},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
           # 実機の Tuya プラグ device ID（#292）。空なら渡さない（Terraform 側で
           # 設定した値を消さないよう、--remove-env-vars は使わない）。
+          # backend と同じ形式（英数字・_・-）だけを受け付け、不正値は値を出さず
+          # 変数名だけで止める（カンマは gcloud の env 区切りになるため）。
           for plug_var in PLUG_A_ID PLUG_B_ID PLUG_C_ID; do
             plug_value="${!plug_var}"
-            if [ -n "${plug_value}" ]; then
-              env_vars="${env_vars},${plug_var}=${plug_value}"
+            if [ -z "${plug_value}" ]; then
+              continue
             fi
+            if [[ ! "${plug_value}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+              echo "::error::${plug_var} has an invalid format (allowed: letters, digits, underscore, hyphen)"
+              exit 1
+            fi
+            env_vars="${env_vars},${plug_var}=${plug_value}"
           done
           secret_vars="DATABASE_URL=database-url:latest"
           secret_vars="${secret_vars},ADMIN_PASSWORD=admin-password:latest"

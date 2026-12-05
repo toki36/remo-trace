@@ -219,8 +219,9 @@ dry-run（既定）では実機は動かない。実機のプラグA/B/Cを操�
 1. Tuya IoT Platform のプロジェクトに対象のプラグをリンクし、Access ID・Secret Key・各プラグの device ID を確認する。`TUYA_REGION` はプロジェクトのデータセンター（`jp`/`us`/`eu`/`cn`/`in`）に合わせる。
 2. Access ID と Secret Key を Secret Manager に入れる（§3.3 の `tuya-access-id` / `tuya-secret-key`）。値はコマンドライン履歴・文書・チャットに残さない。
 3. device ID（秘密ではない）を次のどちらかで渡す。**両方を使う場合は同じ値にし、片方を正とする**（deploy と `terraform apply` の後勝ちになる）。
-   - GitHub の vars（deploy で渡す）: `TUYA_DRY_RUN=false`、`TUYA_REGION`、`PLUG_A_ID`、`PLUG_B_ID`、`PLUG_C_ID`。空の項目は backend の env に含めない。登録後に Deploy app を実行する。
+   - GitHub の vars（deploy で渡す）: `TUYA_DRY_RUN=false`、`TUYA_REGION`、`PLUG_A_ID`、`PLUG_B_ID`、`PLUG_C_ID`。空の項目は backend の env に含めない。device ID は英数字・`_`・`-` だけ（backend と同じ形式）。登録後に Deploy app を実行する。
    - Terraform（`terraform apply` で渡す）: `infra/terraform.tfvars` に `tuya_dry_run = false`、`tuya_region`、`plug_a_id`、`plug_b_id`、`plug_c_id` を入れて apply する（例は `terraform.tfvars.example`）。空の項目は env を作らない。実値はコミットしない。
+     **この経路でも、通常の Deploy app を続けるなら GitHub vars の `TUYA_DRY_RUN=false` と `TUYA_REGION` を同じ値にする**。Deploy app は未設定時に既定（`true` / `us`）を適用するため、設定しないと次の deploy で dry-run に戻り、Tuya の秘密参照も外れる。device ID は deploy では空のままにしておけば Terraform の値を消さない。
 4. deploy 後に backend の env を確認する（device ID は秘密ではないが、値は画面に出さず名前だけ確認する）。
 
    ```bash
@@ -235,7 +236,15 @@ dry-run（既定）では実機は動かない。実機のプラグA/B/Cを操�
    - `Tuya device ID contains invalid characters`: device ID の打ち間違い。
    - Tuya 側の認証エラー: `tuya-access-id` / `tuya-secret-key` の値と `TUYA_REGION` がプロジェクトと一致するか確認する。
 6. 認識から動かす場合も、同じ操作ログで `SUCCESS` / `FAILED` を確認できる。dry-run の間は実機を操作せず成功として記録されるため、実機の確認にはならない。
-7. device ID を外すときは、GitHub の vars または tfvars を空にして deploy / apply する。deploy だけでは既存の env は残るため、すぐ消す場合は `gcloud run services update remo-trace-backend --region asia-northeast1 --remove-env-vars PLUG_A_ID,PLUG_B_ID,PLUG_C_ID` を実行する。
+7. device ID を外すときは、外す変数だけを指定する。GitHub vars を空にするだけでは現在のリビジョンの env は残るため、次のどちらかで解除する。
+   - deploy で設定した値: 対象の変数だけを `--remove-env-vars` で外す（残すプラグは指定しない。例は B のみ）。
+
+     ```bash
+     gcloud run services update remo-trace-backend --region asia-northeast1 --remove-env-vars PLUG_B_ID
+     ```
+
+     そのあと GitHub vars の `PLUG_B_ID` も空にする（残っていると次の deploy で戻る）。
+   - Terraform で設定した値: `terraform.tfvars` の対象だけを空（例: `plug_b_id = ""`）にして apply する。Terraform がその env だけを外す。GitHub vars 側も空にしておく。
 
 ### 3.4 初回イメージの push
 
