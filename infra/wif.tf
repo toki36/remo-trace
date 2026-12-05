@@ -48,7 +48,8 @@ resource "google_iam_workload_identity_pool_provider" "stop" {
 }
 
 # Cloud SQL の起動・停止と Cloud Run の最小インスタンス変更だけの custom role。
-# 配備（run.admin / artifactregistry.writer）は含めない。
+# 配備（run.admin / artifactregistry.writer）は含めない。Cloud Run 更新のイメージ参照用に、
+# images リポジトリの reader だけを別途付ける（下の stopper_images_reader）。
 resource "google_project_iam_custom_role" "stop" {
   role_id     = var.nightly_stop_role_id
   title       = "remo-trace stop/start"
@@ -106,11 +107,22 @@ resource "google_project_iam_member" "deployer_stop_role" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
-# 停止用 SA は custom role だけを持つ（配備権限は渡さない）。
+# 停止用 SA は custom role と images リポジトリ限定の reader だけを持つ（配備権限は渡さない）。
 resource "google_project_iam_member" "stopper_stop_role" {
   project = var.project_id
   role    = google_project_iam_custom_role.stop.name
   member  = "serviceAccount:${google_service_account.stopper.email}"
+}
+
+# Cloud Run の min-instances 更新はイメージ参照を伴うため、stop SA に images リポジトリの
+# reader を付ける。_iam_member は非 authoritative なので、軍曹が手動で付けた同じ role を消さない。
+# プロジェクト全体ではなく、images リポジトリだけに限定する。
+resource "google_artifact_registry_repository_iam_member" "stopper_images_reader" {
+  project    = var.project_id
+  location   = google_artifact_registry_repository.images.location
+  repository = google_artifact_registry_repository.images.repository_id
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.stopper.email}"
 }
 
 # Cloud Run サービスに実行用 SA を指定するため（対象は実行用 SA だけに限定）。
