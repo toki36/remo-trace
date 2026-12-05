@@ -756,8 +756,28 @@ home-camera
    ```
 
 2. GitHub vars を `BACKEND_MIN_INSTANCES=1`、`BACKEND_MAX_INSTANCES=1` にして **Deploy app** を実行する。
-3. 確認: `gcloud run services describe remo-trace-backend --region asia-northeast1 --format='value(spec.template.scaling)'` が min 1 / max 1 になっている。
-4. **展示後**は、`terraform.tfvars` と GitHub vars を `0` / `3` に戻し、`terraform apply` と **Deploy app** を実行する（費用と可用性を通常に戻す）。
+3. 確認: 最新リビジョンの annotations を見る。
+
+   ```bash
+   latest_revision="$(gcloud run services describe remo-trace-backend \
+     --region asia-northeast1 --format='value(status.latestCreatedRevisionName)')"
+   gcloud run revisions describe "${latest_revision}" --region asia-northeast1 \
+     --format='value(metadata.annotations)' | tr ';' '\n' \
+     | grep -E 'autoscaling\.knative\.dev/(min|max)Scale'
+   ```
+
+   `autoscaling.knative.dev/minScale=1` と `maxScale=1` を確認する。
+
+4. **停止後の復帰**: 夜間の自動停止（23:00 JST）と手動 `stop` は backend を min 0 にする（max は変えない）。手動 `start` は DB だけを起動する。展示中に停止したあとは、**Deploy app**（GitHub vars 1 / 1）または次で 1 / 1 に戻す。
+
+   ```bash
+   gcloud run services update remo-trace-backend --region asia-northeast1 \
+     --min-instances=1 --max-instances=1 --quiet
+   ```
+
+   朝に自動で戻したい場合は、夜間停止を止めるか、展示用の起動操作を別途用意する（現状は朝の自動起動なし）。
+
+5. **展示後**は、`terraform.tfvars` と GitHub vars を `0` / `3` に戻し、`terraform apply` と **Deploy app** を実行する（費用と可用性を通常に戻す）。
 
 - 画面のログ再取得は 5 秒のまま。リビジョン切替中は旧新が並び、SSE が届かない場合があるため、その間の遅れを約 5 秒に抑える保険です。**表示の最大時間を保証するものではありません。**
 - Cloud Run の上限はリビジョンごとです。旧リビジョンが最大 3 台のまま切り替えると、一時的に合計 4 台になり得ます。

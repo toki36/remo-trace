@@ -93,6 +93,10 @@ jobs:
             echo "::error::BACKEND_MAX_INSTANCES must be a non-negative integer"
             exit 1
           fi
+          if (( 10#${BACKEND_MAX_INSTANCES} < 1 )); then
+            echo "::error::BACKEND_MAX_INSTANCES must be 1 or greater"
+            exit 1
+          fi
           if (( 10#${BACKEND_MIN_INSTANCES} > 10#${BACKEND_MAX_INSTANCES} )); then
             echo "::error::BACKEND_MIN_INSTANCES must be less than or equal to BACKEND_MAX_INSTANCES"
             exit 1
