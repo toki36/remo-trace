@@ -131,3 +131,12 @@ resource "google_service_account_iam_member" "deployer_service_account_user" {
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.deployer.email}"
 }
+
+# stop も Cloud Run の min-instances を更新する際、実行用 SA で新しいリビジョンを
+# 作るため actAs が必要（#294）。対象は実行用 SA だけに限定し、プロジェクト全体には
+# 付けない。_iam_member は非 authoritative なので、軍曹が手動で付けた同じ role を消さない。
+resource "google_service_account_iam_member" "stopper_service_account_user" {
+  service_account_id = google_service_account.runtime.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.stopper.email}"
+}
