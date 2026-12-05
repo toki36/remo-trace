@@ -5,6 +5,7 @@ import { useDeleteAction } from "~/hooks/useActions";
 import { useBindings } from "~/hooks/useBindings";
 import { useExecuteAction } from "~/hooks/useExecuteAction";
 import { useMotions } from "~/hooks/useMotions";
+import { executionNotice } from "~/lib/executionNotice";
 import type { IRAction } from "~/types/backendApi";
 
 interface IRActionButtonGridProps {
@@ -30,12 +31,11 @@ export function IRActionButtonGrid({
     try {
       const result = await executeAction.mutateAsync(action.id);
       if (result.success) {
-        if (result.queued) {
-          message.info(
-            result.message ?? "中継役のキューに保存しました（まだ送信は完了していません）",
-          );
+        const notice = executionNotice(result, action.name);
+        if (notice.level === "info") {
+          message.info(notice.text);
         } else {
-          message.success(`「${action.name}」を送信しました`);
+          message.success(notice.text);
         }
       } else {
         message.error(

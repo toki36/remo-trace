@@ -1,0 +1,2 @@
+[console_scripts]
+home-relay = home_relay.main:main

@@ -858,7 +858,7 @@ home-camera
 - Terraform: `ir_relay_mode = true`（既定）。GitHub vars: `IR_RELAY_MODE=true`（未設定時 `true`）。**Deploy app** が backend に渡す。
 - ローカルで直接送る場合だけ `IR_RELAY_MODE=false` と `IR_CONTROLLER_URL` / `IR_CONTROLLER_API_KEY` を設定する（従来どおり）。
 - 確認: 画面の赤外線状態が「クラウドからは直接使えません（home-relay 経由）」と出る（赤い not configured ではない）。IR ボタンを実行すると「中継役のキューに保存しました」と出て、操作ログに成功が残る（送信完了の表示とは区別される）。
-- 実際の送信は home-relay のログで確認する（`journalctl -u remo-home-relay` などで `executed ... command(s)`）。**確認のために手動で claim しない**（home-relay より先に命令を消費してしまう）。
+- 実際の送信は home-relay のログで1件ずつ確認する（`journalctl -u remo-home-relay`）。成功は `sent command <id>`、失敗は `failed to send command <id>: ...`。`executed N command(s)` は送信失敗でも出るため、成否の判定に使わない。**確認のために手動で claim しない**（home-relay より先に命令を消費してしまう）。
 - 中継役が動いていないとキューに溜まる。画面が「キューに保存」でも実際には送信されないため、home-relay の稼働と送信結果を確認する。
 
 ## 7. 費用の注意

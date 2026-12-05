@@ -89,6 +89,10 @@ class HomeRelay:
             except Exception as exc:  # noqa: BLE001 - every send failure is reported
                 success, error = False, str(exc)
             self._remember(command_id)
+            if success:
+                logger.info("sent command %s", command_id)
+            else:
+                logger.warning("failed to send command %s: %s", command_id, error)
             self._report(command_id, attempt, success, error)
             executed += 1
         return executed
