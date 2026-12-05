@@ -37,3 +37,8 @@ budget_currency_code  = "USD"
 # front_image       = "..."
 # backend_image     = "..."
 # recognition_image = "..."
+
+# backend の台数。通常は 0 / 3。展示中はログの即時反映とコールドスタート対策で
+# 1 / 1 にする（LogHub が同一プロセス内配信のため、複数台だと SSE が届かない）。
+# backend_min_instances = 1
+# backend_max_instances = 1

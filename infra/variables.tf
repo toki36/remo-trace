@@ -38,6 +38,26 @@ variable "backend_image" {
   description = "backend のイメージ。空なら Artifact Registry の backend:<image_tag> を使う。"
 }
 
+variable "backend_min_instances" {
+  type        = number
+  default     = 0
+  description = "backend の最小インスタンス数。展示中は 1 にしてコールドスタートを避ける。"
+  validation {
+    condition     = var.backend_min_instances >= 0 && floor(var.backend_min_instances) == var.backend_min_instances
+    error_message = "backend_min_instances must be an integer of 0 or greater."
+  }
+}
+
+variable "backend_max_instances" {
+  type        = number
+  default     = 3
+  description = "backend の最大インスタンス数。展示中は 1（プロセス内 LogHub でログを配信するため）。"
+  validation {
+    condition     = var.backend_max_instances >= 1 && floor(var.backend_max_instances) == var.backend_max_instances
+    error_message = "backend_max_instances must be an integer of 1 or greater."
+  }
+}
+
 variable "recognition_image" {
   type        = string
   default     = ""
