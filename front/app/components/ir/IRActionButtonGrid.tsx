@@ -30,7 +30,13 @@ export function IRActionButtonGrid({
     try {
       const result = await executeAction.mutateAsync(action.id);
       if (result.success) {
-        message.success(`「${action.name}」を送信しました`);
+        if (result.queued) {
+          message.info(
+            result.message ?? "中継役のキューに保存しました（まだ送信は完了していません）",
+          );
+        } else {
+          message.success(`「${action.name}」を送信しました`);
+        }
       } else {
         message.error(
           result.message

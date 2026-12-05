@@ -53,7 +53,9 @@ type DetectionResult struct {
 }
 
 type ExecuteResult struct {
-	Success bool   `json:"success"`
+	Success bool `json:"success"`
+	// Queued は送信完了ではなく、home-relay のキューに保存しただけであることを示す。
+	Queued  bool   `json:"queued,omitempty"`
 	Message string `json:"message,omitempty"`
 }
 
@@ -165,6 +167,7 @@ func (s *Service) ExecuteAction(ctx context.Context, actionID string) (ExecuteRe
 			result.Message = err.Error()
 		} else {
 			log.Status = domain.LogSuccess
+			result.Queued = true
 			result.Message = "中継役のキューに保存しました（home-relay 経由）"
 		}
 	} else {

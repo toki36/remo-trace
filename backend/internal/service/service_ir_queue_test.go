@@ -80,6 +80,34 @@ func irRelayService(t *testing.T) (*Service, *store.Memory, domain.Action) {
 	return irService(t, "", WithIRRelayMode(true))
 }
 
+func TestExecuteActionFailsWithoutRelayOrController(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irService(t, "")
+
+	result, err := appService.ExecuteAction(ctx, action.ID)
+	if err != nil {
+		t.Fatalf("ExecuteAction() error = %v", err)
+	}
+	if result.Success || result.Queued {
+		t.Fatalf("ExecuteAction() = %+v, want failure without relay or URL", result)
+	}
+	if !strings.Contains(result.Message, "not configured") {
+		t.Fatalf("message = %q, want not configured", result.Message)
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed = %+v, want nothing queued", claimed)
+	}
+
+	if _, err := appService.IRHealth(ctx, action.ApplianceID); !errors.Is(err, executor.ErrIRNotConfigured) {
+		t.Fatalf("IRHealth() error = %v, want ErrIRNotConfigured", err)
+	}
+}
+
 func TestExecuteActionQueuesIRCommandInRelayMode(t *testing.T) {
 	ctx := context.Background()
 	appService, repository, action := irRelayService(t)

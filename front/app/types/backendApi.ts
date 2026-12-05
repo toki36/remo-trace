@@ -159,6 +159,7 @@ export interface CreateBindingRequest {
 
 export interface ExecuteActionResponse {
   success: boolean;
+  queued?: boolean;
   message?: string;
 }
 

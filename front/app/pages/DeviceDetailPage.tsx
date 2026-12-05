@@ -246,15 +246,24 @@ export function DeviceDetailPage() {
     try {
       const result = await executeAction.mutateAsync(target.id);
       if (result.success) {
-        setOptimisticState((prev) => ({ ...prev, [row.key]: next }));
-        if (deviceId) {
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.applianceState(deviceId),
-          });
+        if (result.queued) {
+          // 中継役のキューに保存しただけ。まだ送信は完了していないので、
+          // ON/OFF の表示は変えない。
+          message.info(
+            result.message ??
+              `「${row.name}」を中継役のキューに保存しました（まだ送信は完了していません）`,
+          );
+        } else {
+          setOptimisticState((prev) => ({ ...prev, [row.key]: next }));
+          if (deviceId) {
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.applianceState(deviceId),
+            });
+          }
+          message.success(
+            `「${row.name}」を${next ? "ON" : "OFF"}にしました`,
+          );
         }
-        message.success(
-          `「${row.name}」を${next ? "ON" : "OFF"}にしました`,
-        );
       } else {
         message.error(
           result.message
