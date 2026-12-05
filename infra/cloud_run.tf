@@ -18,6 +18,16 @@ locals {
       TUYA_SECRET_KEY = "tuya-secret-key"
     },
   )
+
+  # 実機の Tuya プラグ device ID（#292）。空の項目は env を渡さない。
+  # 秘密ではないが、実値は tfvars にだけ書く。
+  plug_device_env = {
+    for name, id in {
+      PLUG_A_ID = trimspace(var.plug_a_id)
+      PLUG_B_ID = trimspace(var.plug_b_id)
+      PLUG_C_ID = trimspace(var.plug_c_id)
+    } : name => id if id != ""
+  }
 }
 
 # Cloud Run の実行用サービスアカウント。DB と Secret Manager への読み取りだけを持つ。
@@ -107,6 +117,15 @@ resource "google_cloud_run_v2_service" "backend" {
       env {
         name  = "TUYA_DRY_RUN"
         value = var.tuya_dry_run ? "true" : "false"
+      }
+
+      # 実機の Tuya プラグ device ID（#292）。未設定の項目は env を作らない。
+      dynamic "env" {
+        for_each = local.plug_device_env
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
 
       env {

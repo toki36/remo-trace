@@ -143,6 +143,26 @@ variable "tuya_dry_run" {
   description = "Tuya を実機で使わない間は true。"
 }
 
+# 実機の Tuya プラグ device ID（#292）。秘密ではないが、実値は tfvars にだけ書き、
+# リポジトリには書かない。空の項目は backend の環境変数として渡さない。
+variable "plug_a_id" {
+  type        = string
+  default     = ""
+  description = "実機の Tuya プラグAの device ID。空なら PLUG_A_ID を渡さない。"
+}
+
+variable "plug_b_id" {
+  type        = string
+  default     = ""
+  description = "実機の Tuya プラグBの device ID。空なら PLUG_B_ID を渡さない。"
+}
+
+variable "plug_c_id" {
+  type        = string
+  default     = ""
+  description = "実機の Tuya プラグCの device ID。空なら PLUG_C_ID を渡さない。"
+}
+
 variable "database_tier" {
   type        = string
   default     = "db-f1-micro"

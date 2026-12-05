@@ -7,6 +7,7 @@
 #   WIF_PROVIDER, DEPLOY_SERVICE_ACCOUNT, RUNTIME_SERVICE_ACCOUNT,
 #   CLOUD_SQL_INSTANCE, BACKEND_SERVICE_NAME, FRONT_SERVICE_NAME, TUYA_DRY_RUN,
 #   TUYA_REGION,
+#   PLUG_A_ID / PLUG_B_ID / PLUG_C_ID（実機の Tuya プラグ。空なら backend に渡さない）
 #   FRONT_ALLOW_UNAUTHENTICATED / BACKEND_ALLOW_UNAUTHENTICATED（既定は両方 false）
 #   - 前提: 認証（#134）と秘密参照（#141）が入ったイメージ・設定で実行する。
 #     秘密が揃うまでは両方 false のままにする。
@@ -63,6 +64,11 @@ env:
   RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
   TUYA_DRY_RUN: ${{ vars.TUYA_DRY_RUN || 'true' }}
   TUYA_REGION: ${{ vars.TUYA_REGION || 'us' }}
+  # 実機の Tuya プラグ device ID（#292）。秘密ではないが、リポジトリに実値を書かず
+  # GitHub の vars から渡す。空なら backend の env に含めない。
+  PLUG_A_ID: ${{ vars.PLUG_A_ID }}
+  PLUG_B_ID: ${{ vars.PLUG_B_ID }}
+  PLUG_C_ID: ${{ vars.PLUG_C_ID }}
   FRONT_ALLOW_UNAUTHENTICATED: ${{ vars.FRONT_ALLOW_UNAUTHENTICATED || 'false' }}
   BACKEND_ALLOW_UNAUTHENTICATED: ${{ vars.BACKEND_ALLOW_UNAUTHENTICATED || 'false' }}
   RECOGNITION_ALLOW_UNAUTHENTICATED: ${{ vars.RECOGNITION_ALLOW_UNAUTHENTICATED || 'false' }}
@@ -189,6 +195,14 @@ jobs:
               ;;
           esac
           env_vars="TUYA_DRY_RUN=${tuya_dry_run_value},TUYA_REGION=${TUYA_REGION},AUTH_REQUIRED=true"
+          # 実機の Tuya プラグ device ID（#292）。空なら渡さない（Terraform 側で
+          # 設定した値を消さないよう、--remove-env-vars は使わない）。
+          for plug_var in PLUG_A_ID PLUG_B_ID PLUG_C_ID; do
+            plug_value="${!plug_var}"
+            if [ -n "${plug_value}" ]; then
+              env_vars="${env_vars},${plug_var}=${plug_value}"
+            fi
+          done
           secret_vars="DATABASE_URL=database-url:latest"
           secret_vars="${secret_vars},ADMIN_PASSWORD=admin-password:latest"
           secret_vars="${secret_vars},SESSION_SECRET=admin-session-secret:latest"
