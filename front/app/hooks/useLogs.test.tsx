@@ -3,6 +3,8 @@ import { afterEach, test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 
+import type { ActionLog } from "~/types/backendApi";
+
 import { useLogs } from "./useLogs";
 
 const originalFetch = globalThis.fetch;
@@ -21,12 +23,27 @@ class SilentEventSource {
   close() {}
 }
 
-test("SSE が届かないときは約5秒で再取得する", async () => {
+const log: ActionLog = {
+  id: "log-after-refetch",
+  eventId: "event-1",
+  cameraId: "demo-camera-1",
+  cameraName: "カメラ1",
+  motionCode: "POSE_RIGHT_HAND_UP",
+  motionName: "右手上げ",
+  actionId: "action-plug-a-on",
+  actionName: "プラグA オン",
+  status: "SUCCESS",
+  detectedAt: "2026-08-05T03:00:00Z",
+};
+
+test("SSE 不通でも約5秒の再取得で新しいログが結果に現れる", async () => {
   (globalThis as { EventSource?: unknown }).EventSource = SilentEventSource;
   let calls = 0;
   globalThis.fetch = (async () => {
     calls += 1;
-    return new Response(JSON.stringify({ logs: [] }), {
+    // 初回は空。再取得では新しいログを 1 件返す。
+    const logs = calls === 1 ? [] : [log];
+    return new Response(JSON.stringify({ logs }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -37,7 +54,7 @@ test("SSE が届かないときは約5秒で再取得する", async () => {
       queries: { retry: false, staleTime: Infinity, gcTime: Infinity },
     },
   });
-  const { unmount } = renderHook(() => useLogs(100), {
+  const { result, unmount } = renderHook(() => useLogs(100), {
     wrapper: ({ children }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     ),
@@ -50,11 +67,13 @@ test("SSE が届かないときは約5秒で再取得する", async () => {
     }
   });
   assert.ok(calls >= 1, "初回の取得が走る");
+  assert.equal(result.current.data?.length ?? 0, 0);
 
   const initialCalls = calls;
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 6500));
   });
   assert.ok(calls > initialCalls, "SSE 不通でも5秒で再取得する");
+  assert.equal(result.current.data?.[0]?.id, log.id);
   unmount();
 });
