@@ -593,6 +593,9 @@ func (h *Handler) errorHandler(err error, c echo.Context) {
 	} else if errors.Is(err, executor.ErrIRNotConfigured) {
 		status = http.StatusServiceUnavailable
 		message = err.Error()
+	} else if errors.Is(err, service.ErrIRRelayOnly) {
+		status = http.StatusBadRequest
+		message = "赤外線は home-relay 経由で操作します（クラウドから直接は使えません）"
 	} else if errors.Is(err, service.ErrInvalidAction) || errors.Is(err, service.ErrInvalidAppliance) {
 		status = http.StatusBadRequest
 		message = err.Error()

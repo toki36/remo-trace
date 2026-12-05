@@ -23,6 +23,8 @@ var (
 	ErrIRLearningNotCaptured = errors.New("infrared signal has not been captured")
 	ErrIRLearningTimeout     = errors.New("infrared learning timed out")
 	ErrDuplicateAction       = errors.New("an action with the same name already exists")
+	// ErrIRRelayOnly はクラウドから直接 IR を操作できない構成（home-relay 経由）。
+	ErrIRRelayOnly = errors.New("infrared is controlled through home-relay")
 )
 
 type Service struct {
@@ -31,9 +33,18 @@ type Service struct {
 	cooldown          time.Duration
 	now               func() time.Time
 	logHub            *events.LogHub
+	irRelayMode       bool
 	irMu              sync.Mutex
 	irSessions        map[string]*IRLearningSession
 	activeIRSessionID string
+}
+
+// Option は Service の任意設定。
+type Option func(*Service)
+
+// WithIRRelayMode は ESP32 IR の命令を常に home-relay のキューへ保存する。
+func WithIRRelayMode(enabled bool) Option {
+	return func(s *Service) { s.irRelayMode = enabled }
 }
 
 type DetectionResult struct {
@@ -42,7 +53,9 @@ type DetectionResult struct {
 }
 
 type ExecuteResult struct {
-	Success bool   `json:"success"`
+	Success bool `json:"success"`
+	// Queued は送信完了ではなく、home-relay のキューに保存しただけであることを示す。
+	Queued  bool   `json:"queued,omitempty"`
 	Message string `json:"message,omitempty"`
 }
 
@@ -71,8 +84,8 @@ type ApplianceState struct {
 	States      []ApplianceSwitchState `json:"states,omitempty"`
 }
 
-func New(repository store.Store, registry *executor.Registry, cooldown time.Duration, logHub *events.LogHub) *Service {
-	return &Service{
+func New(repository store.Store, registry *executor.Registry, cooldown time.Duration, logHub *events.LogHub, options ...Option) *Service {
+	service := &Service{
 		store:      repository,
 		executor:   registry,
 		cooldown:   cooldown,
@@ -80,6 +93,10 @@ func New(repository store.Store, registry *executor.Registry, cooldown time.Dura
 		logHub:     logHub,
 		irSessions: make(map[string]*IRLearningSession),
 	}
+	for _, option := range options {
+		option(service)
+	}
+	return service
 }
 
 func (s *Service) ProcessDetection(ctx context.Context, event domain.DetectionEvent) (DetectionResult, error) {
@@ -100,7 +117,14 @@ func (s *Service) ProcessDetection(ctx context.Context, event domain.DetectionEv
 	}
 
 	log := *claim.Log
-	if err := s.executor.Execute(ctx, *claim.Action); err != nil {
+	if s.relayIRAction(*claim.Action) {
+		if err := s.enqueueIRCommand(ctx, *claim.Action); err != nil {
+			log.Status = domain.LogFailed
+			log.ErrorMessage = err.Error()
+		} else {
+			log.Status = domain.LogSuccess
+		}
+	} else if err := s.executor.Execute(ctx, *claim.Action); err != nil {
 		log.Status = domain.LogFailed
 		log.ErrorMessage = err.Error()
 		if s.enqueueIRCommandForRelay(ctx, *claim.Action, err) {
@@ -133,18 +157,33 @@ func (s *Service) ExecuteAction(ctx context.Context, actionID string) (ExecuteRe
 	now := s.now()
 	log := domain.ActionLog{EventID: eventID, CameraID: "manual", MotionCode: "MANUAL_TRIGGER", ActionID: action.ID, ActionName: action.Name, DetectedAt: now}
 	result := ExecuteResult{Success: true}
-	executionErr := s.executor.Execute(ctx, action)
-	if executionErr != nil {
-		log.Status = domain.LogFailed
-		log.ErrorMessage = executionErr.Error()
-		result.Success = false
-		result.Message = executionErr.Error()
-		if s.enqueueIRCommandForRelay(ctx, action, executionErr) {
-			log.ErrorMessage = "queued for home relay: " + executionErr.Error()
-			result.Message = "コントローラーに届かないため、中継役のキューに保存しました"
+	var executionErr error
+	if s.relayIRAction(action) {
+		// 中継役方式では、クラウドから直接送らず、常にキューへ保存する。
+		if err := s.enqueueIRCommand(ctx, action); err != nil {
+			log.Status = domain.LogFailed
+			log.ErrorMessage = err.Error()
+			result.Success = false
+			result.Message = err.Error()
+		} else {
+			log.Status = domain.LogSuccess
+			result.Queued = true
+			result.Message = "中継役のキューに保存しました（home-relay 経由）"
 		}
 	} else {
-		log.Status = domain.LogSuccess
+		executionErr = s.executor.Execute(ctx, action)
+		if executionErr != nil {
+			log.Status = domain.LogFailed
+			log.ErrorMessage = executionErr.Error()
+			result.Success = false
+			result.Message = executionErr.Error()
+			if s.enqueueIRCommandForRelay(ctx, action, executionErr) {
+				log.ErrorMessage = "queued for home relay: " + executionErr.Error()
+				result.Message = "コントローラーに届かないため、中継役のキューに保存しました"
+			}
+		} else {
+			log.Status = domain.LogSuccess
+		}
 	}
 	stored, err := s.store.AppendLog(ctx, log)
 	if err != nil {
@@ -164,13 +203,22 @@ func (s *Service) enqueueIRCommandForRelay(ctx context.Context, action domain.Ac
 	if action.ProviderType != domain.ProviderESP32IR || !errors.Is(cause, executor.ErrIRUnavailable) {
 		return false
 	}
+	return s.enqueueIRCommand(ctx, action) == nil
+}
+
+// relayIRAction は、この action を home-relay のキューへ保存する構成か。
+func (s *Service) relayIRAction(action domain.Action) bool {
+	return s.irRelayMode && action.ProviderType == domain.ProviderESP32IR
+}
+
+func (s *Service) enqueueIRCommand(ctx context.Context, action domain.Action) error {
 	var params executor.IRParams
 	if err := json.Unmarshal(action.Params, &params); err != nil {
-		return false
+		return fmt.Errorf("decode infrared action: %w", err)
 	}
 	id, err := domain.NewID("ir")
 	if err != nil {
-		return false
+		return err
 	}
 	_, err = s.store.EnqueueIRCommand(ctx, domain.IRCommand{
 		ID:           id,
@@ -179,7 +227,7 @@ func (s *Service) enqueueIRCommandForRelay(ctx context.Context, action domain.Ac
 		ActionName:   action.Name,
 		Params:       action.Params,
 	})
-	return err == nil
+	return err
 }
 
 func (s *Service) publishLog(log *domain.ActionLog) {

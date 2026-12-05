@@ -61,6 +61,8 @@ type IRHealth struct {
 	IP              string `json:"ip,omitempty"`
 	FirmwareVersion string `json:"firmwareVersion,omitempty"`
 	Message         string `json:"message,omitempty"`
+	// RelayMode はクラウドから直接接続せず、home-relay 経由で送る構成。
+	RelayMode bool `json:"relayMode,omitempty"`
 }
 
 type IRLearnCapture struct {

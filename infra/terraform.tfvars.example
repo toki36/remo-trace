@@ -50,3 +50,7 @@ budget_currency_code  = "USD"
 # 1 / 1 にする（LogHub が同一プロセス内配信のため、複数台だと SSE が届かない）。
 # backend_min_instances = 1
 # backend_max_instances = 1
+
+# クラウドでは ESP32 IR を home-relay 経由で送る（既定 true）。
+# ローカルで IR_CONTROLLER_URL へ直接送る構成だけ false にする。
+# ir_relay_mode = true

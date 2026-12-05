@@ -96,12 +96,13 @@ export interface IRLearningSession {
 export interface IRControllerHealth {
   ok: boolean;
   controllerId?: string;
-  state: "idle" | "learning" | "sending" | "error" | string;
+  state: "idle" | "learning" | "sending" | "error" | "relay" | string;
   wifiConnected: boolean;
   rssi?: number;
   ip?: string;
   firmwareVersion?: string;
   message?: string;
+  relayMode?: boolean;
 }
 
 export interface MotionBinding {
@@ -158,6 +159,7 @@ export interface CreateBindingRequest {
 
 export interface ExecuteActionResponse {
   success: boolean;
+  queued?: boolean;
   message?: string;
 }
 

@@ -21,6 +21,17 @@ export function IRControllerStatus({ applianceId }: IRControllerStatusProps) {
     return <Tag>接続確認中...</Tag>;
   }
 
+  if (data?.relayMode) {
+    return (
+      <Alert
+        type="info"
+        showIcon
+        message="クラウドからは直接使えません（home-relay 経由）"
+        description="ESP32 IR の命令は home-relay のキューに保存され、家側から送信されます。"
+      />
+    );
+  }
+
   if (isError || !data || !data.ok) {
     return (
       <Alert

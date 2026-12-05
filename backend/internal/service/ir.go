@@ -42,6 +42,14 @@ func (s *Service) IRHealth(ctx context.Context, applianceID string) (executor.IR
 	if err != nil {
 		return executor.IRHealth{}, err
 	}
+	if s.irRelayMode && appliance.EffectiveControlProvider() == domain.ProviderESP32IR {
+		return executor.IRHealth{
+			OK:        true,
+			State:     "relay",
+			RelayMode: true,
+			Message:   "クラウドからは直接使えません（home-relay 経由）",
+		}, nil
+	}
 	provider, err := s.irProviderForAppliance(appliance)
 	if err != nil {
 		return executor.IRHealth{}, err
@@ -291,6 +299,9 @@ func (s *Service) TestIR(ctx context.Context, applianceID string) error {
 func (s *Service) irProviderForAppliance(appliance domain.Appliance) (executor.IRProvider, error) {
 	if appliance.EffectiveControlProvider() != domain.ProviderESP32IR {
 		return nil, fmt.Errorf("%w: appliance %s is not controlled by ESP32_IR", ErrInvalidAppliance, appliance.ID)
+	}
+	if s.irRelayMode {
+		return nil, ErrIRRelayOnly
 	}
 	provider, err := s.executor.IRProvider()
 	if err != nil {

@@ -58,6 +58,12 @@ variable "backend_max_instances" {
   }
 }
 
+variable "ir_relay_mode" {
+  type        = bool
+  default     = true
+  description = "ESP32 IR の命令を home-relay のキューへ保存する（クラウドは true）。false はローカルで IR_CONTROLLER_URL を直接使う場合だけ。"
+}
+
 variable "recognition_image" {
   type        = string
   default     = ""
