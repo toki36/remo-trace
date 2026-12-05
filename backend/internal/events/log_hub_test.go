@@ -27,6 +27,23 @@ func TestLogHubClosesFullSubscription(t *testing.T) {
 	}
 }
 
+func TestLogHubDoesNotShareAcrossProcesses(t *testing.T) {
+	// Cloud Run の別インスタンスに相当する 2 つの Hub。プロセスをまたぐ配信は
+	// しないため、ログを保存した側と SSE の接続先が違うと届かない（#290）。
+	writer := NewLogHub()
+	reader := NewLogHub()
+	subscription := reader.Subscribe()
+	defer subscription.Close()
+
+	writer.Publish(domain.ActionLog{ID: "process-local"})
+
+	select {
+	case <-subscription.Events:
+		t.Fatal("log crossed between independent hubs")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestLogHubCloseClosesSubscriptions(t *testing.T) {
 	hub := NewLogHub()
 	subscription := hub.Subscribe()

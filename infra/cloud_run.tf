@@ -58,7 +58,10 @@ resource "google_cloud_run_v2_service" "backend" {
 
     scaling {
       min_instance_count = 0
-      max_instance_count = 3
+      # ログの SSE は backend のプロセス内 LogHub で配信するため、複数
+      # インスタンスだと POST と SSE が別インスタンスに当たり届かない。
+      # 展示中は 1 に固定し、画面側の 5 秒の再取得を保険にする。
+      max_instance_count = 1
     }
 
     # Cloud SQL のプライベート IP（10.x）へは Direct VPC egress で届く。

@@ -97,6 +97,8 @@ export function useLogs(limit = 100) {
       );
       return data.logs;
     },
-    refetchInterval: 30_000,
+    // SSE が別インスタンス（配備中の旧リビジョンなど）に当たった場合の保険。
+    // 通常は SSE で即時反映する。
+    refetchInterval: 5_000,
   });
 }
