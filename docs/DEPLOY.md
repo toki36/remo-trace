@@ -768,12 +768,22 @@ home-camera
 
    `autoscaling.knative.dev/minScale=1` と `maxScale=1` を確認する。
 
-4. **停止後の復帰**: 夜間の自動停止（23:00 JST）と手動 `stop` は backend を min 0 にする（max は変えない）。手動 `start` は DB だけを起動する。展示中に停止したあとは、**Deploy app**（GitHub vars 1 / 1）または次で 1 / 1 に戻す。
+4. **停止後の復帰**: 夜間の自動停止（23:00 JST）と手動 `stop` は backend を min 0 にする（max は変えない）。手動 `start` は Cloud SQL だけを起動する。展示中に停止したあとは、次の順で戻す。
 
-   ```bash
-   gcloud run services update remo-trace-backend --region asia-northeast1 \
-     --min-instances=1 --max-instances=1 --quiet
-   ```
+   1. Cloud SQL を起動し、`RUNNABLE` を待つ。**Start / Stop app** の `action: start`、または次を実行する。
+
+      ```bash
+      gcloud sql instances patch <INSTANCE> --activation-policy=ALWAYS --quiet
+      gcloud sql instances describe <INSTANCE> \
+        --format='value(settings.activationPolicy,state)'   # ALWAYS / RUNNABLE を確認
+      ```
+
+   2. backend を 1 / 1 に戻す。**Deploy app**（GitHub vars 1 / 1）は DB の起動も待つため、これ1回でもよい。Cloud Run だけを戻す場合は、DB が `RUNNABLE` になってから次を実行する。
+
+      ```bash
+      gcloud run services update remo-trace-backend --region asia-northeast1 \
+        --min-instances=1 --max-instances=1 --quiet
+      ```
 
    朝に自動で戻したい場合は、夜間停止を止めるか、展示用の起動操作を別途用意する（現状は朝の自動起動なし）。
 
