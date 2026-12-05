@@ -10,7 +10,7 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 |---|---|
 | `artifact_registry.tf` | Artifact Registry の Docker リポジトリ（直近 5 世代を保持し、30 日を超えた古い世代は削除） |
 | `network.tf` | Cloud SQL 用の VPC・サブネット・プライベートサービス接続（プライベート IP 用） |
-| `sql.tf` | Cloud SQL for PostgreSQL 16（Enterprise・`db-f1-micro`・SSD 10GB・単一ゾーン・自動バックアップ・プライベート IP のみ）とデータベース |
+| `sql.tf` | Cloud SQL for PostgreSQL 16（Enterprise・`db-f1-micro`・SSD 10GB・単一ゾーン・自動バックアップ・プライベート IP のみ）とデータベース。起動・停止は Start / Stop app が行い、Deploy app も停止中の DB を起動する。`activation_policy` は既存インスタンスの更新時に `ignore_changes` で変更しない（新規作成は既定の ALWAYS） |
 | `secrets.tf` | Secret Manager の秘密の「器」（`database-url` など。値は入れない） |
 | `cloud_run.tf` | Cloud Run の front / backend / recognition、実行用サービスアカウント、起動プローブ（`/healthz`）、backend の Direct VPC egress、公開設定 |
 | `budget.tf` | 月額予算と通知（金額・通貨・しきい値は変数） |
@@ -164,6 +164,8 @@ Secret の値・イメージ・実行用 SA の権限がそろってから作る
 terraform plan    # 差分を確認（担当は実行しない）
 terraform apply   # 軍曹が実行
 ```
+
+**再 apply の注意**: `image_tag` は front / backend / recognition の3サービス共通。初回は §3.4 のタグでよいが、再 apply では現在配備中のタグを入れ、揃っていない場合は `front_image` / `backend_image` / `recognition_image` で個別に明示する。未設定のまま既定 `latest` で apply すると、Cloud Run のイメージが `:latest` に戻る。`allowed_origins` も初回を除き空のまま apply しない（backend の CORS が空になる）。再 apply では必須サービス（front / backend、認識が有効なら recognition）の未検出・取得失敗・イメージ空を止め、front URL の取得失敗・空、traffic 一覧の取得失敗・解析失敗・空一覧も止める。分割配信・切り戻し時は、traffic が向いている**すべての**リビジョンの image を確認し（任意の1つを代表にしない）、同一サービス内で複数イメージが配信されている場合は維持方針を決めるまで止める。plan が失敗したら apply しない。現在値は `gcloud run services describe <service> --format='value(spec.template.spec.containers[0].image)'`、URL は `--format='value(status.url)'`、traffic は `--format='value(status.traffic)'` で確認する。
 
 ### 5. front の URL を CORS に反映
 

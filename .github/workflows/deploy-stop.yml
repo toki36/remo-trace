@@ -79,21 +79,30 @@ jobs:
           gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
             --activation-policy=NEVER \
             --quiet
+          # 1 サービスの失敗で止めず、残りも処理して最後にまとめて失敗を報告する。
+          failed=()
           for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
               --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
-              gcloud run services update "${service}" \
+              if ! gcloud run services update "${service}" \
                 --region "${REGION}" \
                 --min-instances=0 \
-                --quiet
+                --quiet; then
+                echo "::error::failed to update ${service}"
+                failed+=("${service}")
+              fi
             elif echo "${output}" | grep -qE "Cannot find service|NOT_FOUND|not found|404"; then
               echo "skip (not found): ${service}"
             else
               echo "::error::failed to describe ${service}: ${output}"
-              exit 1
+              failed+=("${service}")
             fi
           done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::failed to stop ${#failed[@]} service(s): ${failed[*]}"
+            exit 1
+          fi
 
   stop-manual:
     name: stop (manual)
@@ -122,21 +131,30 @@ jobs:
           gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
             --activation-policy=NEVER \
             --quiet
+          # 1 サービスの失敗で止めず、残りも処理して最後にまとめて失敗を報告する。
+          failed=()
           for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
               --region "${REGION}" --format='value(metadata.name)' 2>&1)"; then
               echo "scaling to 0: ${service}"
-              gcloud run services update "${service}" \
+              if ! gcloud run services update "${service}" \
                 --region "${REGION}" \
                 --min-instances=0 \
-                --quiet
+                --quiet; then
+                echo "::error::failed to update ${service}"
+                failed+=("${service}")
+              fi
             elif echo "${output}" | grep -qE "Cannot find service|NOT_FOUND|not found|404"; then
               echo "skip (not found): ${service}"
             else
               echo "::error::failed to describe ${service}: ${output}"
-              exit 1
+              failed+=("${service}")
             fi
           done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::failed to stop ${#failed[@]} service(s): ${failed[*]}"
+            exit 1
+          fi
 
   start-manual:
     name: start (manual)

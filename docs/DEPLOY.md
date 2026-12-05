@@ -141,13 +141,12 @@ printf '%s' "${INTERNAL_API_KEY}" | gcloud secrets versions add internal-api-key
 RELAY_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${RELAY_TOKEN}" | gcloud secrets versions add relay-token --data-file=-
 
-# HMAC の kid 一覧（security §2.1）。{"kid": "secret"} の JSON。値は画面に出さない。
-# 複数 kid を持つので、初期は1件でも、ローテーション時は既存の JSON に追記する（§6.7）。
-read -rsp "kid (例 k1): " RECOGNITION_KID; echo
-RECOGNITION_KID_SECRET="$(openssl rand -hex 32)"
-printf '{"%s":"%s"}' "${RECOGNITION_KID}" "${RECOGNITION_KID_SECRET}" > recognition-keys.json
-gcloud secrets versions add recognition-ingest-keys --data-file=recognition-keys.json
-rm -f recognition-keys.json
+# HMAC の kid 一覧（security §2.1）。kid は小文字英数字 1〜16 文字（例 k1）。
+# 秘密は画面に出さず、権限 600 の recognition-token-secret-<kid>.txt に書く。
+# 前提: infra の terraform apply で recognition-ingest-keys が作成済み。
+bash scripts/cloud/register-recognition-keys.sh --kid k1
+# 表示されたファイル recognition-token-secret-k1.txt の中身（改行なし）を、
+# 家の CLOUD_TOKEN_SECRET に設定する。削除は家へ渡したあとに行う（下記）。
 
 SESSION_SECRET="$(openssl rand -hex 32)"
 printf '%s' "${SESSION_SECRET}" | gcloud secrets versions add admin-session-secret --data-file=-
@@ -162,6 +161,8 @@ printf '%s' "${TUYA_ACCESS_ID}" | gcloud secrets versions add tuya-access-id --d
 read -rsp "Tuya secret key: " TUYA_SECRET_KEY; echo
 printf '%s' "${TUYA_SECRET_KEY}" | gcloud secrets versions add tuya-secret-key --data-file=-
 ```
+
+HMAC 鍵の追加・確認の詳細は [scripts/cloud/README.md](../scripts/cloud/README.md)。別プロジェクトでは、登録と確認の両方に `--project <ID>` を付ける。`recognition-token-secret-k1.txt` は、中身を家の `CLOUD_TOKEN_SECRET` に設定したあとで `rm -f recognition-token-secret-k1.txt` により削除する（先に消さない）。
 
 確認:
 
@@ -225,10 +226,116 @@ docker push "${REPO}/front:latest"
 
 ### 3.5 全体を apply
 
-Secret の値・イメージ・実行用 SA の権限がそろってから作る。
+Secret の値・イメージ・実行用 SA の権限がそろってから作る。**apply の前に、現在の配備を巻き戻さないことを確認する。**
+
+- [ ] `image_tag` は front / backend / recognition の**3サービス共通**の既定タグ。再 apply では、現在配備中の各サービスのタグを確認し、共通で揃っているならそのタグを入れる。揃っていない場合は `front_image` / `backend_image` / `recognition_image` で**サービスごとに明示**する（認識が無効なら recognition は不要）。初回は §3.4 で push したタグ（例 `latest`）。未設定のまま既定 `latest` で apply すると、`:latest` に戻る。
+- [ ] `allowed_origins` に現在の front URL を入れる。初回は front がまだ無いので空でよい（§3.7 で入れて再 apply する）。**2回目以降**は空のまま apply すると、backend の CORS 許可が空になる。
+- [ ] traffic を分割している、またはリビジョンを切り戻している場合は、サービス定義の image ではなく、**traffic が向いているすべてのリビジョン**の image を確認する（任意の1つを代表にしない）。
+- [ ] 再 apply 時の確認コマンドが失敗したら、apply に進まない（必須サービスの未検出、traffic 一覧の取得・解析失敗、空一覧、イメージ・URL の空も止める）。同一サービス内で複数イメージが配信されている場合は、維持方針を決めるまで止める。plan が失敗したら apply しない。
+
+**初回（Cloud Run をまだ作っていない）**: 配備中のイメージは無い。§3.4 で push したタグを `image_tag` に入れる（例 `latest`）。`allowed_origins` は空でよい（§3.7 で入れる）。
 
 ```bash
-terraform plan     # 差分を見る
+terraform plan     # image_tag が意図したタグか
+```
+
+plan が成功し、差分を確認してから apply する。plan が失敗したら apply しない。
+
+```bash
+terraform apply
+```
+
+**再 apply（Deploy app で配備済み）**: 次の確認がすべて成功してから apply する。`services` は必須サービス。認識が有効なら `remo-trace-recognition` を追加する。
+
+```bash
+(
+  set -euo pipefail
+  region="asia-northeast1"
+  services=(remo-trace-front remo-trace-backend)
+  # 認識が有効なら次を有効にする
+  # services+=(remo-trace-recognition)
+
+  # 必須サービスの現在イメージ（未検出・取得失敗・空は止める）
+  for service in "${services[@]}"; do
+    if ! output="$(gcloud run services describe "${service}" --region "${region}" \
+      --format='value(spec.template.spec.containers[0].image)' 2>&1)"; then
+      printf '取得に失敗（必須）: %s: %s\n' "${service}" "${output}" >&2
+      exit 1
+    fi
+    if [ -z "${output}" ]; then
+      printf 'イメージが空です: %s\n' "${service}" >&2
+      exit 1
+    fi
+    printf '%s: %s\n' "${service}" "${output}"
+  done
+
+  # front の URL（CORS）。取得失敗・空は止める
+  if ! front_url="$(gcloud run services describe remo-trace-front --region "${region}" \
+    --format='value(status.url)')"; then
+    printf 'front URL の取得に失敗\n' >&2
+    exit 1
+  fi
+  if [ -z "${front_url}" ]; then
+    printf 'front URL が空です\n' >&2
+    exit 1
+  fi
+  printf 'front URL: %s\n' "${front_url}"
+
+  # traffic が向いている全リビジョンの image（分割・切り戻し）
+  for service in "${services[@]}"; do
+    if ! traffic_json="$(gcloud run services describe "${service}" --region "${region}" \
+      --format=json 2>&1)"; then
+      printf '配信先一覧の取得に失敗: %s: %s\n' "${service}" "${traffic_json}" >&2
+      exit 1
+    fi
+    if ! revisions="$(printf '%s' "${traffic_json}" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+for item in (data.get("status", {}).get("traffic") or []):
+    name = item.get("revisionName")
+    if name:
+        print(name)
+' 2>/dev/null)"; then
+      printf '配信先一覧を解析できません: %s\n' "${service}" >&2
+      exit 1
+    fi
+    if [ -z "${revisions}" ]; then
+      printf '配信先リビジョンが空です: %s\n' "${service}" >&2
+      exit 1
+    fi
+    serving_image=""
+    while IFS= read -r revision; do
+      [ -n "${revision}" ] || continue
+      if ! image="$(gcloud run revisions describe "${revision}" --region "${region}" \
+        --format='value(spec.containers[0].image)')"; then
+        printf 'リビジョンの image 取得に失敗: %s / %s\n' "${service}" "${revision}" >&2
+        exit 1
+      fi
+      if [ -z "${image}" ]; then
+        printf 'リビジョンの image が空です: %s / %s\n' "${service}" "${revision}" >&2
+        exit 1
+      fi
+      printf '%s / %s: %s\n' "${service}" "${revision}" "${image}"
+      if [ -z "${serving_image}" ]; then
+        serving_image="${image}"
+      elif [ "${image}" != "${serving_image}" ]; then
+        printf '同じサービス内で複数イメージが配信中です: %s。維持方針を決めるまで apply しない\n' "${service}" >&2
+        exit 1
+      fi
+    done <<< "${revisions}"
+  done
+)
+```
+
+traffic 一覧が空・取得失敗・解析失敗、イメージや URL が空、同じサービス内で複数イメージが配信されている場合は、apply に進まない。表示されたタグが揃っていれば `image_tag` にその値、揃わなければ `front_image` / `backend_image` / `recognition_image` で個別に指定する（同一サービス内の複数イメージは、どれを残すか決めてから apply する）。
+
+```bash
+terraform plan     # 差分を見る（イメージが :latest や CORS 空に戻っていないか）
+```
+
+plan が成功し、差分を確認してから apply する。plan が失敗したら apply しない。
+
+```bash
 terraform apply
 ```
 
@@ -253,7 +360,7 @@ terraform output cloud_sql_connection_name
 terraform output front_url
 ```
 
-`terraform.tfvars` の `allowed_origins` に front の URL を入れて再 apply する。
+`terraform.tfvars` の `allowed_origins` に front の URL を入れ、`image_tag` も現在配備中のタグのままか確認して再 apply する（§3.5 のチェック。認識が有効なら recognition も含める。個別イメージを指定している場合は `front_image` / `backend_image` / `recognition_image` を維持する）。分割配信・切り戻し時は、§3.5 の手順で traffic が向いている全リビジョンを確認する。`allowed_origins` が空、または `image_tag` が違うまま apply すると、CORS と配備済みイメージが巻き戻る。
 
 ```bash
 terraform apply
@@ -330,6 +437,8 @@ Actions → **Start / Stop app** → Run workflow → `action: stop` → `produc
 - Cloud SQL を停止する（`activationPolicy=NEVER`）。
 - Cloud Run を最小 0 にする（サービスは残す）。認識サービスも対象（無い場合は skip）。
 - 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
+
+Cloud SQL の起動・停止は **Start / Stop app** が行う。**Deploy app も、停止中の DB を起動して待つ**（§5.3）。Terraform は**既存インスタンスの更新時**に `activation_policy` を変更しない（`infra/sql.tf` の `ignore_changes`）。新規作成時は Cloud SQL の既定（`ALWAYS`）に従う。
 
 停止用 SA には、Cloud Run の min-instances 更新がイメージを参照するため、**images リポジトリ限定**の `roles/artifactregistry.reader` が付く。Terraform の `_iam_member` は非 authoritative で、手動で付けた同じ role と衝突しない。
 
@@ -527,25 +636,60 @@ home-camera
 
 #### 現行を残したまま次期 kid を追加する
 
-1. 現在の一覧を手元に取り、**値を表示しない**まま次期 kid を追記する（例: `k1` を残して `k2` を足す）。
+1. 次期 kid を追記する（例: `k1` を残して `k2` を足す）。スクリプトが kid を検証し、最新の一覧に追記して、秘密を権限 600 のファイルに書く。値は画面に出ない。
 
    ```bash
-   gcloud secrets versions access latest --secret=recognition-ingest-keys > keys.json
-   # エディタで {"k1":"...","k2":"..."} にする。値は画面・チャットに出さない
-   gcloud secrets versions add recognition-ingest-keys --data-file=keys.json
-   rm -f keys.json
+   bash scripts/cloud/register-recognition-keys.sh --kid k2 --add
+   bash scripts/cloud/register-recognition-keys.sh --verify --kid k2
    ```
 
+   別プロジェクトでは、登録と確認の両方に `--project <ID>` を付ける。詳細は [scripts/cloud/README.md](../scripts/cloud/README.md)。
+
 2. 認識に反映する。設計では最大 60 秒で読み直すが、**ボリュームの反映遅延は未確認**。急ぐ場合は **Deploy app** で新しいリビジョンを作る（`RECOGNITION_ENABLED=true`）。
-3. 家のカメラ中継を次期 kid に切り替える（#232 の設定。旧 `CLOUD_API_KEY` からの移行手順に従う）。接続ログで成功を確認する。
-4. 旧 kid を一覧から外す（同じく新しい版を追加）。新しい接続は 401、既存の接続は最大 60 秒の再確認で 4401 になる。
+3. 家のカメラ中継を次期 kid に切り替える。`CLOUD_TOKEN_KID=k2` とし、`CLOUD_TOKEN_SECRET` には `recognition-token-secret-k2.txt` の中身（改行なし）を設定する。設定後にファイルを削除する。接続ログで成功を確認する。
+4. 旧 kid を一覧から外す。失効には専用オプションが無いため、最新の一覧から旧 kid を削除して新しい版を追加する。次の例は `k1` を外す（`KID_TO_REMOVE` を変える）。**値を表示せず、`umask 077`・権限 600・末尾改行なし**で扱う。
+
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     PROJECT_ID=""   # 登録時と同じプロジェクト。既定プロジェクトなら空のまま
+     project_args=()
+     if [ -n "${PROJECT_ID}" ]; then project_args=(--project "${PROJECT_ID}"); fi
+     keys_file="$(mktemp)"
+     trap 'rm -f "${keys_file}"' EXIT
+     gcloud "${project_args[@]}" secrets versions access latest \
+       --secret=recognition-ingest-keys > "${keys_file}"
+     chmod 600 "${keys_file}"
+     KID_TO_REMOVE=k1 python3 -c '
+   import json, os, sys
+   data = json.load(open(sys.argv[1], encoding="utf-8"))
+   if not isinstance(data, dict) or not data:
+       raise SystemExit("鍵一覧が空、または JSON オブジェクトではありません。中止します。")
+   kid = os.environ["KID_TO_REMOVE"]
+   if kid not in data:
+       raise SystemExit("指定した kid は一覧にありません。何も変更しません。")
+   data.pop(kid)
+   if not data:
+       raise SystemExit("最後の kid は削除できません。先に次の kid を追加してください。")
+   with open(sys.argv[1], "w", encoding="utf-8") as f:
+       f.write(json.dumps(data, separators=(",", ":")))
+   ' "${keys_file}"
+     gcloud "${project_args[@]}" secrets versions add recognition-ingest-keys \
+       --data-file="${keys_file}"
+   )
+   ```
+
+   `PROJECT_ID` は登録時と同じ値にし、`access` と `add` の両方に付ける。この `access` から `add` までの区間は、他の端末・Cloud Shell・手動の鍵更新と並行しない（スクリプトのロックとは別）。取得に失敗した場合は `set -e` で版を追加しない。空・不正な JSON、最後の1件を消す操作、**対象の kid が一覧に無い場合**も `python3` の検査で止まり、版は追加されない。手作業で編集する場合も、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。追加と確認はスクリプトを推奨する。
+
 5. 確認: 次期 kid で接続できる、旧 kid の新規接続が 401、旧 kid の既存接続が 4401 で閉じる（Cloud Run のログ）。
 
-#### ロールバック（旧 kid を再度有効にする）
+#### ロールバック（鍵を切り替える必要があるとき）
 
-- 一覧の JSON に旧 kid を戻して新しい版を追加し、家のカメラ中継も旧 kid に戻す。反映は新しいインスタンス、または最大 60 秒（未確認）。
-- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らないため、JSON も戻す。
-- 旧 kid の secret は Secret Manager の版履歴に残る（確認するときも値を画面に出さない）。
+- **失効した kid と秘密は元に戻さない。** 戻す必要がある場合は、新しい kid（例 `k3`）を `bash scripts/cloud/register-recognition-keys.sh --kid k3 --add` で追加し、`--verify --kid k3` で確認して、家の `CLOUD_TOKEN_KID` / `CLOUD_TOKEN_SECRET` を新しい値に更新する。
+- 一覧を手作業で編集する場合は、kid の形式（`[a-z0-9]{1,16}`）・`umask 077`・権限 600・末尾改行なしを守る。
+- 直前の Cloud Run リビジョンに戻す場合は `gcloud run services update-traffic`（§8.1）。ただし Secret の版は戻らない。鍵一覧も巻き戻さず、失効済みの kid を戻さない（古いリビジョンも同じ Secret を読む）。
+- 失効した kid の秘密は Secret Manager の版履歴に残るが、再使用しない（確認するときも値を画面に出さない）。
 
 ### 6.8 旧 X-API-Key からの移行（#232）
 

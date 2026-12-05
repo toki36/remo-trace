@@ -8,6 +8,13 @@ resource "google_sql_database_instance" "main" {
 
   depends_on = [google_service_networking_connection.private_services]
 
+  # 起動・停止は Start / Stop app（gcloud）が行う。Deploy app も停止中の DB を起動する。
+  # Terraform は既存インスタンスの更新時に activation_policy を変更しない
+  # （ignore_changes。新規作成時は Cloud SQL の既定 ALWAYS に従う）。#278
+  lifecycle {
+    ignore_changes = [settings[0].activation_policy]
+  }
+
   settings {
     # 新規インスタンスの既定は ENTERPRISE_PLUS で、db-f1-micro は使えない。
     # 設計・費用（docs/cloud-architecture.md §4.2/§8）に合わせて ENTERPRISE を明示する。
