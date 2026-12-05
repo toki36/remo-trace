@@ -160,7 +160,8 @@ jobs:
     name: start (manual)
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'start'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 20 分の待機（期限方式）に認証・describe の時間を足しても収まるようにする。
+    timeout-minutes: 25
     environment: production
 
     steps:
@@ -180,29 +181,65 @@ jobs:
         run: |
           set -euo pipefail
           echo "starting Cloud SQL: ${CLOUD_SQL_INSTANCE}"
+          # 同期で待つと gcloud 側の待機上限（約 10 分）で打ち切られるため、
+          # --async で開始し、操作の完了と RUNNABLE を合計 20 分まで待つ。
           gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
             --activation-policy=ALWAYS \
+            --async \
             --quiet
-          # Deploy app と同じく、RUNNABLE になるまで待つ（10 秒 × 最大 60 回）。
+          # 開始した操作を取得する（同じインスタンスの操作は concurrency で直列化済み）。
+          operations="$(gcloud sql operations list \
+            --instance="${CLOUD_SQL_INSTANCE}" \
+            --filter='status!=DONE' \
+            --format='value(name)')"
+          operation="$(echo "${operations}" | awk 'NF {print; exit}')"
+          if [ -n "${operation}" ]; then
+            echo "Cloud SQL start operation: ${operation}"
+          else
+            echo "::warning::could not find a running Cloud SQL operation; waiting on instance state only"
+          fi
           # 停止中のインスタンスも state は RUNNABLE のままなので、
-          # settings.activationPolicy も合わせて確認する。
+          # settings.activationPolicy も合わせて確認する（最大 20 分）。
+          # 操作が DONE になる前に state だけを見て終了しないよう、両方を確認する。
           read_sql() {
             gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
               --format='value(settings.activationPolicy,state)'
           }
-          for attempt in $(seq 1 60); do
+          read_operation_status() {
+            if [ -z "${operation}" ]; then
+              echo "UNKNOWN"
+              return 0
+            fi
+            gcloud sql operations describe "${operation}" \
+              --format='value(status)' 2>/dev/null || echo "UNKNOWN"
+          }
+          policy=""
+          state=""
+          operation_status="UNKNOWN"
+          attempt=0
+          deadline=$(( SECONDS + 1200 ))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            attempt=$(( attempt + 1 ))
             read_values="$(read_sql)"
             policy="$(echo "${read_values}" | awk '{print $1}')"
             state="$(echo "${read_values}" | awk '{print $2}')"
-            if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
+            operation_status="$(read_operation_status)"
+            if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ] \
+              && { [ -z "${operation}" ] || [ "${operation_status}" = "DONE" ]; }; then
               break
             fi
-            echo "waiting for Cloud SQL (policy=${policy} state=${state}) ${attempt}/60"
+            echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${operation_status}) attempt=${attempt} remaining=$(( deadline - SECONDS ))s"
             sleep 10
           done
-          if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ]; then
-            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} is not ready within 10 minutes (policy=${policy} state=${state})"
+          if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ] \
+            || { [ -n "${operation}" ] && [ "${operation_status}" != "DONE" ]; }; then
+            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} is not ready within 20 minutes (policy=${policy} state=${state} operation=${operation:-unknown} status=${operation_status}). The start operation may still be running."
+            echo "check the operation:"
+            echo "  gcloud sql operations list --instance=${CLOUD_SQL_INSTANCE} --filter='status!=DONE'"
+            echo "  gcloud sql operations describe ${operation:-<operation>} --format='value(status)'"
+            echo "check the instance:"
+            echo "  gcloud sql instances describe ${CLOUD_SQL_INSTANCE} --format='value(settings.activationPolicy,state)'"
             exit 1
           fi
-          echo "Cloud SQL is ready (policy=${policy} state=${state})"
+          echo "Cloud SQL is ready (policy=${policy} state=${state} operation=${operation_status})"
           echo "Cloud Run は最小 0 のまま。必要なら deploy を実行する。"
