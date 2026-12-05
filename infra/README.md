@@ -188,7 +188,15 @@ terraform apply
 ## 権限
 
 - deploy 用 SA（`github-deploy`）: `run.admin`、`artifactregistry.writer`、実行用 SA に限定した `iam.serviceAccountUser`、Cloud SQL の起動確認用の最小権限（custom role）。
-- 夜間・手動停止用 SA（`github-stop`）: custom role で Cloud SQL の get/update、Cloud Run services の get/update、`run.operations.get`、`run.revisions.list` を持つ。`run.revisions.list` は `gcloud run services update --min-instances` が既存リビジョンを参照するために必要。さらに **images リポジトリ限定**の `roles/artifactregistry.reader` を持つ（Cloud Run の min-instances 更新がイメージを参照するため。`_iam_member` の非 authoritative な付与）。配備権限は持たない。
+- 夜間・手動停止用 SA（`github-stop`）: custom role で Cloud SQL の get/update、Cloud Run services の get/update、`run.operations.get`、`run.revisions.list` を持つ。`run.revisions.list` は `gcloud run services update --min-instances` が既存リビジョンを参照するために必要。さらに **images リポジトリ限定**の `roles/artifactregistry.reader` を持つ（Cloud Run の min-instances 更新がイメージを参照するため。`_iam_member` の非 authoritative な付与）。**実行用 SA に限定した `roles/iam.serviceAccountUser`** も持つ（Cloud Run の更新で実行用 SA の `iam.serviceaccounts.actAs` が必要。プロジェクト全体には付けない）。配備権限は持たない。
+  - 応急処置（Terraform の apply を待てないとき）: 対象を実行用 SA に限定して手動で付ける。`add-iam-policy-binding` は既存の bindings を残すため、Terraform の `_iam_member` と同じ付与と衝突しない。`PROJECT_ID` は自分のプロジェクトにする。
+
+    ```bash
+    gcloud iam service-accounts add-iam-policy-binding \
+      "remo-trace-runtime@PROJECT_ID.iam.gserviceaccount.com" \
+      --member="serviceAccount:github-stop@PROJECT_ID.iam.gserviceaccount.com" \
+      --role="roles/iam.serviceAccountUser"
+    ```
 - WIF は deploy 用と stop 用で**プールごと分け**、provider の信頼条件は `workflow_ref`（main の deploy-app.yml / deploy-stop.yml）と ref・environment（deploy は production、stop は production または production-nightly）まで限定する。同じプールだと principalSet が同じになり、停止用 SA を配備から impersonate できてしまうため。
 - 実行用 SA: `cloudsql.client`、`secretmanager.secretAccessor`、`logging.logWriter`。
 - backend は**公開（`backend_allow_unauthenticated = true`）を前提**にする。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵（`X-API-Key` / `X-Relay-Token`）で守る。非公開にする場合は、front の実行用 SA に `roles/run.invoker` を付け、家側の 2 つにも ID トークンを持たせる必要がある（現状は未実装）。

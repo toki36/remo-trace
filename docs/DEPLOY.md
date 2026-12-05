@@ -375,6 +375,26 @@ plan が成功し、差分を確認してから apply する。plan が失敗し
 terraform apply
 ```
 
+#### 停止用 SA の actAs 権限だけを追加する（#294）
+
+既に配備済みの環境で、stop の Cloud Run 更新だけが `iam.serviceaccounts.actAs` で失敗する場合、`google_service_account_iam_member.stopper_service_account_user` だけを追加する。**apply の前に plan で、追加がこの1件だけであることを確認する。**
+
+```bash
+cd infra
+terraform plan -target=google_service_account_iam_member.stopper_service_account_user
+```
+
+- `Plan: 1 to add, 0 to change, 0 to destroy.` で、追加が `google_service_account_iam_member.stopper_service_account_user` だけなら OK。
+- それ以外の差分が出た、または plan が失敗した場合は apply しない。§3.5 の確認（イメージ・CORS）を済ませる。
+
+```bash
+terraform apply -target=google_service_account_iam_member.stopper_service_account_user
+```
+
+- これは stop 用 SA から実行用 SA への `roles/iam.serviceAccountUser` を、実行用 SA に限定して追加する（プロジェクト全体には付けない）。
+- 軍曹が既に手動で同じ権限を付けている場合も、`_iam_member` は非 authoritative なので plan は 1 add のままで、apply が他の bindings を消すことはない。
+- Terraform を待てないときの応急処置は `infra/README.md` の「権限」にある `gcloud iam service-accounts add-iam-policy-binding` を使う。
+
 ### 3.6 GitHub の変数を登録する
 
 全体 apply の後、次の値を取得して GitHub の Actions 変数に登録する（§2 の表）。初回 deploy の前に必ず終える。
@@ -476,7 +496,7 @@ Actions → **Start / Stop app** → Run workflow → `action: stop` → `produc
 
 Cloud SQL の起動・停止は **Start / Stop app** が行う。**Deploy app も、停止中の DB を起動して待つ**（§5.3）。Terraform は**既存インスタンスの更新時**に `activation_policy` を変更しない（`infra/sql.tf` の `ignore_changes`）。新規作成時は Cloud SQL の既定（`ALWAYS`）に従う。
 
-停止用 SA には、Cloud Run の min-instances 更新がイメージを参照するため、**images リポジトリ限定**の `roles/artifactregistry.reader` が付く。Terraform の `_iam_member` は非 authoritative で、手動で付けた同じ role と衝突しない。
+停止用 SA には、Cloud Run の min-instances 更新がイメージを参照するため、**images リポジトリ限定**の `roles/artifactregistry.reader` が付く。Terraform の `_iam_member` は非 authoritative で、手動で付けた同じ role と衝突しない。また、Cloud Run の更新で実行用 SA の新しいリビジョンを作るため、**実行用 SA に限定した `roles/iam.serviceAccountUser`** も必要（#294。プロジェクト全体には付けない）。付与は §3.5 の「停止用 SA の actAs 権限だけを追加する」を参照。
 
 ### 5.2 夜間の自動停止
 
@@ -866,6 +886,7 @@ backend も同様。
 | deploy が WIF で失敗（`unauthorized_client` など） | `WIF_PROVIDER` が配備用（`terraform output workload_identity_provider`）か。`DEPLOY_SERVICE_ACCOUNT` が `github-deploy` か。リポジトリ・main・`production` の条件に合っているか |
 | stop が WIF で失敗 | `STOP_WIF_PROVIDER` / `STOP_SERVICE_ACCOUNT`（`github-stop`）を使っているか。`production` または `production-nightly` か |
 | 403（権限不足） | deploy 用 SA の `run.admin`・`artifactregistry.writer`・custom role、実行用 SA の `cloudsql.client` / `secretmanager.secretAccessor` を確認 |
+| stop の Cloud Run 更新だけ 403（`iam.serviceaccounts.actAs`） | stop 用 SA に、実行用 SA に限定した `roles/iam.serviceAccountUser` が無い（#294）。§3.5 の「停止用 SA の actAs 権限だけを追加する」を実行する。急ぐ場合は `infra/README.md` の「権限」にある手動コマンドを使う |
 | Secret が見つからない | `terraform output secret_ids` の名前と Cloud Run の参照（`database-url` など）が一致するか。`latest` の版があるか |
 | Cloud Run が起動しない（PORT） | Cloud Run が `PORT` を注入する。コンテナは 8080 で待ち受ける（`PORT` を環境変数で設定しない）。front は `HOST=0.0.0.0` |
 | DB に接続できない | 停止中（`activationPolicy=NEVER`）でないか。プライベート IP・Direct VPC egress。`sslmode=require` と Cloud SQL の `ENCRYPTED_ONLY`。deploy は停止中なら自動で起動する |
