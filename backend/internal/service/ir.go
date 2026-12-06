@@ -30,6 +30,16 @@ type IRLearningSession struct {
 // ポーリング分待つ。
 const irLearningStartWait = 20 * time.Second
 
+// irCleanupTimeout は停止命令の保存に使う期限。クライアントのリクエストが
+// 切断・期限切れになっても、後片付けを独立して完了させるために使う。
+const irCleanupTimeout = 10 * time.Second
+
+// irCleanupContext は、リクエストの切断や期限切れに左右されない後片付け用の
+// context を返す。
+func irCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), irCleanupTimeout)
+}
+
 // irRelayLearnResult は home-relay が返す学習結果。
 type irRelayLearnResult struct {
 	OK      bool                     `json:"ok"`
@@ -104,7 +114,13 @@ func (s *Service) StartIRLearning(ctx context.Context, applianceID string, timeo
 			return IRLearningSession{}, ErrIRLearningConflict
 		}
 		if relay {
-			s.enqueueIRLearnStopLocked(ctx, active)
+			cleanupCtx, cancel := irCleanupContext(ctx)
+			err := s.enqueueIRLearnStop(cleanupCtx, active)
+			cancel()
+			if err != nil {
+				// 停止を保存できないときは古いセッションを残し、次の status/start で再試行する。
+				return IRLearningSession{}, fmt.Errorf("enqueue infrared stop for expired session: %w", err)
+			}
 		} else {
 			_, _ = provider.StopLearning(ctx)
 		}
@@ -157,8 +173,23 @@ func (s *Service) startIRLearningRelayLocked(ctx context.Context, appliance doma
 		return IRLearningSession{}, err
 	}
 	failed := func(message string) (IRLearningSession, error) {
-		cleanup := &IRLearningSession{SessionID: command.ID, ControllerID: controllerID}
-		_ = s.enqueueIRLearnStop(ctx, cleanup)
+		cleanup := &IRLearningSession{
+			SessionID:    command.ID,
+			ApplianceID:  appliance.ID,
+			ControllerID: controllerID,
+			State:        "stopping",
+			ExpiresAt:    s.now(),
+		}
+		// リクエストが切断・期限切れでも停止を予約できるよう、独立した期限で保存する。
+		cleanupCtx, cancel := irCleanupContext(ctx)
+		err := s.enqueueIRLearnStop(cleanupCtx, cleanup)
+		cancel()
+		if err != nil {
+			// 停止を保存できないときはセッションを残し、次の status/start で再試行する。
+			s.irSessions[cleanup.SessionID] = cleanup
+			s.activeIRSessionID = cleanup.SessionID
+			return IRLearningSession{}, fmt.Errorf("%s (enqueue infrared stop: %w)", message, err)
+		}
 		return IRLearningSession{}, fmt.Errorf("%s", message)
 	}
 	confirmed, err := s.waitIRCommand(ctx, command.ID, irLearningStartWait)
@@ -581,7 +612,13 @@ func (s *Service) confirmIRLearningRelay(ctx context.Context, appliance domain.A
 		return domain.Action{}, ErrIRLearningNotFound
 	}
 	if !s.now().Before(session.ExpiresAt) {
-		s.enqueueIRLearnStopLocked(ctx, session)
+		cleanupCtx, cancel := irCleanupContext(ctx)
+		err := s.enqueueIRLearnStop(cleanupCtx, session)
+		cancel()
+		if err != nil {
+			// 停止を保存できないときはセッションを残し、次の status/confirm/start で再試行する。
+			return domain.Action{}, fmt.Errorf("enqueue infrared stop for expired session: %w", err)
+		}
 		delete(s.irSessions, session.SessionID)
 		s.activeIRSessionID = ""
 		return domain.Action{}, ErrIRLearningTimeout

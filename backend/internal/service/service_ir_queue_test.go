@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -277,6 +278,185 @@ func TestRelayLearningCaptureConfirmAndStop(t *testing.T) {
 	stopCommand := claimIRCommand(t, repository, domain.IRCommandLearnStop, nil)
 	if stopCommand.ID == "" || stopCommand.ActionID != session.SessionID {
 		t.Fatalf("stop command = %+v, want unique id for session %s", stopCommand, session.SessionID)
+	}
+}
+
+// irEnqueueGuardStore は停止命令の保存失敗や、期限切れ ctx での保存を模擬する。
+type irEnqueueGuardStore struct {
+	store.Store
+	mu            sync.Mutex
+	failStop      bool
+	rejectDoneCtx bool
+	stops         []string
+}
+
+func (s *irEnqueueGuardStore) EnqueueIRCommand(ctx context.Context, command domain.IRCommand) (domain.IRCommand, error) {
+	s.mu.Lock()
+	failStop := s.failStop
+	rejectDone := s.rejectDoneCtx
+	s.mu.Unlock()
+	if rejectDone && ctx.Err() != nil {
+		return domain.IRCommand{}, ctx.Err()
+	}
+	if failStop && command.Type == domain.IRCommandLearnStop {
+		return domain.IRCommand{}, errors.New("stop queue unavailable")
+	}
+	enqueued, err := s.Store.EnqueueIRCommand(ctx, command)
+	if err == nil && command.Type == domain.IRCommandLearnStop {
+		s.mu.Lock()
+		s.stops = append(s.stops, command.ActionID)
+		s.mu.Unlock()
+	}
+	return enqueued, err
+}
+
+func (s *irEnqueueGuardStore) setFailStop(fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failStop = fail
+}
+
+func (s *irEnqueueGuardStore) stopActions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.stops...)
+}
+
+func TestRelayLearningStopUsesDetachedContextAfterRequestCancelled(t *testing.T) {
+	appService, repository, action := irRelayService(t)
+	// リクエストの ctx が終わった状態での保存を拒否し、後片付けが独立した
+	// context で行われていることを確認する。
+	guard := &irEnqueueGuardStore{Store: repository, rejectDoneCtx: true}
+	appService.store = guard
+
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		session IRLearningSession
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		session, err := appService.StartIRLearning(ctx, action.ApplianceID, 10*time.Second)
+		ch <- result{session: session, err: err}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	started := <-ch
+	if started.err == nil {
+		t.Fatalf("StartIRLearning() = %+v, want error after request cancellation", started.session)
+	}
+	if stops := guard.stopActions(); len(stops) != 1 || stops[0] == "" {
+		t.Fatalf("stop actions = %+v, want one stop for the cancelled start", stops)
+	}
+}
+
+func TestRelayLearningStartKeepsSessionWhenStopSaveFails(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+	guard := &irEnqueueGuardStore{Store: repository, failStop: true}
+	appService.store = guard
+
+	type result struct {
+		session IRLearningSession
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		session, err := appService.StartIRLearning(ctx, action.ApplianceID, 5*time.Second)
+		ch <- result{session: session, err: err}
+	}()
+	startCommand := claimIRCommand(t, repository, domain.IRCommandLearnStart, json.RawMessage(`{"ok":false,"state":"error","message":"busy"}`))
+	started := <-ch
+	if started.err == nil {
+		t.Fatalf("StartIRLearning() = %+v, want error", started.session)
+	}
+	if !strings.Contains(started.err.Error(), "stop queue unavailable") {
+		t.Fatalf("StartIRLearning() error = %v, want the stop save failure", started.err)
+	}
+
+	appService.irMu.Lock()
+	kept := appService.irSessions[startCommand.ID] != nil && appService.activeIRSessionID == startCommand.ID
+	appService.irMu.Unlock()
+	if !kept {
+		t.Fatalf("session was dropped although stop could not be queued")
+	}
+
+	// 保存が回復したら、後続の status が停止を再試行する。
+	guard.setFailStop(false)
+	if _, err := appService.IRLearningStatus(ctx, action.ApplianceID); !errors.Is(err, ErrIRLearningTimeout) {
+		t.Fatalf("IRLearningStatus() error = %v, want ErrIRLearningTimeout", err)
+	}
+	if stops := guard.stopActions(); len(stops) != 1 || stops[0] != startCommand.ID {
+		t.Fatalf("stop actions = %+v, want %s", stops, startCommand.ID)
+	}
+}
+
+func TestRelayLearningStartKeepsExpiredSessionWhenStopSaveFails(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	session, _ := startRelayLearning(t, appService, repository, action.ApplianceID, 5*time.Second)
+	appService.irMu.Lock()
+	appService.irSessions[session.SessionID].ExpiresAt = time.Now().Add(-time.Second)
+	appService.irMu.Unlock()
+
+	guard := &irEnqueueGuardStore{Store: repository, failStop: true}
+	appService.store = guard
+
+	if _, err := appService.StartIRLearning(ctx, action.ApplianceID, 5*time.Second); err == nil {
+		t.Fatalf("StartIRLearning() error = nil, want stop save failure")
+	}
+	appService.irMu.Lock()
+	kept := appService.irSessions[session.SessionID] != nil && appService.activeIRSessionID == session.SessionID
+	appService.irMu.Unlock()
+	if !kept {
+		t.Fatalf("expired session was replaced although stop could not be queued")
+	}
+
+	guard.setFailStop(false)
+	retried, _ := startRelayLearning(t, appService, repository, action.ApplianceID, 5*time.Second)
+	if retried.SessionID == session.SessionID {
+		t.Fatalf("retried start reused the expired session %s", session.SessionID)
+	}
+	if stops := guard.stopActions(); len(stops) != 1 || stops[0] != session.SessionID {
+		t.Fatalf("stop actions = %+v, want %s", stops, session.SessionID)
+	}
+}
+
+func TestRelayLearningConfirmKeepsExpiredSessionWhenStopSaveFails(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	session, _ := startRelayLearning(t, appService, repository, action.ApplianceID, 5*time.Second)
+	appService.irMu.Lock()
+	appService.irSessions[session.SessionID].ExpiresAt = time.Now().Add(-time.Second)
+	appService.irMu.Unlock()
+
+	guard := &irEnqueueGuardStore{Store: repository, failStop: true}
+	appService.store = guard
+	input := ConfirmIRLearningInput{SessionID: session.SessionID, CaptureID: "cap-1", Name: "冷房 ON 2"}
+	if _, err := appService.ConfirmIRLearning(ctx, action.ApplianceID, input); err == nil {
+		t.Fatalf("ConfirmIRLearning() error = nil, want stop save failure")
+	}
+	appService.irMu.Lock()
+	kept := appService.irSessions[session.SessionID] != nil && appService.activeIRSessionID == session.SessionID
+	appService.irMu.Unlock()
+	if !kept {
+		t.Fatalf("expired session was dropped although stop could not be queued")
+	}
+
+	guard.setFailStop(false)
+	if _, err := appService.ConfirmIRLearning(ctx, action.ApplianceID, input); !errors.Is(err, ErrIRLearningTimeout) {
+		t.Fatalf("ConfirmIRLearning() error = %v, want ErrIRLearningTimeout on retry", err)
+	}
+	if stops := guard.stopActions(); len(stops) != 1 || stops[0] != session.SessionID {
+		t.Fatalf("stop actions = %+v, want %s", stops, session.SessionID)
+	}
+	appService.irMu.Lock()
+	stillKept := appService.irSessions[session.SessionID] != nil
+	appService.irMu.Unlock()
+	if stillKept {
+		t.Fatalf("session was kept after the stop was queued")
 	}
 }
 
