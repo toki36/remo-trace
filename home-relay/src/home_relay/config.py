@@ -18,8 +18,10 @@ class Settings:
     ir_controller_url: str
     controller_id: str = "main-ir"
     ir_api_key: str = ""
-    poll_interval_seconds: float = 5.0
+    poll_interval_seconds: float = 0.2
     learning_poll_interval_seconds: float = 1.0
+    # 命令が無いときに cloud の claim を保留する秒数（backend 側の上限は25秒）。
+    claim_wait_seconds: int = 20
     request_timeout_seconds: float = 10.0
     max_backoff_seconds: float = 60.0
     claim_limit: int = 5
@@ -40,10 +42,13 @@ class Settings:
             controller_id=controller_id,
             ir_api_key=values.get("IR_CONTROLLER_API_KEY", "").strip(),
             poll_interval_seconds=_positive(
-                values, "POLL_INTERVAL_SECONDS", 5.0
+                values, "POLL_INTERVAL_SECONDS", 0.2
             ),
             learning_poll_interval_seconds=_positive(
                 values, "LEARNING_POLL_INTERVAL_SECONDS", 1.0
+            ),
+            claim_wait_seconds=_bounded_int(
+                values, "CLAIM_WAIT_SECONDS", 20, 0, 25
             ),
             request_timeout_seconds=_positive(
                 values, "REQUEST_TIMEOUT_SECONDS", 10.0
@@ -72,6 +77,21 @@ def _positive(values: Mapping[str, str], key: str, default: float) -> float:
         raise ConfigurationError(f"{key} must be a number") from exc
     if value <= 0:
         raise ConfigurationError(f"{key} must be greater than zero")
+    return value
+
+
+def _bounded_int(
+    values: Mapping[str, str], key: str, default: int, minimum: int, maximum: int
+) -> int:
+    raw = values.get(key)
+    try:
+        value = default if raw in (None, "") else int(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f"{key} must be an integer") from exc
+    if value < minimum or value > maximum:
+        raise ConfigurationError(
+            f"{key} must be between {minimum} and {maximum}"
+        )
     return value
 
 

@@ -923,6 +923,55 @@ home-camera
 - **LEDテスト（`/api/appliances/:id/ir/test`）は中継モードの対象外**です。この API は直接接続の ESP32 を前提としており、キューの命令種別に LED テストがないためです。画面では「中継モードではLEDテストは未対応」と表示します（学習と登録済みボタンの送信は使えます）。
 - 中継役が動いていないとキューに溜まる。画面が「キューに保存」でも実際には送信されないため、home-relay の稼働と送信結果を確認する。
 
+### 6.12 認識から赤外線送信までの遅延（計測と短縮）
+
+ジェスチャ認識から ESP32 の送信完了までの遅延を、次の区間で測る。時刻はすべて UTC。
+
+| 区間 | 意味 | ログの項目 |
+|---|---|---|
+| 検出→保存 | 認識イベントの `detected_at` から IRCommand を保存するまで | `detectToQueueMs` |
+| 保存→claim | 保存から home-relay が取得するまで | `queueWaitMs` |
+| claim→送信開始 | 取得から home-relay が `start` を報告するまで | `dispatchMs` − `queueWaitMs` |
+| 送信開始→完了 | `start` から ESP32 の送信応答が返り `result` を報告するまで | `sendMs` |
+| 検出→完了 | 上の合計（自動実行のみ） | `totalMs` |
+
+backend の構造化ログ（Cloud Logging では JSON）に、命令 ID ごとに次を出す。
+
+- `ir command claimed`: `commandId`, `commandType`, `actionId`, `detectedAt`, `createdAt`, `claimedAt`, `queueWaitMs`, `detectToQueueMs`
+- `ir command send start`: `commandId`, `attempt`, `startedAt`
+- `ir command send done`: `commandId`, `attempt`, `success`, `createdAt`, `startedAt`, `finishedAt`, `dispatchMs`, `sendMs`, `totalMs`
+
+学習命令にも claimed / send start / send done のログが出る（検出時刻が無いので `detectedAt` / `totalMs` は出ない）。手動実行も `detectedAt` / `totalMs` は出ず、保存時刻から測る。
+
+確認例（直近10分）:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND textPayload:"ir command"' \
+  --limit 50 --format json
+# 構造化ログの場合は jsonPayload.msg で絞る
+gcloud logging read 'resource.type="cloud_run_revision" AND jsonPayload.msg:"ir command"' \
+  --limit 50 --format json
+```
+
+見方は、同じ `commandId` の `ir command claimed` → `ir command send start` → `ir command send done` を並べる。`totalMs` が認識から送信完了、`dispatchMs + sendMs` がクラウド保存後の遅れ。ここで `dispatchMs` は「保存→送信開始」なので、claim から送信開始までは `dispatchMs − queueWaitMs`。`sendMs` は ESP32 の応答時間、`totalMs − (dispatchMs + sendMs)` は認識イベントが backend に届くまでの時間の目安。
+
+#### 短縮の方法
+
+backend の claim を長いポーリングにした。`waitSeconds`（最大25秒）を付けると、命令が無い間は 200ms 間隔でキューを見直し、命令が入り次第すぐ返す。home-relay は既定で `CLAIM_WAIT_SECONDS=20` を付け、`POLL_INTERVAL_SECONDS` は 0.2 秒にした。これで命令が来てから取得するまでの待ちは、従来の最大5秒（平均2.5秒）から、最大約0.2秒＋通信時間になった。アイドル時の claim 応答が空で返った直後も 0.2 秒で次を開くため、その間の検出も 0.2 秒以内に取りに行ける。
+
+- at-most-once は変えていない。リース・attempts・`start` の意味、再取得の条件は従来どおりで、長いポーリングは同じ claim を繰り返すだけ。
+- 学習も同じ claim を使う。学習中の取得間隔（`LEARNING_POLL_INTERVAL_SECONDS`）は従来どおり。
+- ローカル/模擬の確認: claim 保留中に命令を入れると、待ち時間の残りを待たずに返ることを backend のテストで確認（約0.3秒で返却）。命令が無いときは指定秒数で空のまま返る。実機の通しは軍曹の確認待ち。
+- 軍曹の実機確認: ジェスチャを1回行い、上のログで同じ `commandId` の `totalMs` を読む。通常時は 1000ms 未満が目安。5回程度の中央値と最大値を見る。`queueWaitMs` が大きい場合は home-relay の稼働と `CLAIM_WAIT_SECONDS`、`sendMs` が大きい場合は ESP32 の応答を見る。
+
+#### Cloud Run への影響
+
+- backend は展示中 min1/max1 のまま。長いポーリングでもインスタンス数は増えない。
+- 待機中の claim は約20秒に1リクエスト（従来は5秒に1回）。保留中は 200ms ごとに DB へ SELECT するため、1インスタンスあたり待機中 約5クエリ/秒。Cloud SQL の負荷は常時の数十%増だが、待機中もほぼ空の SELECT なので小さい。
+- **CPU 時間**: Cloud Run の既定（リクエスト処理中だけ CPU を割り当て）では、claim を保留している間もリクエスト時間として CPU が課金対象になる。1 vCPU / 512MiB を24時間保留し続けた場合の上限は約 $2.2/日（vCPU 約 $2.07、メモリ約 $0.11、東京のリスト価格の概算）。月間の無料枠（180,000 vCPU 秒・360,000 GiB 秒）で、1 vCPU 連続なら約2.1日分。展示が数日なら無料枠内か、超えても数ドル。**実請求額は未確認**。
+- 費用を優先するなら `CLAIM_WAIT_SECONDS=0` にする（待機中はリクエストがすぐ終わる）。その場合の取得間隔は `POLL_INTERVAL_SECONDS` で決まり、既定 0.2 秒なら遅延は小さいが、待機中のリクエスト数（5回/秒）が増える。
+- リクエストの実行時間は最大25秒。Cloud Run のタイムアウト（backend は3600秒）内で、home-relay 側も待ち時間の分だけ HTTP タイムアウトを延ばす。
+
 ## 7. 費用の注意
 
 - **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間の自動処理は 23:00 JST の停止だけで、**朝の自動起動は無い**。次の起動は軍曹の手動 start（Start / Stop app）または Deploy app に依存する。停止時間は運用次第で、「半分になる」とは限らない。

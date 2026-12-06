@@ -117,13 +117,20 @@ class RelayCloud:
         self._timeout = timeout
         self._opener = opener
 
-    def claim(self, controller_id: str, limit: int) -> list[dict]:
+    def claim(
+        self, controller_id: str, limit: int, wait_seconds: int = 0
+    ) -> list[dict]:
+        body: dict = {"controllerId": controller_id, "limit": limit}
+        if wait_seconds > 0:
+            body["waitSeconds"] = wait_seconds
+        # 長いポーリングでは、保留時間の分だけこのリクエストの期限を延ばす。
+        timeout = self._timeout + max(0, wait_seconds)
         payload = _post(
             self._opener,
             f"{self._base_url}/api/relay/ir/commands/claim",
-            {"controllerId": controller_id, "limit": limit},
+            body,
             self._headers,
-            self._timeout,
+            timeout,
         )
         commands = payload.get("commands")
         if not isinstance(commands, list):

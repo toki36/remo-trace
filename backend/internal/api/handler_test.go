@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -526,5 +527,125 @@ func TestRelayEndpointsAreDisabledWithoutToken(t *testing.T) {
 	response := performRequest(server, http.MethodPost, "/api/relay/ir/commands/claim", `{"controllerId":"main-ir"}`)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("claim without configured token status = %d, want 503", response.Code)
+	}
+}
+
+func relayClaimServer(t *testing.T, repository store.Store, logger *slog.Logger) http.Handler {
+	t.Helper()
+	logHub := events.NewLogHub()
+	return NewWithAuth(repository, service.New(repository, executor.NewRegistry(&recordingExecutor{}), 0, logHub), logger, []string{"*"}, logHub, AuthOptions{RelayToken: "relay-secret"})
+}
+
+func relayClaimRequest(body string) *http.Request {
+	request := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/claim", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Relay-Token", "relay-secret")
+	return request
+}
+
+func TestRelayIRClaimLongPollReturnsWhenCommandArrives(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	server := relayClaimServer(t, repository, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	type result struct {
+		response *httptest.ResponseRecorder
+		elapsed  time.Duration
+	}
+	done := make(chan result, 1)
+	go func() {
+		start := time.Now()
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, relayClaimRequest(`{"controllerId":"main-ir","limit":5,"waitSeconds":5}`))
+		done <- result{response: response, elapsed: time.Since(start)}
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	if _, err := repository.EnqueueIRCommand(context.Background(), domain.IRCommand{
+		ControllerID: "main-ir",
+		ActionID:     "action-long-poll",
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+
+	got := <-done
+	if got.response.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, body = %s", got.response.Code, got.response.Body.String())
+	}
+	var claimed struct {
+		Commands []domain.IRCommand `json:"commands"`
+	}
+	if err := json.Unmarshal(got.response.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if len(claimed.Commands) != 1 || claimed.Commands[0].ActionID != "action-long-poll" {
+		t.Fatalf("claimed commands = %+v, want the new command", claimed.Commands)
+	}
+	// 保留中でも、命令が来たら待ち時間の残りを待たずに返す。
+	// 200ms 間隔の見直しと通信を足しても、通常時は1秒未満に収まる見込み。
+	if got.elapsed > time.Second {
+		t.Fatalf("claim took %v, want under 1s", got.elapsed)
+	}
+}
+
+func TestRelayIRClaimLongPollTimesOutEmpty(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	server := relayClaimServer(t, repository, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	start := time.Now()
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, relayClaimRequest(`{"controllerId":"main-ir","waitSeconds":1}`))
+	elapsed := time.Since(start)
+	if response.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var claimed struct {
+		Commands []domain.IRCommand `json:"commands"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if len(claimed.Commands) != 0 {
+		t.Fatalf("claimed commands = %+v, want none", claimed.Commands)
+	}
+	if elapsed < 900*time.Millisecond || elapsed > 3*time.Second {
+		t.Fatalf("claim took %v, want about the 1s wait", elapsed)
+	}
+}
+
+func TestRelayIRClaimRejectsInvalidWaitSeconds(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	server := relayClaimServer(t, repository, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, relayClaimRequest(`{"controllerId":"main-ir","waitSeconds":26}`))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("claim status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestRelayIRClaimLogsLatencySegments(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	var logs bytes.Buffer
+	server := relayClaimServer(t, repository, slog.New(slog.NewJSONHandler(&logs, nil)))
+	detectedAt := time.Now().UTC().Add(-500 * time.Millisecond)
+	if _, err := repository.EnqueueIRCommand(context.Background(), domain.IRCommand{
+		ControllerID: "main-ir",
+		ActionID:     "action-latency",
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+		DetectedAt:   &detectedAt,
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, relayClaimRequest(`{"controllerId":"main-ir"}`))
+	if response.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, body = %s", response.Code, response.Body.String())
+	}
+	output := logs.String()
+	for _, want := range []string{`"msg":"ir command claimed"`, `"commandId":"`, `"queueWaitMs":`, `"detectedAt":"`, `"detectToQueueMs":`} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("claim log = %s, want %s", output, want)
+		}
 	}
 }

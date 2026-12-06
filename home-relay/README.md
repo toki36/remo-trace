@@ -7,7 +7,7 @@
 
 ## 動作
 
-1. `POST /api/relay/ir/commands/claim` で未処理コマンドを取得（backend が 60 秒のリースを付け、処理中の二重実行を防ぐ）
+1. `POST /api/relay/ir/commands/claim` で未処理コマンドを取得（backend が 60 秒のリースを付け、処理中の二重実行を防ぐ）。命令が無いときは `CLAIM_WAIT_SECONDS`（既定 20 秒）だけ backend が保留し、命令が入り次第すぐ返す（長いポーリング）
 2. コマンドの `type` で分岐する（未設定は従来の `send`）
    - `send`: `POST {IR_CONTROLLER_URL}/api/send/signal` に `signal` と `repeat` を送る
    - `learn_start` / `learn_status` / `learn_stop`: ESP32 の学習 API を呼ぶ（下記）
@@ -30,7 +30,7 @@
 - `learn_status` が `idle` を返した場合は失敗とし、`state=idle` を保持して「learning 中に capture なしで抜けた」ことを返します。`timeout` / `error` も state を保持します。
 - `ok=false` の `captured` / `learning` など、上記以外の失敗は `state=error` にし、capture を返しません。
 - `timeout` / `error` は `success=false` とし、`result.state` と固定の安全な `result.message` で理由を返します。
-- 学習中（`state=learning`）はクラウドの取得間隔を `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）に短縮し、`captured` / `timeout` / `idle` / `error` で `POLL_INTERVAL_SECONDS`（既定 5 秒）に戻します。
+- 学習中（`state=learning`）はクラウドの取得間隔を `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）に短縮し、`captured` / `timeout` / `idle` / `error` で通常の間隔に戻します。通常時も `POLL_INTERVAL_SECONDS`（既定 0.2 秒）で、待機中は claim 自体を最大 `CLAIM_WAIT_SECONDS`（既定 20 秒）保留します。
 - at-most-once は `send` と同じです。実行前に `start` を通知し、結果を返せないときはキューで再送します。`IR_CONTROLLER_API_KEY` などの秘密はログに出しません。
 
 ## 二重送信を避ける考え方（at-most-once）
@@ -45,7 +45,7 @@
 
 ## 設定
 
-`.env.example` を参考に環境変数を設定します。`RELAY_TOKEN` は backend の `RELAY_TOKEN` と同じ値にしてください（backend 側で未設定なら中継 API は 503 で無効です）。学習中の取得間隔は `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）、通常時は `POLL_INTERVAL_SECONDS`（既定 5 秒）です。
+`.env.example` を参考に環境変数を設定します。`RELAY_TOKEN` は backend の `RELAY_TOKEN` と同じ値にしてください（backend 側で未設定なら中継 API は 503 で無効です）。学習中の取得間隔は `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）、通常時は `POLL_INTERVAL_SECONDS`（既定 0.2 秒）です。命令が無い間は `CLAIM_WAIT_SECONDS`（既定 20 秒）だけ claim を保留するため、待機中のクラウドへの問い合わせは約20秒に1回になります。`CLAIM_WAIT_SECONDS=0` で従来の即時応答に戻せます（backend の上限は 25 秒）。
 
 ```bash
 cd home-relay

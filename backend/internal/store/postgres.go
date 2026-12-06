@@ -259,10 +259,10 @@ func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand)
 	}
 	input.UpdatedAt = input.CreatedAt
 	_, err := p.pool.Exec(ctx, `
-		INSERT INTO ir_commands (id, type, controller_id, action_id, action_name, params, result, status, attempts, lease_expires_at, error, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		INSERT INTO ir_commands (id, type, controller_id, action_id, action_name, params, detected_at, result, status, attempts, lease_expires_at, error, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		input.ID, input.Type, input.ControllerID, input.ActionID, input.ActionName, input.Params,
-		input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
+		input.DetectedAt, input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
 	if err != nil {
 		return domain.IRCommand{}, mapPostgresError(err)
 	}
@@ -326,7 +326,7 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 			LIMIT $4
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, type, controller_id, action_id, action_name, params, result, status, attempts, lease_expires_at, started_at, error, created_at, updated_at`,
+		RETURNING id, type, controller_id, action_id, action_name, params, detected_at, result, status, attempts, lease_expires_at, started_at, error, created_at, updated_at`,
 		controllerID, now.Add(lease), now, limit)
 	if err != nil {
 		return nil, err
@@ -336,7 +336,7 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 	for rows.Next() {
 		var item domain.IRCommand
 		if err := rows.Scan(&item.ID, &item.Type, &item.ControllerID, &item.ActionID, &item.ActionName,
-			&item.Params, &item.Result, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.StartedAt,
+			&item.Params, &item.DetectedAt, &item.Result, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.StartedAt,
 			&item.Error, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -402,11 +402,11 @@ func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, attempt int
 func (p *Postgres) IRCommandByID(ctx context.Context, id string) (domain.IRCommand, error) {
 	var item domain.IRCommand
 	err := p.pool.QueryRow(ctx, `
-		SELECT id, type, controller_id, action_id, action_name, params, result,
+		SELECT id, type, controller_id, action_id, action_name, params, detected_at, result,
 		       status, attempts, lease_expires_at, started_at, error, created_at, updated_at
 		FROM ir_commands WHERE id = $1`, id).Scan(
 		&item.ID, &item.Type, &item.ControllerID, &item.ActionID, &item.ActionName,
-		&item.Params, &item.Result, &item.Status, &item.Attempts, &item.LeaseExpiresAt,
+		&item.Params, &item.DetectedAt, &item.Result, &item.Status, &item.Attempts, &item.LeaseExpiresAt,
 		&item.StartedAt, &item.Error, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.IRCommand{}, ErrNotFound

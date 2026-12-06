@@ -140,7 +140,9 @@ class HomeRelay:
             logger.warning("result queue is full; not claiming new commands")
             return 0
         limit = min(self._settings.claim_limit, free_slots)
-        commands = self._cloud.claim(self._settings.controller_id, limit)
+        commands = self._cloud.claim(
+            self._settings.controller_id, limit, self._settings.claim_wait_seconds
+        )
         executed = 0
         for command in commands:
             command_id = str(command.get("id") or "")

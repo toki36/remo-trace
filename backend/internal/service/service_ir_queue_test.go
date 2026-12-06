@@ -143,12 +143,13 @@ func TestDetectionQueuesIRCommandInRelayMode(t *testing.T) {
 		t.Fatalf("CreateBinding() error = %v", err)
 	}
 
+	detectedAt := time.Now().UTC().Add(-2 * time.Second)
 	result, err := appService.ProcessDetection(ctx, domain.DetectionEvent{
 		EventID:    "event-ir-relay",
 		CameraID:   "demo-camera-1",
 		MotionCode: "POSE_RIGHT_HAND_UP",
 		Confidence: 0.9,
-		DetectedAt: time.Now().UTC(),
+		DetectedAt: detectedAt,
 	})
 	if err != nil {
 		t.Fatalf("ProcessDetection() error = %v", err)
@@ -166,6 +167,9 @@ func TestDetectionQueuesIRCommandInRelayMode(t *testing.T) {
 	}
 	if len(claimed) != 1 || claimed[0].ActionID != action.ID {
 		t.Fatalf("claimed = %+v, want the detected action queued", claimed)
+	}
+	if claimed[0].DetectedAt == nil || !claimed[0].DetectedAt.Equal(detectedAt) {
+		t.Fatalf("detectedAt = %v, want %v", claimed[0].DetectedAt, detectedAt)
 	}
 }
 

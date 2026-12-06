@@ -396,14 +396,22 @@ const (
 	irCommandLease    = 60 * time.Second
 	defaultClaimLimit = 5
 	maxClaimLimit     = 20
+	// 長いポーリングの上限。Cloud Run のリクエストタイムアウト（既定300秒）と
+	// リレーの HTTP タイムアウトより十分短くする。
+	maxClaimWaitSeconds = 25
+	// 長いポーリング中にキューを見直す間隔。遅延と DB 負荷の兼ね合い。
+	irClaimPollInterval = 200 * time.Millisecond
 )
 
 type claimIRCommandsRequest struct {
 	ControllerID string `json:"controllerId"`
 	Limit        int    `json:"limit,omitempty"`
+	// WaitSeconds は命令が無いときに保留する秒数。0 なら即返す。
+	WaitSeconds int `json:"waitSeconds,omitempty"`
 }
 
 // claimIRCommands は未処理の IR コマンドを中継役へ貸し出す。
+// waitSeconds があるときは、命令が来るまで（または期限まで）保留してから返す。
 func (h *Handler) claimIRCommands(c echo.Context) error {
 	var input claimIRCommandsRequest
 	if err := bindStrict(c, &input); err != nil {
@@ -419,11 +427,54 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 	if input.Limit < 1 || input.Limit > maxClaimLimit {
 		return echo.NewHTTPError(http.StatusBadRequest, "limit must be between 1 and 20")
 	}
-	items, err := h.store.ClaimIRCommands(c.Request().Context(), input.ControllerID, input.Limit, irCommandLease, time.Now().UTC())
-	if err != nil {
-		return err
+	if input.WaitSeconds < 0 || input.WaitSeconds > maxClaimWaitSeconds {
+		return echo.NewHTTPError(http.StatusBadRequest, "waitSeconds must be between 0 and 25")
 	}
-	return c.JSON(http.StatusOK, map[string]any{"commands": items})
+
+	ctx := c.Request().Context()
+	deadline := time.Now().Add(time.Duration(input.WaitSeconds) * time.Second)
+	for {
+		claimedAt := time.Now().UTC()
+		items, err := h.store.ClaimIRCommands(ctx, input.ControllerID, input.Limit, irCommandLease, claimedAt)
+		if err != nil {
+			return err
+		}
+		if len(items) > 0 || input.WaitSeconds == 0 || !time.Now().Before(deadline) {
+			h.logClaimedIRCommands(items, claimedAt)
+			return c.JSON(http.StatusOK, map[string]any{"commands": items})
+		}
+		timer := time.NewTimer(irClaimPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// logClaimedIRCommands は遅延計測用に、検出〜保存〜claim の時刻を残す。
+func (h *Handler) logClaimedIRCommands(items []domain.IRCommand, claimedAt time.Time) {
+	if h.logger == nil {
+		return
+	}
+	for _, item := range items {
+		attrs := []any{
+			"commandId", item.ID,
+			"commandType", item.Type,
+			"actionId", item.ActionID,
+			"createdAt", item.CreatedAt,
+			"claimedAt", claimedAt,
+			"queueWaitMs", claimedAt.Sub(item.CreatedAt).Milliseconds(),
+		}
+		if item.DetectedAt != nil {
+			attrs = append(attrs,
+				"detectedAt", *item.DetectedAt,
+				"detectToQueueMs", item.CreatedAt.Sub(*item.DetectedAt).Milliseconds(),
+			)
+		}
+		h.logger.Info("ir command claimed", attrs...)
+	}
 }
 
 type completeIRCommandRequest struct {
@@ -451,8 +502,16 @@ func (h *Handler) startIRCommand(c echo.Context) error {
 	if input.Attempt == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "attempt is required")
 	}
-	if err := h.store.StartIRCommand(c.Request().Context(), id, *input.Attempt, time.Now().UTC()); err != nil {
+	now := time.Now().UTC()
+	if err := h.store.StartIRCommand(c.Request().Context(), id, *input.Attempt, now); err != nil {
 		return err
+	}
+	if h.logger != nil {
+		h.logger.Info("ir command send start",
+			"commandId", id,
+			"attempt", *input.Attempt,
+			"startedAt", now,
+		)
 	}
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})
 }
@@ -476,10 +535,44 @@ func (h *Handler) completeIRCommand(c echo.Context) error {
 	if len(input.Result) > 0 && !json.Valid(input.Result) {
 		return echo.NewHTTPError(http.StatusBadRequest, "result must be valid JSON")
 	}
-	if err := h.store.CompleteIRCommand(c.Request().Context(), id, *input.Attempt, *input.Success, strings.TrimSpace(input.Error), input.Result, time.Now().UTC()); err != nil {
+	now := time.Now().UTC()
+	// 計測用に実行前の行を読む。読めなくても完了処理は続ける。
+	command, lookupErr := h.store.IRCommandByID(c.Request().Context(), id)
+	if err := h.store.CompleteIRCommand(c.Request().Context(), id, *input.Attempt, *input.Success, strings.TrimSpace(input.Error), input.Result, now); err != nil {
 		return err
 	}
+	h.logCompletedIRCommand(id, command, lookupErr, *input.Attempt, *input.Success, now)
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})
+}
+
+// logCompletedIRCommand は遅延計測用に、送信開始〜完了と全体の時刻を残す。
+func (h *Handler) logCompletedIRCommand(id string, command domain.IRCommand, lookupErr error, attempt int, success bool, now time.Time) {
+	if h.logger == nil {
+		return
+	}
+	attrs := []any{
+		"commandId", id,
+		"attempt", attempt,
+		"success", success,
+		"finishedAt", now,
+	}
+	if lookupErr == nil {
+		attrs = append(attrs, "createdAt", command.CreatedAt)
+		if command.DetectedAt != nil {
+			attrs = append(attrs,
+				"detectedAt", *command.DetectedAt,
+				"totalMs", now.Sub(*command.DetectedAt).Milliseconds(),
+			)
+		}
+		if command.StartedAt != nil {
+			attrs = append(attrs,
+				"startedAt", *command.StartedAt,
+				"sendMs", now.Sub(*command.StartedAt).Milliseconds(),
+				"dispatchMs", command.StartedAt.Sub(command.CreatedAt).Milliseconds(),
+			)
+		}
+	}
+	h.logger.Info("ir command send done", attrs...)
 }
 
 func (h *Handler) logs(c echo.Context) error {

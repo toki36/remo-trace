@@ -20,6 +20,7 @@ class _CloudState:
         self.reports: list[dict] = []
         self.fail_reports = 0
         self.claims = 0
+        self.claim_waits: list[int | None] = []
         self.starts: list[dict] = []
         self.fail_starts = 0
         self.report_409 = 0
@@ -67,6 +68,7 @@ def _cloud_handler(state: _CloudState):
                 return
             if self.path.endswith("/claim"):
                 state.claims += 1
+                state.claim_waits.append(body.get("waitSeconds"))
                 limit = int(body.get("limit", 5))
                 commands = state.commands[:limit]
                 state.commands = state.commands[limit:]
@@ -764,3 +766,79 @@ def test_conflicting_result_is_not_retried(servers) -> None:
 
     assert relay.pending_result_count == 0
     assert cloud_state.reports == []
+
+
+def test_claim_wait_setting() -> None:
+    base = {
+        "CLOUD_API_URL": "http://cloud",
+        "RELAY_TOKEN": "t",
+        "IR_CONTROLLER_URL": "http://ir",
+    }
+    assert Settings.from_env(base).claim_wait_seconds == 20
+    assert Settings.from_env(base).poll_interval_seconds == 0.2
+    custom = Settings.from_env({**base, "CLAIM_WAIT_SECONDS": "0"})
+    assert custom.claim_wait_seconds == 0
+    with pytest.raises(ConfigurationError, match="CLAIM_WAIT_SECONDS"):
+        Settings.from_env({**base, "CLAIM_WAIT_SECONDS": "26"})
+    with pytest.raises(ConfigurationError, match="CLAIM_WAIT_SECONDS"):
+        Settings.from_env({**base, "CLAIM_WAIT_SECONDS": "-1"})
+
+
+def test_claim_request_uses_long_poll(servers) -> None:
+    cloud_state = _CloudState([])
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    assert cloud_state.claim_waits == [20]
+
+
+class _RecordingOpener:
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.requests: list[tuple[str, dict, float]] = []
+
+    def __call__(self, request, timeout=None):
+        body = json.loads(request.data or b"{}")
+        self.requests.append((request.full_url, body, timeout))
+        payload = self.payload
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode()
+
+        return _Response()
+
+
+def test_claim_extends_timeout_for_long_poll() -> None:
+    opener = _RecordingOpener({"commands": []})
+    cloud = RelayCloud(
+        "http://cloud", TOKEN, timeout=10.0, opener=opener
+    )
+
+    cloud.claim("main-ir", 5, wait_seconds=20)
+
+    url, body, timeout = opener.requests[0]
+    assert url.endswith("/api/relay/ir/commands/claim")
+    assert body["waitSeconds"] == 20
+    assert timeout == 30.0
+
+
+def test_claim_omits_wait_when_disabled() -> None:
+    opener = _RecordingOpener({"commands": []})
+    cloud = RelayCloud(
+        "http://cloud", TOKEN, timeout=10.0, opener=opener
+    )
+
+    cloud.claim("main-ir", 5, wait_seconds=0)
+
+    _, body, timeout = opener.requests[0]
+    assert "waitSeconds" not in body
+    assert timeout == 10.0
