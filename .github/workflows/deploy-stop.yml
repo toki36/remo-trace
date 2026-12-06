@@ -81,13 +81,37 @@ jobs:
             exit 1
           fi
 
+          read_sql() {
+            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" --format='value(settings.activationPolicy,state)'
+          }
+
+          # 復元は DB の起動操作と競合して 409 になることがある。期限つきで
+          # 再試行し、最後に activationPolicy=NEVER を確認する。
+          stop_sql() {
+            local deadline=$(( SECONDS + 600 ))
+            local values policy
+            while [ "${SECONDS}" -lt "${deadline}" ]; do
+              if gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=NEVER --quiet; then
+                if values="$(read_sql 2>/dev/null)"; then
+                  policy="$(echo "${values}" | awk '{print $1}')"
+                  if [ "${policy}" = "NEVER" ]; then
+                    return 0
+                  fi
+                fi
+              fi
+              echo "waiting to confirm Cloud SQL is stopped (remaining=$(( deadline - SECONDS ))s)"
+              sleep 10
+            done
+            return 1
+          }
+
           started_temporarily=false
           cleanup() {
             status=$?
             if [ "${started_temporarily}" = true ]; then
               started_temporarily=false
               echo "restoring Cloud SQL to the stopped state because this job started it"
-              if ! gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=NEVER --quiet; then
+              if ! stop_sql; then
                 echo "::error::failed to restore Cloud SQL to the stopped state"
                 status=1
               fi
@@ -96,9 +120,6 @@ jobs:
           }
           trap cleanup EXIT
 
-          read_sql() {
-            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" --format='value(settings.activationPolicy,state)'
-          }
           current_min() {
             gcloud run services describe "$1" --region "${REGION}" --format=json 2>/dev/null \
               | jq -r '(.spec.template.metadata.annotations // {}) as $a | ($a["autoscaling.knative.dev/minScale"] // $a["run.googleapis.com/minScale"] // "0")'
@@ -141,50 +162,65 @@ jobs:
           values="$(read_sql)"
           policy="$(echo "${values}" | awk '{print $1}')"
           state="$(echo "${values}" | awk '{print $2}')"
+          db_error=false
           if [ "${needs_db}" = true ]; then
             if [ "${policy}" = "NEVER" ]; then
               started_temporarily=true
               echo "backend needs an update; starting Cloud SQL temporarily"
-              patch_output="$(gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --async --format='value(name)' --quiet)"
+              if ! patch_output="$(gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --async --format='value(name)' --quiet)"; then
+                echo "::error::failed to start Cloud SQL"
+                patch_output=""
+              fi
               operation="$(printf '%s\n' "${patch_output}" | awk 'NF {print; exit}')"
               if [ -z "${operation}" ]; then
                 echo "::error::could not get the operation ID returned by the Cloud SQL patch"
-                exit 1
-              fi
-              echo "Cloud SQL start operation: ${operation}"
-              ready=false
-              deadline=$(( SECONDS + 900 ))
-              while [ "${SECONDS}" -lt "${deadline}" ]; do
-                values="$(read_sql)"
-                policy="$(echo "${values}" | awk '{print $1}')"
-                state="$(echo "${values}" | awk '{print $2}')"
-                if ! operation_json="$(gcloud sql operations describe "${operation}" --format=json 2>/dev/null)"; then
-                  echo "::error::failed to describe Cloud SQL operation ${operation}"
-                  break
+                db_error=true
+              else
+                echo "Cloud SQL start operation: ${operation}"
+                ready=false
+                deadline=$(( SECONDS + 900 ))
+                while [ "${SECONDS}" -lt "${deadline}" ]; do
+                  if ! values="$(read_sql)"; then
+                    echo "::error::failed to read Cloud SQL state"
+                    db_error=true
+                    break
+                  fi
+                  policy="$(echo "${values}" | awk '{print $1}')"
+                  state="$(echo "${values}" | awk '{print $2}')"
+                  if ! operation_json="$(gcloud sql operations describe "${operation}" --format=json 2>/dev/null)"; then
+                    echo "::error::failed to describe Cloud SQL operation ${operation}"
+                    db_error=true
+                    break
+                  fi
+                  op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
+                  op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"
+                  if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ] \
+                    && [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
+                    ready=true
+                    break
+                  fi
+                  if [ "${op_status}" = "DONE" ] && [ -n "${op_error}" ]; then
+                    echo "::error::Cloud SQL start failed: ${op_error}"
+                    db_error=true
+                    break
+                  fi
+                  echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${op_status}) remaining=$(( deadline - SECONDS ))s"
+                  sleep 10
+                done
+                if [ "${ready}" != true ] && [ "${db_error}" != true ]; then
+                  echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
+                  db_error=true
                 fi
-                op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
-                op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"
-                if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ] \
-                  && [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
-                  ready=true
-                  break
-                fi
-                if [ "${op_status}" = "DONE" ] && [ -n "${op_error}" ]; then
-                  echo "::error::Cloud SQL start failed: ${op_error}"
-                  break
-                fi
-                echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${op_status}) remaining=$(( deadline - SECONDS ))s"
-                sleep 10
-              done
-              if [ "${ready}" != true ]; then
-                echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
-                exit 1
               fi
             else
               echo "backend needs an update; waiting for Cloud SQL to become RUNNABLE"
               ready=false
               for attempt in $(seq 1 60); do
-                values="$(read_sql)"
+                if ! values="$(read_sql)"; then
+                  echo "::error::failed to read Cloud SQL state"
+                  db_error=true
+                  break
+                fi
                 policy="$(echo "${values}" | awk '{print $1}')"
                 state="$(echo "${values}" | awk '{print $2}')"
                 if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
@@ -194,14 +230,19 @@ jobs:
                 echo "waiting for Cloud SQL (policy=${policy} state=${state}) attempt=${attempt}/60"
                 sleep 10
               done
-              if [ "${ready}" != true ]; then
+              if [ "${ready}" != true ] && [ "${db_error}" != true ]; then
                 echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
-                exit 1
+                db_error=true
               fi
             fi
           fi
 
           for service in "${update_services[@]}"; do
+            if [ "${service}" = "${BACKEND_SERVICE}" ] && [ "${db_error}" = true ]; then
+              echo "::error::not updating ${service} because Cloud SQL is not ready"
+              failed+=("${service}")
+              continue
+            fi
             if ! gcloud run services update "${service}" --region "${REGION}" --min-instances=0 --quiet; then
               echo "::error::failed to update ${service}"
               failed+=("${service}")
@@ -218,7 +259,11 @@ jobs:
             echo "Cloud SQL is already stopped"
           else
             echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
-            gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=NEVER --quiet
+            if ! stop_sql; then
+              echo "::error::failed to stop Cloud SQL"
+              started_temporarily=false
+              exit 1
+            fi
             started_temporarily=false
           fi
 
@@ -251,13 +296,37 @@ jobs:
             exit 1
           fi
 
+          read_sql() {
+            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" --format='value(settings.activationPolicy,state)'
+          }
+
+          # 復元は DB の起動操作と競合して 409 になることがある。期限つきで
+          # 再試行し、最後に activationPolicy=NEVER を確認する。
+          stop_sql() {
+            local deadline=$(( SECONDS + 600 ))
+            local values policy
+            while [ "${SECONDS}" -lt "${deadline}" ]; do
+              if gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=NEVER --quiet; then
+                if values="$(read_sql 2>/dev/null)"; then
+                  policy="$(echo "${values}" | awk '{print $1}')"
+                  if [ "${policy}" = "NEVER" ]; then
+                    return 0
+                  fi
+                fi
+              fi
+              echo "waiting to confirm Cloud SQL is stopped (remaining=$(( deadline - SECONDS ))s)"
+              sleep 10
+            done
+            return 1
+          }
+
           started_temporarily=false
           cleanup() {
             status=$?
             if [ "${started_temporarily}" = true ]; then
               started_temporarily=false
               echo "restoring Cloud SQL to the stopped state because this job started it"
-              if ! gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=NEVER --quiet; then
+              if ! stop_sql; then
                 echo "::error::failed to restore Cloud SQL to the stopped state"
                 status=1
               fi
@@ -266,9 +335,6 @@ jobs:
           }
           trap cleanup EXIT
 
-          read_sql() {
-            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" --format='value(settings.activationPolicy,state)'
-          }
           current_min() {
             gcloud run services describe "$1" --region "${REGION}" --format=json 2>/dev/null \
               | jq -r '(.spec.template.metadata.annotations // {}) as $a | ($a["autoscaling.knative.dev/minScale"] // $a["run.googleapis.com/minScale"] // "0")'
@@ -311,50 +377,65 @@ jobs:
           values="$(read_sql)"
           policy="$(echo "${values}" | awk '{print $1}')"
           state="$(echo "${values}" | awk '{print $2}')"
+          db_error=false
           if [ "${needs_db}" = true ]; then
             if [ "${policy}" = "NEVER" ]; then
               started_temporarily=true
               echo "backend needs an update; starting Cloud SQL temporarily"
-              patch_output="$(gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --async --format='value(name)' --quiet)"
+              if ! patch_output="$(gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=ALWAYS --async --format='value(name)' --quiet)"; then
+                echo "::error::failed to start Cloud SQL"
+                patch_output=""
+              fi
               operation="$(printf '%s\n' "${patch_output}" | awk 'NF {print; exit}')"
               if [ -z "${operation}" ]; then
                 echo "::error::could not get the operation ID returned by the Cloud SQL patch"
-                exit 1
-              fi
-              echo "Cloud SQL start operation: ${operation}"
-              ready=false
-              deadline=$(( SECONDS + 900 ))
-              while [ "${SECONDS}" -lt "${deadline}" ]; do
-                values="$(read_sql)"
-                policy="$(echo "${values}" | awk '{print $1}')"
-                state="$(echo "${values}" | awk '{print $2}')"
-                if ! operation_json="$(gcloud sql operations describe "${operation}" --format=json 2>/dev/null)"; then
-                  echo "::error::failed to describe Cloud SQL operation ${operation}"
-                  break
+                db_error=true
+              else
+                echo "Cloud SQL start operation: ${operation}"
+                ready=false
+                deadline=$(( SECONDS + 900 ))
+                while [ "${SECONDS}" -lt "${deadline}" ]; do
+                  if ! values="$(read_sql)"; then
+                    echo "::error::failed to read Cloud SQL state"
+                    db_error=true
+                    break
+                  fi
+                  policy="$(echo "${values}" | awk '{print $1}')"
+                  state="$(echo "${values}" | awk '{print $2}')"
+                  if ! operation_json="$(gcloud sql operations describe "${operation}" --format=json 2>/dev/null)"; then
+                    echo "::error::failed to describe Cloud SQL operation ${operation}"
+                    db_error=true
+                    break
+                  fi
+                  op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
+                  op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"
+                  if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ] \
+                    && [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
+                    ready=true
+                    break
+                  fi
+                  if [ "${op_status}" = "DONE" ] && [ -n "${op_error}" ]; then
+                    echo "::error::Cloud SQL start failed: ${op_error}"
+                    db_error=true
+                    break
+                  fi
+                  echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${op_status}) remaining=$(( deadline - SECONDS ))s"
+                  sleep 10
+                done
+                if [ "${ready}" != true ] && [ "${db_error}" != true ]; then
+                  echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
+                  db_error=true
                 fi
-                op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
-                op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"
-                if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ] \
-                  && [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
-                  ready=true
-                  break
-                fi
-                if [ "${op_status}" = "DONE" ] && [ -n "${op_error}" ]; then
-                  echo "::error::Cloud SQL start failed: ${op_error}"
-                  break
-                fi
-                echo "waiting for Cloud SQL (policy=${policy} state=${state} operation=${op_status}) remaining=$(( deadline - SECONDS ))s"
-                sleep 10
-              done
-              if [ "${ready}" != true ]; then
-                echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
-                exit 1
               fi
             else
               echo "backend needs an update; waiting for Cloud SQL to become RUNNABLE"
               ready=false
               for attempt in $(seq 1 60); do
-                values="$(read_sql)"
+                if ! values="$(read_sql)"; then
+                  echo "::error::failed to read Cloud SQL state"
+                  db_error=true
+                  break
+                fi
                 policy="$(echo "${values}" | awk '{print $1}')"
                 state="$(echo "${values}" | awk '{print $2}')"
                 if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
@@ -364,14 +445,19 @@ jobs:
                 echo "waiting for Cloud SQL (policy=${policy} state=${state}) attempt=${attempt}/60"
                 sleep 10
               done
-              if [ "${ready}" != true ]; then
+              if [ "${ready}" != true ] && [ "${db_error}" != true ]; then
                 echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
-                exit 1
+                db_error=true
               fi
             fi
           fi
 
           for service in "${update_services[@]}"; do
+            if [ "${service}" = "${BACKEND_SERVICE}" ] && [ "${db_error}" = true ]; then
+              echo "::error::not updating ${service} because Cloud SQL is not ready"
+              failed+=("${service}")
+              continue
+            fi
             if ! gcloud run services update "${service}" --region "${REGION}" --min-instances=0 --quiet; then
               echo "::error::failed to update ${service}"
               failed+=("${service}")
@@ -388,9 +474,14 @@ jobs:
             echo "Cloud SQL is already stopped"
           else
             echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
-            gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" --activation-policy=NEVER --quiet
+            if ! stop_sql; then
+              echo "::error::failed to stop Cloud SQL"
+              started_temporarily=false
+              exit 1
+            fi
             started_temporarily=false
           fi
+
 
   start-manual:
     name: start (manual)
