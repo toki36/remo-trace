@@ -67,6 +67,7 @@ export function DeviceDetailPage() {
   const { data: actions = [], isLoading: actionsLoading } =
     useActions(deviceId);
   const { data: motions = [], isLoading: motionsLoading } = useMotions();
+  const irHealthForModal = useIRHealth(deviceId);
   const executeAction = useExecuteAction();
   const updateBindingMutation = useUpdateBinding();
   const queryClient = useQueryClient();
@@ -447,6 +448,7 @@ export function DeviceDetailPage() {
         applianceId={appliance.id}
         open={learnModalOpen}
         onClose={() => setLearnModalOpen(false)}
+        relayMode={irHealthForModal.data?.relayMode === true}
       />
       <TuyaActionFormModal
         applianceId={appliance.id}
@@ -499,7 +501,11 @@ function IRManualControl({
             size="small"
             loading={testing}
             disabled={relayOnly}
-            title={relayOnly ? "クラウドから直接は使えません（home-relay 経由）" : undefined}
+            title={
+              relayOnly
+                ? "中継モードではLEDテストは未対応です（学習・送信は使えます）"
+                : undefined
+            }
             onClick={handleTest}
           >
             LEDテスト
@@ -508,8 +514,6 @@ function IRManualControl({
             type="primary"
             size="small"
             icon={<PlusOutlined />}
-            disabled={relayOnly}
-            title={relayOnly ? "クラウドから直接は使えません（home-relay 経由）" : undefined}
             onClick={onLearn}
           >
             ボタンを登録
