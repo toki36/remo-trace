@@ -181,13 +181,151 @@ func TestIRHealthReportsRelayMode(t *testing.T) {
 	}
 }
 
-func TestIRLearningRejectedInRelayMode(t *testing.T) {
+func claimIRCommand(t *testing.T, repository *store.Memory, commandType domain.IRCommandType, result json.RawMessage) domain.IRCommand {
+	t.Helper()
 	ctx := context.Background()
-	appService, _, action := irRelayService(t)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, err := repository.ClaimIRCommands(ctx, "main-ir", 10, time.Minute, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("ClaimIRCommands() error = %v", err)
+		}
+		for _, item := range items {
+			if item.Type != commandType {
+				continue
+			}
+			if err := repository.StartIRCommand(ctx, item.ID, item.Attempts, time.Now().UTC()); err != nil {
+				t.Fatalf("StartIRCommand() error = %v", err)
+			}
+			if err := repository.CompleteIRCommand(ctx, item.ID, item.Attempts, true, "", result, time.Now().UTC()); err != nil {
+				t.Fatalf("CompleteIRCommand() error = %v", err)
+			}
+			return item
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no %s command was queued", commandType)
+	return domain.IRCommand{}
+}
 
-	_, err := appService.StartIRLearning(ctx, action.ApplianceID, 0)
-	if !errors.Is(err, ErrIRRelayOnly) {
-		t.Fatalf("StartIRLearning() error = %v, want ErrIRRelayOnly", err)
+func TestRelayLearningCaptureConfirmAndStop(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	session, err := appService.StartIRLearning(ctx, action.ApplianceID, 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartIRLearning() error = %v", err)
+	}
+	if session.State != "learning" {
+		t.Fatalf("session = %+v, want learning", session)
+	}
+	startCommand := claimIRCommand(t, repository, domain.IRCommandLearnStart, json.RawMessage(`{"ok":true,"state":"learning"}`))
+	if startCommand.ID != session.SessionID {
+		t.Fatalf("start command id = %s, session id = %s", startCommand.ID, session.SessionID)
+	}
+
+	type statusResult struct {
+		session IRLearningSession
+		err     error
+	}
+	statusCh := make(chan statusResult, 1)
+	go func() {
+		status, err := appService.IRLearningStatus(ctx, action.ApplianceID)
+		statusCh <- statusResult{session: status, err: err}
+	}()
+	capture := json.RawMessage(`{"ok":true,"state":"captured","capture":{"captureId":"cap-1","isRepeat":false,"signal":{"protocol":"NEC","bits":32,"code":"0x20DF10EF","carrierHz":38000}}}`)
+	statusCommand := claimIRCommand(t, repository, domain.IRCommandLearnStatus, capture)
+	if statusCommand.ActionID != session.SessionID {
+		t.Fatalf("status command action = %s, session id = %s", statusCommand.ActionID, session.SessionID)
+	}
+	result := <-statusCh
+	if result.err != nil {
+		t.Fatalf("IRLearningStatus() error = %v", result.err)
+	}
+	if result.session.State != "captured" || result.session.Capture == nil || result.session.Capture.CaptureID != "cap-1" {
+		t.Fatalf("status session = %+v, want captured", result.session)
+	}
+
+	confirmed, err := appService.ConfirmIRLearning(ctx, action.ApplianceID, ConfirmIRLearningInput{
+		SessionID: session.SessionID,
+		CaptureID: "cap-1",
+		Name:      "冷房 ON 2",
+		Repeat:    1,
+	})
+	if err != nil {
+		t.Fatalf("ConfirmIRLearning() error = %v", err)
+	}
+	if confirmed.Name != "冷房 ON 2" || confirmed.ProviderType != domain.ProviderESP32IR {
+		t.Fatalf("confirmed = %+v", confirmed)
+	}
+
+	stopCommand := claimIRCommand(t, repository, domain.IRCommandLearnStop, nil)
+	if stopCommand.ActionID != session.SessionID {
+		t.Fatalf("stop command action = %s, session id = %s", stopCommand.ActionID, session.SessionID)
+	}
+}
+
+func TestRelayLearningStatusDeduplicatesStatusCommands(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	session, err := appService.StartIRLearning(ctx, action.ApplianceID, 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartIRLearning() error = %v", err)
+	}
+	claimIRCommand(t, repository, domain.IRCommandLearnStart, json.RawMessage(`{"ok":true,"state":"learning"}`))
+
+	first := make(chan error, 1)
+	second := make(chan error, 1)
+	go func() {
+		_, err := appService.IRLearningStatus(ctx, action.ApplianceID)
+		first <- err
+	}()
+	go func() {
+		_, err := appService.IRLearningStatus(ctx, action.ApplianceID)
+		second <- err
+	}()
+	capture := json.RawMessage(`{"ok":true,"state":"captured","capture":{"captureId":"cap-2","isRepeat":false,"signal":{"protocol":"NEC","bits":32,"code":"0x20DF10EF","carrierHz":38000}}}`)
+	claimIRCommand(t, repository, domain.IRCommandLearnStatus, capture)
+	if err := <-first; err != nil {
+		t.Fatalf("first IRLearningStatus() error = %v", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("second IRLearningStatus() error = %v", err)
+	}
+
+	items, err := repository.ClaimIRCommands(ctx, "main-ir", 10, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	for _, item := range items {
+		if item.Type == domain.IRCommandLearnStatus {
+			t.Fatalf("unexpected extra learn_status command: %+v", item)
+		}
+	}
+	_ = session
+}
+
+func TestRelayLearningTimeoutEnqueuesStop(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	session, err := appService.StartIRLearning(ctx, action.ApplianceID, 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartIRLearning() error = %v", err)
+	}
+	claimIRCommand(t, repository, domain.IRCommandLearnStart, json.RawMessage(`{"ok":true,"state":"learning"}`))
+	appService.irMu.Lock()
+	appService.irSessions[session.SessionID].ExpiresAt = time.Now().Add(-time.Second)
+	appService.irMu.Unlock()
+
+	_, err = appService.IRLearningStatus(ctx, action.ApplianceID)
+	if !errors.Is(err, ErrIRLearningTimeout) {
+		t.Fatalf("IRLearningStatus() error = %v, want ErrIRLearningTimeout", err)
+	}
+	stopCommand := claimIRCommand(t, repository, domain.IRCommandLearnStop, nil)
+	if stopCommand.ActionID != session.SessionID {
+		t.Fatalf("stop command action = %s, session id = %s", stopCommand.ActionID, session.SessionID)
 	}
 }
 

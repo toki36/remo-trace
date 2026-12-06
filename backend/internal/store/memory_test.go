@@ -448,15 +448,18 @@ func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
 	if claimed[0].Status != domain.IRCommandInProgress || claimed[0].Attempts != 1 {
 		t.Fatalf("claimed[0] = %+v, want IN_PROGRESS attempts=1", claimed[0])
 	}
+	if claimed[0].Type != domain.IRCommandSend {
+		t.Fatalf("claimed[0].Type = %q, want send default", claimed[0].Type)
+	}
 
 	// The first result is kept; a duplicate or stale attempt is rejected.
-	if err := repository.CompleteIRCommand(ctx, "ir-0", 1, true, "", now.Add(10*time.Second)); err != nil {
+	if err := repository.CompleteIRCommand(ctx, "ir-0", 1, true, "", nil, now.Add(10*time.Second)); err != nil {
 		t.Fatalf("CompleteIRCommand() error = %v", err)
 	}
-	if err := repository.CompleteIRCommand(ctx, "ir-0", 1, false, "late duplicate", now.Add(11*time.Second)); !errors.Is(err, ErrConflict) {
+	if err := repository.CompleteIRCommand(ctx, "ir-0", 1, false, "late duplicate", nil, now.Add(11*time.Second)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate CompleteIRCommand() error = %v, want ErrConflict", err)
 	}
-	if err := repository.CompleteIRCommand(ctx, "ir-1", 2, true, "", now.Add(11*time.Second)); !errors.Is(err, ErrConflict) {
+	if err := repository.CompleteIRCommand(ctx, "ir-1", 2, true, "", nil, now.Add(11*time.Second)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale attempt CompleteIRCommand() error = %v, want ErrConflict", err)
 	}
 
@@ -493,14 +496,58 @@ func TestMemoryIRCommandQueueLeasesAndCompletes(t *testing.T) {
 	if len(expired) != 1 || expired[0].ID != "ir-2" || expired[0].Attempts != 2 {
 		t.Fatalf("expired claim = %+v, want ir-2 with attempts=2", expired)
 	}
-	if err := repository.CompleteIRCommand(ctx, "ir-1", 1, true, "", now.Add(3*time.Minute)); !errors.Is(err, ErrConflict) {
+	if err := repository.CompleteIRCommand(ctx, "ir-1", 1, true, "", nil, now.Add(3*time.Minute)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("CompleteIRCommand() on sent-expired error = %v, want ErrConflict", err)
 	}
-	if err := repository.CompleteIRCommand(ctx, "ir-2", 2, true, "", now.Add(3*time.Minute)); err != nil {
+	if err := repository.CompleteIRCommand(ctx, "ir-2", 2, true, "", nil, now.Add(3*time.Minute)); err != nil {
 		t.Fatalf("CompleteIRCommand() for reclaimed command error = %v", err)
 	}
-	if err := repository.CompleteIRCommand(ctx, "ir-missing", 1, true, "", now); !errors.Is(err, ErrNotFound) {
+	if err := repository.CompleteIRCommand(ctx, "ir-missing", 1, true, "", nil, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("CompleteIRCommand() unknown id error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMemoryIRCommandTypeAndResult(t *testing.T) {
+	repository := NewMemory(SeedData{})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	created, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-learn",
+		Type:         domain.IRCommandLearnStatus,
+		ControllerID: "main-ir",
+		ActionID:     "session-1",
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+	if created.Type != domain.IRCommandLearnStatus || created.ActionID != "session-1" {
+		t.Fatalf("created = %+v", created)
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 1, time.Minute, now)
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].Type != domain.IRCommandLearnStatus {
+		t.Fatalf("claimed = %+v", claimed)
+	}
+	result := []byte(`{"ok":true,"state":"captured"}`)
+	if err := repository.StartIRCommand(ctx, "ir-learn", 1, now); err != nil {
+		t.Fatalf("StartIRCommand() error = %v", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, "ir-learn", 1, true, "", result, now); err != nil {
+		t.Fatalf("CompleteIRCommand() error = %v", err)
+	}
+	stored, err := repository.IRCommandByID(ctx, "ir-learn")
+	if err != nil {
+		t.Fatalf("IRCommandByID() error = %v", err)
+	}
+	if stored.Status != domain.IRCommandDone || string(stored.Result) != string(result) {
+		t.Fatalf("stored = %+v, want DONE with result", stored)
+	}
+	if _, err := repository.IRCommandByID(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("IRCommandByID() missing error = %v, want ErrNotFound", err)
 	}
 }
 
