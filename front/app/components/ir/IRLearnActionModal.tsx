@@ -55,8 +55,10 @@ export function IRLearnActionModal({
   // 停止中のセッション。完了するまで次の学習を開始しない。
   const stopPending = useRef<{
     id: string;
-    promise: Promise<unknown>;
+    promise: Promise<boolean>;
   } | null>(null);
+  // 開始済みで、停止が確認できていないセッション。
+  const activeSessionRef = useRef<string | null>(null);
   // 学習の試行（開始〜終了）ごとの世代。古い応答を無視するために使う。
   const attemptRef = useRef(0);
   // status を取得中の試行。同時に1件だけにし、試行をまたいで解除しない。
@@ -104,9 +106,31 @@ export function IRLearnActionModal({
       if (stopPending.current?.id === id) {
         return stopPending.current.promise;
       }
-      const promise = stopIRLearning(applianceId, id).catch(() => {
-        // タイムアウトや未完了でも停止はベストエフォートで続行する。
-      });
+      // 失敗しても reject せず false を返す。呼び出し側は再送を判断できる。
+      const promise = stopIRLearning(applianceId, id).then(
+        () => {
+          if (stopPending.current?.id === id) {
+            stopPending.current = null;
+          }
+          if (activeSessionRef.current === id) {
+            activeSessionRef.current = null;
+          }
+          return true;
+        },
+        (err) => {
+          // 保留を解除し、次の開始時に停止を再送できるようにする。
+          if (stopPending.current?.id === id) {
+            stopPending.current = null;
+          }
+          // 404 はすでに終了済みとして扱う。
+          const text = err instanceof Error ? err.message : String(err);
+          const alreadyEnded = /^404\b/.test(text);
+          if (alreadyEnded && activeSessionRef.current === id) {
+            activeSessionRef.current = null;
+          }
+          return alreadyEnded;
+        },
+      );
       stopPending.current = { id, promise };
       return promise;
     },
@@ -172,17 +196,18 @@ export function IRLearnActionModal({
 
   // 学習を中断してエラー表示にし、開始済みのセッションはベストエフォートで止める。
   const failLearning = useCallback(
-    (message: string) => {
+    (message: string, sessionAlreadyEnded = false) => {
       clearPolling();
       clearDeadlineTimer();
       deadlineRef.current = null;
       statusInFlight.current = null;
-      // 後から届く captured 応答を受け付けない。
+      // 後から届く captured や取得失敗の応答を受け付けない。
       sessionRef.current = { id: sessionRef.current.id, phase: "error" };
-      const session = sessionToStop(
-        sessionRef.current.id,
-        "learning",
-      );
+      const session = sessionRef.current.id;
+      if (sessionAlreadyEnded) {
+        // 期限切れ・idle・error はバックエンド側で終了済み。停止待ちにしない。
+        activeSessionRef.current = null;
+      }
       if (session) {
         stopLearning(session);
       }
@@ -207,12 +232,25 @@ export function IRLearnActionModal({
     setErrorMessage(null);
     try {
       // 停止が終わる前に開始すると旧セッションと競合するため、完了を待つ。
-      const pendingStop = stopPending.current?.promise;
-      if (pendingStop) {
-        await pendingStop;
-      }
-      if (attempt !== attemptRef.current || !mountedRef.current || !openRef.current) {
-        return;
+      // 停止に失敗したら開始せず、再試行で停止を再送する。
+      const previousSession =
+        activeSessionRef.current ?? stopPending.current?.id ?? null;
+      if (previousSession) {
+        const stopped = await stopLearning(previousSession);
+        if (
+          attempt !== attemptRef.current ||
+          !mountedRef.current ||
+          !openRef.current
+        ) {
+          return;
+        }
+        if (!stopped) {
+          setErrorMessage(
+            "前の学習を停止できませんでした。再試行して停止をやり直してください。",
+          );
+          setPhase("error");
+          return;
+        }
       }
       const session = await startIRLearning(applianceId, timeoutSeconds);
       if (attempt !== attemptRef.current || !mountedRef.current || !openRef.current) {
@@ -220,6 +258,7 @@ export function IRLearnActionModal({
         stopLearning(session.sessionId);
         return;
       }
+      activeSessionRef.current = session.sessionId;
       setSessionId(session.sessionId);
       const deadline =
         Date.now() + timeoutSeconds * 1000 + (relayMode ? 20_000 : 5_000);
@@ -278,11 +317,14 @@ export function IRLearnActionModal({
         session.state === "idle" ||
         session.state === "error"
       ) {
-        failLearning(timeoutMessage);
+        // バックエンド側で終了済みなので、停止待ちにはしない。
+        failLearning(timeoutMessage, true);
       }
       // state === "learning" は継続してポーリングする。
     } catch (err) {
       if (attempt !== attemptRef.current) return;
+      // 期限切れなどで画面が切り替わった後の失敗応答は無視する。
+      if (sessionRef.current.phase !== "learning") return;
       const message =
         err instanceof Error ? err.message : "学習状態の取得に失敗しました";
       failLearning(/timeout|タイムアウト/i.test(message) ? timeoutMessage : message);
@@ -331,6 +373,8 @@ export function IRLearnActionModal({
           ? "赤外線ボタンを登録しました。押すと中継役のキューに保存されます"
           : "赤外線ボタンを登録しました",
       );
+      // 保存でセッションは完了しているため、停止待ちにしない。
+      activeSessionRef.current = null;
       reset();
       onClose();
     } catch (err) {

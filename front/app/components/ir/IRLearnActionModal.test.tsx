@@ -400,3 +400,79 @@ test("status の取得中でも期限を過ぎたらタイムアウトする", a
     t.mock.timers.reset();
   }
 });
+
+test("停止に失敗したら開始せず、再試行で停止を再送してから開始する", async () => {
+  let stopCalls = 0;
+  mockBackend({
+    statusResponse: () =>
+      json({ error: "sensor temporarily unavailable" }, 500),
+    stopResponse: async () => {
+      stopCalls += 1;
+      if (stopCalls === 1) {
+        return json({ error: "stop failed" }, 500);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return json({ ok: true, state: "stopped" });
+    },
+  });
+  renderModal();
+  const starts = () =>
+    calls.filter(
+      (call) => call.startsWith("POST") && call.endsWith("/ir/learn/start"),
+    );
+
+  await startLearning();
+  await screen.findByText("学習に失敗しました");
+  await waitFor(() => assert.equal(stopCalls, 1));
+
+  fireEvent.click(screen.getByRole("button", { name: /再\s*試\s*行/ }));
+  await screen.findByRole("button", { name: "学習を開始" });
+  fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+
+  // 停止の再送が終わるまで start は投げない。
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  assert.equal(stopCalls, 2);
+  assert.equal(starts().length, 1);
+
+  await waitFor(() => assert.equal(starts().length, 2), { timeout: 2000 });
+});
+
+test("期限後に届いた古い status の失敗応答は表示しない", async (t) => {
+  mockBackend({
+    statusResponse: () =>
+      new Promise<Response>((_, reject) => {
+        setTimeout(() => reject(new Error("status unavailable")), 90_000);
+      }),
+  });
+  renderModal();
+  const timeout = (await screen.findByLabelText(
+    "学習タイムアウト（秒）",
+  )) as HTMLInputElement;
+  await waitFor(() => assert.equal(timeout.value, "60"));
+
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+    await act(async () => {});
+    assert.ok(screen.getByText("赤外線信号を待っています..."));
+
+    // 既定60秒 + 中継の余裕20秒。
+    await act(async () => {
+      t.mock.timers.tick(80_100);
+    });
+    assert.ok(screen.getByText(/信号を受信できませんでした（タイムアウト）/));
+
+    // 期限後に古い GET が失敗しても、表示はタイムアウトのまま。
+    await act(async () => {
+      t.mock.timers.tick(20_000);
+    });
+    await act(async () => {});
+    assert.equal(screen.queryByText(/status unavailable/), null);
+    assert.ok(screen.getByText(/信号を受信できませんでした（タイムアウト）/));
+    assert.equal(stopBodies.length, 1);
+  } finally {
+    t.mock.timers.reset();
+  }
+});
