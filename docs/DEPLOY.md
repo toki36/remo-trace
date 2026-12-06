@@ -933,10 +933,12 @@ home-camera
 | 保存→claim | 保存から home-relay が取得するまで | backend `queueWaitMs` |
 | claim→送信開始 | claim の応答を受けてから ESP32 へ送る直前まで | home-relay `claimToStartMs` |
 | 送信開始→端末の応答完了 | ESP32 の API 呼び出しの所要時間 | home-relay `sendMs` |
-| 送信完了→結果報告 | `/result` の送信（失敗して再送した場合はその待ちも含む） | home-relay `reportMs` |
+| 送信完了→結果報告 | 初回の `/result` 呼び出しの時間。再送待ちは含まない | home-relay `reportMs` |
 
 **評価に使う区間（issue #308 の「通常時平均1秒以内」）は、検出→端末の送信完了**:
 `detectToQueueMs + queueWaitMs + claimToStartMs + sendMs`。`reportMs` と backend の `reportDelayMs` は含めない（結果報告の遅れ・再送は操作の遅れではない）。
+
+`claimToStartMs` は home-relay が claim の応答を受けてから測る。backend の `queueWaitMs` は backend が取得した時刻までなので、**取得してから応答が家に届くまでの通信時間はこの式に含めない近似**になる（通常会場の回線で数十ms程度。正確に測るには backend の `claimedAt` と home-relay の受信時刻を突き合わせる）。
 
 backend の構造化ログ（Cloud Logging では JSON）に、命令 ID ごとに次を出す。
 
@@ -944,7 +946,7 @@ backend の構造化ログ（Cloud Logging では JSON）に、命令 ID ごと�
 - `ir command send start`: `commandId`, `attempt`, `startedAt`
 - `ir command result received`: `commandId`, `attempt`, `success`, `createdAt`, `startedAt`, `reportedAt`, `reportDelayMs`, `dispatchMs`
 
-`ir command result received` は backend が `/result` を受けた時刻で、ESP32 の送信時間ではない。再送された結果は遅れて届くため、端末の送信時間には使わない。`reportDelayMs` は「送信開始の報告から結果報告を受けるまで」で、端末送信・通信・報告の再送待ちを全部含む。
+`ir command result received` は backend が `/result` を受けた時刻で、ESP32 の送信時間ではない。再送された結果は遅れて届くため、端末の送信時間には使わない。`reportDelayMs` は「送信開始の報告から結果報告を受けるまで」で、端末送信・通信・報告の再送待ちを全部含む。再送込みの報告区間を見るときはこの値を使う（home-relay の `reportMs` は初回の試行だけ）。
 
 home-relay のログには、実行した命令ごとに次を出す（同じ行に `commandId` と `attempt` を入れるので、再取得や再送と混ざらない）。
 

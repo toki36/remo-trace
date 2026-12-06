@@ -140,10 +140,13 @@ class HomeRelay:
             logger.warning("result queue is full; not claiming new commands")
             return 0
         limit = min(self._settings.claim_limit, free_slots)
-        claimed_at = time.monotonic()
         commands = self._cloud.claim(
             self._settings.controller_id, limit, self._settings.claim_wait_seconds
         )
+        # claimToStart は「応答を受けてから送信開始まで」。保留中（ロング
+        # ポーリング）の待ちは backend 側の queueWaitMs に入るため、ここでは
+        # 応答受信後の時間だけを測る。
+        claimed_at = time.monotonic()
         executed = 0
         for command in commands:
             command_id = str(command.get("id") or "")
@@ -222,8 +225,9 @@ class HomeRelay:
             report_started = time.monotonic()
             self._report(command_id, attempt, success, error, result)
             report_finished = time.monotonic()
-            # 端末への送信時間（sendMs）と結果報告の時間（reportMs）を分ける。
-            # 結果は失敗時に後から再送されるため、backend の受信時刻は送信時間に使わない。
+            # 端末への送信時間（sendMs）と結果報告の初回試行（reportMs）を分ける。
+            # 報告は失敗時に後から再送されるため、再送待ちは reportMs に入れず、
+            # backend の reportDelayMs を見る。
             logger.info(
                 "command timing %s attempt=%d claimToStartMs=%d sendMs=%d reportMs=%d",
                 command_id,

@@ -25,6 +25,7 @@ class _CloudState:
         self.claim_waits: list[int | None] = []
         self.claim_times: list[float] = []
         self.report_delay = 0.0
+        self.claim_delay = 0.0
         self.starts: list[dict] = []
         self.fail_starts = 0
         self.report_409 = 0
@@ -78,6 +79,8 @@ def _cloud_handler(state: _CloudState):
                 limit = int(body.get("limit", 5))
                 commands = state.commands[:limit]
                 state.commands = state.commands[limit:]
+                if state.claim_delay > 0:
+                    time.sleep(state.claim_delay)
                 state.claim_times.append(time.monotonic())
                 self._json(200, {"commands": commands})
                 return
@@ -859,6 +862,8 @@ def test_claim_omits_wait_when_disabled() -> None:
 def test_command_timing_separates_send_from_result_report(servers, caplog) -> None:
     cloud_state = _CloudState([_command()])
     cloud_state.report_delay = 0.35
+    # claim の応答を350ms保留しても、その待ちは claimToStartMs に入れない。
+    cloud_state.claim_delay = 0.35
     ir_state = _IRState()
     ir_state.send_delay = 0.1
     relay = _relay(servers, cloud_state, ir_state)
@@ -875,6 +880,8 @@ def test_command_timing_separates_send_from_result_report(servers, caplog) -> No
     # 端末への送信は約100ms。結果報告の350msは sendMs に混ぜない。
     assert 80 <= send_ms < 350
     assert report_ms >= 300
+    # claim の保留350msは、応答受信後から測る claimToStartMs に入らない。
+    assert claim_to_start_ms < 300
     # 模擬中継の claim 応答から端末の送信完了までは1秒未満。
     claim_to_send_ms = (
         ir_state.send_finished[0] - cloud_state.claim_times[0]

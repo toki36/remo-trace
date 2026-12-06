@@ -14,7 +14,7 @@
 3. `POST /api/relay/ir/commands/{id}/result` に成功/失敗を返す。学習コマンドは `result` も返す
 4. 結果を返せなかったときは有限キュー（`MAX_PENDING_RESULTS`）に残し、次回の取得前に再送する
 
-実行した命令ごとに、遅延の内訳を INFO で出します。`sendMs` は ESP32 の API 呼び出し時間、`reportMs` は結果報告の時間で、報告の遅れ・再送は `sendMs` に混ざりません。
+実行した命令ごとに、遅延の内訳を INFO で出します。`sendMs` は ESP32 の API 呼び出し時間、`reportMs` は結果報告の**初回の試行**時間です。報告の失敗後に再送した待ちは `reportMs` に入らず、再送込みの区間は backend の `reportDelayMs` で見ます。`claimToStartMs` は claim の応答を受けてから送信開始までで、ロングポーリングの保留時間は含みません。
 
 ```
 command timing <commandId> attempt=<n> claimToStartMs=<n> sendMs=<n> reportMs=<n>
