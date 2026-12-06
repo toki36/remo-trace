@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -239,6 +240,16 @@ func (p *Postgres) queryLogs(ctx context.Context, query string, args ...any) ([]
 }
 
 func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand) (domain.IRCommand, error) {
+	if input.ID == "" {
+		id, err := domain.NewID("ir")
+		if err != nil {
+			return domain.IRCommand{}, err
+		}
+		input.ID = id
+	}
+	if input.Type == "" {
+		input.Type = domain.IRCommandSend
+	}
 	if input.Status == "" {
 		input.Status = domain.IRCommandPending
 	}
@@ -248,10 +259,10 @@ func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand)
 	}
 	input.UpdatedAt = input.CreatedAt
 	_, err := p.pool.Exec(ctx, `
-		INSERT INTO ir_commands (id, controller_id, action_id, action_name, params, status, attempts, lease_expires_at, error, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		input.ID, input.ControllerID, input.ActionID, input.ActionName, input.Params,
-		input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
+		INSERT INTO ir_commands (id, type, controller_id, action_id, action_name, params, result, status, attempts, lease_expires_at, error, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		input.ID, input.Type, input.ControllerID, input.ActionID, input.ActionName, input.Params,
+		input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
 	if err != nil {
 		return domain.IRCommand{}, mapPostgresError(err)
 	}
@@ -297,14 +308,25 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		    lease_expires_at = $2,
 		    updated_at = $3
 		WHERE id IN (
-			SELECT id FROM ir_commands
-			WHERE controller_id = $1
-			  AND status = 'PENDING'
-			ORDER BY created_at, id
+			SELECT pending.id FROM ir_commands pending
+			WHERE pending.controller_id = $1
+			  AND pending.status = 'PENDING'
+			  -- 学習停止は、同じセッションの学習開始が実行完了するまで配信しない。
+			  -- 停止が先に消費されると、後から開始されて端末が学習のまま残り得る。
+			  AND NOT (
+			    pending.type = 'learn_stop'
+			    AND EXISTS (
+			      SELECT 1 FROM ir_commands start
+			      WHERE start.id = pending.action_id
+			        AND start.type = 'learn_start'
+			        AND start.status <> 'DONE'
+			    )
+			  )
+			ORDER BY pending.created_at, pending.id
 			LIMIT $4
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, controller_id, action_id, action_name, params, status, attempts, lease_expires_at, started_at, error, created_at, updated_at`,
+		RETURNING id, type, controller_id, action_id, action_name, params, result, status, attempts, lease_expires_at, started_at, error, created_at, updated_at`,
 		controllerID, now.Add(lease), now, limit)
 	if err != nil {
 		return nil, err
@@ -313,8 +335,8 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 	items := []domain.IRCommand{}
 	for rows.Next() {
 		var item domain.IRCommand
-		if err := rows.Scan(&item.ID, &item.ControllerID, &item.ActionID, &item.ActionName,
-			&item.Params, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.StartedAt,
+		if err := rows.Scan(&item.ID, &item.Type, &item.ControllerID, &item.ActionID, &item.ActionName,
+			&item.Params, &item.Result, &item.Status, &item.Attempts, &item.LeaseExpiresAt, &item.StartedAt,
 			&item.Error, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -351,15 +373,15 @@ func (p *Postgres) StartIRCommand(ctx context.Context, id string, attempt int, n
 	return ErrConflict
 }
 
-func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, attempt int, success bool, errorMessage string, now time.Time) error {
+func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, attempt int, success bool, errorMessage string, result json.RawMessage, now time.Time) error {
 	message := ""
 	if !success {
 		message = errorMessage
 	}
 	tag, err := p.pool.Exec(ctx, `
-		UPDATE ir_commands SET status = 'DONE', error = $3, updated_at = $4
+		UPDATE ir_commands SET status = 'DONE', error = $3, result = $4, updated_at = $5
 		WHERE id = $1 AND status = 'IN_PROGRESS' AND attempts = $2`,
-		id, attempt, message, now)
+		id, attempt, message, result, now)
 	if err != nil {
 		return mapPostgresError(err)
 	}
@@ -375,6 +397,24 @@ func (p *Postgres) CompleteIRCommand(ctx context.Context, id string, attempt int
 		return err
 	}
 	return ErrConflict
+}
+
+func (p *Postgres) IRCommandByID(ctx context.Context, id string) (domain.IRCommand, error) {
+	var item domain.IRCommand
+	err := p.pool.QueryRow(ctx, `
+		SELECT id, type, controller_id, action_id, action_name, params, result,
+		       status, attempts, lease_expires_at, started_at, error, created_at, updated_at
+		FROM ir_commands WHERE id = $1`, id).Scan(
+		&item.ID, &item.Type, &item.ControllerID, &item.ActionID, &item.ActionName,
+		&item.Params, &item.Result, &item.Status, &item.Attempts, &item.LeaseExpiresAt,
+		&item.StartedAt, &item.Error, &item.CreatedAt, &item.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.IRCommand{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.IRCommand{}, err
+	}
+	return item, nil
 }
 
 func (p *Postgres) CreateAppliance(ctx context.Context, input domain.CreateApplianceInput) (domain.Appliance, error) {

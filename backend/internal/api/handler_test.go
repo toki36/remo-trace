@@ -485,8 +485,15 @@ func TestRelayIRCommandEndpoints(t *testing.T) {
 	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt+1)); response.Code != http.StatusConflict {
 		t.Fatalf("stale attempt status = %d, want 409", response.Code)
 	}
-	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":false,"error":"controller unreachable"}`, attempt)); response.Code != http.StatusOK {
+	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true,"result":{"ok":true,"state":"learning"}}`, attempt)); response.Code != http.StatusOK {
 		t.Fatalf("report status = %d, body = %s", response.Code, response.Body.String())
+	}
+	stored, err := repository.IRCommandByID(ctx, "ir-http-1")
+	if err != nil {
+		t.Fatalf("IRCommandByID() error = %v", err)
+	}
+	if string(stored.Result) != `{"ok":true,"state":"learning"}` {
+		t.Fatalf("stored result = %s", stored.Result)
 	}
 	if response := reportRequest(fmt.Sprintf(`{"attempt":%d,"success":true}`, attempt)); response.Code != http.StatusConflict {
 		t.Fatalf("duplicate report status = %d, want 409 (keep first result)", response.Code)

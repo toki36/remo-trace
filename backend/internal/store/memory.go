@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -157,6 +158,9 @@ func (m *Memory) EnqueueIRCommand(_ context.Context, input domain.IRCommand) (do
 		}
 		input.ID = id
 	}
+	if input.Type == "" {
+		input.Type = domain.IRCommandSend
+	}
 	if input.Status == "" {
 		input.Status = domain.IRCommandPending
 	}
@@ -203,6 +207,14 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 		if item.ControllerID != controllerID || item.Status != domain.IRCommandPending {
 			continue
 		}
+		// 学習停止は、同じセッションの学習開始が実行完了するまで配信しない。
+		// 停止が先に消費されると、後から開始されて端末が学習のまま残り得る。
+		if item.Type == domain.IRCommandLearnStop {
+			if start, ok := m.irCommands[item.ActionID]; ok &&
+				start.Type == domain.IRCommandLearnStart && start.Status != domain.IRCommandDone {
+				continue
+			}
+		}
 		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -247,7 +259,7 @@ func (m *Memory) StartIRCommand(_ context.Context, id string, attempt int, now t
 	return nil
 }
 
-func (m *Memory) CompleteIRCommand(_ context.Context, id string, attempt int, success bool, errorMessage string, now time.Time) error {
+func (m *Memory) CompleteIRCommand(_ context.Context, id string, attempt int, success bool, errorMessage string, result json.RawMessage, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, ok := m.irCommands[id]
@@ -260,12 +272,23 @@ func (m *Memory) CompleteIRCommand(_ context.Context, id string, attempt int, su
 	}
 	item.Status = domain.IRCommandDone
 	item.Error = ""
+	item.Result = result
 	if !success {
 		item.Error = errorMessage
 	}
 	item.UpdatedAt = now
 	m.irCommands[id] = item
 	return nil
+}
+
+func (m *Memory) IRCommandByID(_ context.Context, id string) (domain.IRCommand, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.irCommands[id]
+	if !ok {
+		return domain.IRCommand{}, ErrNotFound
+	}
+	return item, nil
 }
 
 func (m *Memory) CreateAppliance(_ context.Context, input domain.CreateApplianceInput) (domain.Appliance, error) {
