@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,6 +14,7 @@ import { IRLearnActionModal } from "./IRLearnActionModal";
 
 const originalFetch = globalThis.fetch;
 const calls: string[] = [];
+const stopBodies: unknown[] = [];
 let currentQueryClient: QueryClient | null = null;
 let currentUnmount: (() => void) | null = null;
 
@@ -26,6 +28,7 @@ afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   globalThis.fetch = originalFetch;
   calls.length = 0;
+  stopBodies.length = 0;
 });
 
 function json(data: unknown, status = 200): Response {
@@ -49,10 +52,12 @@ const capture = {
 
 function mockBackend({
   statusResponse,
+  startResponse,
   startStatus = 200,
   onConfirm,
 }: {
-  statusResponse: () => Response;
+  statusResponse: () => Response | Promise<Response>;
+  startResponse?: () => Response | Promise<Response>;
   startStatus?: number;
   onConfirm?: (body: unknown) => void;
 }) {
@@ -70,6 +75,9 @@ function mockBackend({
       });
     }
     if (url.endsWith("/ir/learn/start")) {
+      if (startResponse) {
+        return await startResponse();
+      }
       if (startStatus !== 200) {
         return json({ error: "infrared learning did not start in time" }, startStatus);
       }
@@ -82,7 +90,7 @@ function mockBackend({
       });
     }
     if (url.endsWith("/ir/learn/status")) {
-      return statusResponse();
+      return await statusResponse();
     }
     if (url.endsWith("/ir/learn/confirm")) {
       onConfirm?.(init?.body ? JSON.parse(String(init.body)) : undefined);
@@ -96,7 +104,8 @@ function mockBackend({
       });
     }
     if (url.endsWith("/ir/learn/stop")) {
-      return new Response(null, { status: 204 });
+      stopBodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
+      return json({ ok: true, state: "stopped" });
     }
     return json({}, 404);
   }) as typeof fetch;
@@ -193,4 +202,107 @@ test("開始に失敗した場合は中継向けのエラーと再試行を表�
   await screen.findByText("学習に失敗しました");
   assert.ok(screen.getByRole("button", { name: /再\s*試\s*行/ }));
   assert.ok(screen.getByText(/home-relay が動いているか/));
+});
+
+test("開始応答の前に閉じた場合は、遅れて届いたセッションを停止する", async () => {
+  mockBackend({
+    statusResponse: () => json({ state: "learning", sessionId: "session-1" }),
+    startResponse: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return json({
+        sessionId: "session-1",
+        applianceId: "appliance-1",
+        controllerId: "main-ir",
+        state: "learning",
+        expiresAt: "2026-12-06T00:01:00Z",
+      });
+    },
+  });
+  renderModal();
+
+  await startLearning();
+  fireEvent.click(screen.getByRole("button", { name: /キャンセル/ }));
+
+  await waitFor(() =>
+    assert.deepEqual(stopBodies, [{ sessionId: "session-1" }]),
+  );
+  assert.equal(screen.queryByText("赤外線信号を待っています..."), null);
+  assert.ok(screen.getByRole("button", { name: "学習を開始" }));
+});
+
+test("学習中の一時エラーから再試行するときは元のセッションを停止する", async () => {
+  let statusCalls = 0;
+  mockBackend({
+    statusResponse: () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return json({ error: "sensor temporarily unavailable" }, 500);
+      }
+      return json({ state: "learning", sessionId: "session-1" });
+    },
+  });
+  renderModal();
+
+  await startLearning();
+  await screen.findByText("学習に失敗しました");
+  await waitFor(() =>
+    assert.deepEqual(stopBodies, [{ sessionId: "session-1" }]),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /再\s*試\s*行/ }));
+  await screen.findByRole("button", { name: "学習を開始" });
+  fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+  await screen.findByText("赤外線信号を待っています...");
+
+  const starts = calls.filter(
+    (call) => call.startsWith("POST") && call.endsWith("/ir/learn/start"),
+  );
+  assert.equal(starts.length, 2);
+});
+
+test("status は同時に1件だけ取得する", async () => {
+  let statusCalls = 0;
+  mockBackend({
+    statusResponse: async () => {
+      statusCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return json({ state: "captured", sessionId: "session-1", capture });
+    },
+  });
+  renderModal();
+
+  await startLearning();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  });
+  // 1秒間隔の次のポーリングは、前の応答が返るまで投げない。
+  assert.equal(statusCalls, 1);
+
+  await screen.findByText("信号を受信しました", undefined, { timeout: 3000 });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  });
+  assert.equal(screen.queryByText("学習に失敗しました"), null);
+  assert.ok(screen.getByLabelText("ボタン名"));
+  assert.equal(statusCalls, 1);
+});
+
+test("閉じた後に届いた古い status 応答では保存画面を開かない", async () => {
+  mockBackend({
+    statusResponse: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return json({ state: "captured", sessionId: "session-1", capture });
+    },
+  });
+  renderModal();
+
+  await startLearning();
+  await screen.findByText("赤外線信号を待っています...");
+  fireEvent.click(screen.getByRole("button", { name: /キャンセル/ }));
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  });
+  assert.equal(screen.queryByText("信号を受信しました"), null);
+  assert.ok(screen.getByRole("button", { name: "学習を開始" }));
 });
