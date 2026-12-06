@@ -240,6 +240,13 @@ func (p *Postgres) queryLogs(ctx context.Context, query string, args ...any) ([]
 }
 
 func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand) (domain.IRCommand, error) {
+	if input.ID == "" {
+		id, err := domain.NewID("ir")
+		if err != nil {
+			return domain.IRCommand{}, err
+		}
+		input.ID = id
+	}
 	if input.Type == "" {
 		input.Type = domain.IRCommandSend
 	}

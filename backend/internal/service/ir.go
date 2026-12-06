@@ -139,13 +139,44 @@ func (s *Service) startIRLearningRelayLocked(ctx context.Context, appliance doma
 	if err != nil {
 		return IRLearningSession{}, err
 	}
+	id, err := domain.NewID("ir")
+	if err != nil {
+		return IRLearningSession{}, err
+	}
 	command, err := s.store.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           id,
 		Type:         domain.IRCommandLearnStart,
 		ControllerID: controllerID,
 		Params:       params,
 	})
 	if err != nil {
 		return IRLearningSession{}, err
+	}
+	failed := func(message string) (IRLearningSession, error) {
+		cleanup := &IRLearningSession{SessionID: command.ID, ControllerID: controllerID}
+		_ = s.enqueueIRLearnStop(ctx, cleanup)
+		return IRLearningSession{}, fmt.Errorf("%s", message)
+	}
+	confirmed, err := s.waitIRCommand(ctx, command.ID, 5*time.Second)
+	if err != nil {
+		return failed("wait for infrared learning start: " + err.Error())
+	}
+	if confirmed.Status != domain.IRCommandDone {
+		return failed("infrared learning did not start in time")
+	}
+	var result irRelayLearnResult
+	if len(confirmed.Result) == 0 {
+		return failed("infrared learning start result is missing")
+	}
+	if err := json.Unmarshal(confirmed.Result, &result); err != nil {
+		return failed("decode infrared learning start result: " + err.Error())
+	}
+	if result.State != "learning" {
+		message := result.Message
+		if message == "" {
+			message = result.State
+		}
+		return failed("infrared learning did not start: " + message)
 	}
 	session := &IRLearningSession{
 		SessionID:    command.ID,
@@ -177,7 +208,12 @@ func (s *Service) enqueueIRLearnStop(ctx context.Context, session *IRLearningSes
 	if err != nil {
 		return err
 	}
+	id, err := domain.NewID("ir")
+	if err != nil {
+		return err
+	}
 	_, err = s.store.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           id,
 		Type:         domain.IRCommandLearnStop,
 		ControllerID: session.ControllerID,
 		ActionID:     session.SessionID,
@@ -198,7 +234,12 @@ func (s *Service) enqueueIRLearnStatus(ctx context.Context, session *IRLearningS
 	if err != nil {
 		return domain.IRCommand{}, err
 	}
+	id, err := domain.NewID("ir")
+	if err != nil {
+		return domain.IRCommand{}, err
+	}
 	return s.store.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           id,
 		Type:         domain.IRCommandLearnStatus,
 		ControllerID: session.ControllerID,
 		ActionID:     session.SessionID,
@@ -313,6 +354,11 @@ func (s *Service) irLearningStatusRelay(ctx context.Context, appliance domain.Ap
 		return IRLearningSession{}, ErrIRLearningTimeout
 	}
 	if session.State == "captured" {
+		// 前回 stop の保存に失敗していれば、ここで再試行する。
+		if err := s.enqueueIRLearnStop(ctx, session); err != nil {
+			s.irMu.Unlock()
+			return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", err)
+		}
 		out := *session
 		s.irMu.Unlock()
 		return out, nil
@@ -366,14 +412,20 @@ func (s *Service) irLearningStatusRelay(ctx context.Context, appliance domain.Ap
 			break
 		}
 		if result.Capture == nil || strings.TrimSpace(result.Capture.CaptureID) == "" {
-			s.enqueueIRLearnStopLocked(ctx, current)
+			if err := s.enqueueIRLearnStop(ctx, current); err != nil {
+				s.irMu.Unlock()
+				return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", err)
+			}
 			delete(s.irSessions, current.SessionID)
 			s.activeIRSessionID = ""
 			s.irMu.Unlock()
 			return IRLearningSession{}, fmt.Errorf("infrared learning result has no valid capture")
 		}
 		if err := executor.ValidateIRSignal(result.Capture.Signal); err != nil {
-			s.enqueueIRLearnStopLocked(ctx, current)
+			if stopErr := s.enqueueIRLearnStop(ctx, current); stopErr != nil {
+				s.irMu.Unlock()
+				return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", stopErr)
+			}
 			delete(s.irSessions, current.SessionID)
 			s.activeIRSessionID = ""
 			s.irMu.Unlock()
@@ -381,21 +433,34 @@ func (s *Service) irLearningStatusRelay(ctx context.Context, appliance domain.Ap
 		}
 		current.Capture = result.Capture
 		current.State = "captured"
-		s.enqueueIRLearnStopLocked(ctx, current)
+		if err := s.enqueueIRLearnStop(ctx, current); err != nil {
+			// 保存できなければ captured のまま残し、次の status で再試行する。
+			s.irMu.Unlock()
+			return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", err)
+		}
 	case "idle":
-		s.enqueueIRLearnStopLocked(ctx, current)
+		if err := s.enqueueIRLearnStop(ctx, current); err != nil {
+			s.irMu.Unlock()
+			return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", err)
+		}
 		delete(s.irSessions, current.SessionID)
 		s.activeIRSessionID = ""
 		s.irMu.Unlock()
 		return IRLearningSession{}, fmt.Errorf("%w: infrared controller left learning mode without a capture", executor.ErrIRUnavailable)
 	case "timeout":
-		s.enqueueIRLearnStopLocked(ctx, current)
+		if err := s.enqueueIRLearnStop(ctx, current); err != nil {
+			s.irMu.Unlock()
+			return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", err)
+		}
 		delete(s.irSessions, current.SessionID)
 		s.activeIRSessionID = ""
 		s.irMu.Unlock()
 		return IRLearningSession{}, ErrIRLearningTimeout
 	case "error":
-		s.enqueueIRLearnStopLocked(ctx, current)
+		if err := s.enqueueIRLearnStop(ctx, current); err != nil {
+			s.irMu.Unlock()
+			return IRLearningSession{}, fmt.Errorf("enqueue infrared stop: %w", err)
+		}
 		delete(s.irSessions, current.SessionID)
 		s.activeIRSessionID = ""
 		message := result.Message
@@ -532,6 +597,10 @@ func (s *Service) confirmIRLearningRelay(ctx context.Context, appliance domain.A
 	if err != nil {
 		return domain.Action{}, fmt.Errorf("encode infrared action: %w", err)
 	}
+	// stop を保存できなければ action を作らず、セッションを残して再試行できるようにする。
+	if err := s.enqueueIRLearnStop(ctx, session); err != nil {
+		return domain.Action{}, fmt.Errorf("enqueue infrared stop: %w", err)
+	}
 	action, err := s.CreateAction(ctx, domain.CreateActionInput{
 		ApplianceID:  appliance.ID,
 		Name:         input.Name,
@@ -541,7 +610,6 @@ func (s *Service) confirmIRLearningRelay(ctx context.Context, appliance domain.A
 	if err != nil {
 		return domain.Action{}, err
 	}
-	s.enqueueIRLearnStopLocked(ctx, session)
 	delete(s.irSessions, session.SessionID)
 	s.activeIRSessionID = ""
 	return action, nil
