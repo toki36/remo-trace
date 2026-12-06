@@ -399,8 +399,9 @@ LAN内でIPアドレスが変わらないよう、DHCP予約または固定IPを
 | `send`（従来） | `POST /api/send/signal` | `{"signal":...,"repeat":...}` |
 
 - `learn_start` の `timeoutSeconds` はコマンドの `params.timeoutSeconds`（未設定は 30）を使う。範囲外は実行せず失敗として返す。
-- `learn_status` は ESP32 の応答にある `state` と `capture` を保持して返す。`capture` の `captureId` / `signal` / `isRepeat` を欠落させない。HTTP 408 のタイムアウト応答も `state=timeout` の結果として扱う。
-- backend へ返す `result` は `{"ok","state","capture","message"}`。`timeout` / `error` は `success=false` とし、`result.state` / `result.message` で理由を返す。
+- `learn_status` は ESP32 の応答にある `state` と `capture` を保持して返す。`capture` の `captureId` / `signal` / `isRepeat` を欠落させない。captured でも `capture` / `captureId` / `signal` が欠ける場合は失敗（`state=captured`, `message=invalid infrared capture`）にする。HTTP 408 のタイムアウト応答も `state=timeout` の結果として扱う。
+- `learn_status` が `idle` を返した場合は失敗とし、`state=idle` を保持する（learning 中に capture なしで抜けた状態）。
+- backend へ返す `result` は `{"ok","state","capture","message"}`。`timeout` / `error` / `idle` は `success=false` とし、`result.state` / `result.message`（固定の安全な文言）で理由を返す。
 - 学習中（`state=learning`）はクラウドの取得間隔を `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）に短縮し、`captured` / `timeout` / `idle` / `error` で通常（`POLL_INTERVAL_SECONDS`、既定 5 秒）に戻す。
 - at-most-once は `send` と同じ。実行前に `start` を通知し、結果を返せないときは有限キューで再送する。`IR_CONTROLLER_API_KEY` などの秘密はログに出さない。
 

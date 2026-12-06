@@ -28,6 +28,28 @@ LEARNING_SUCCESS_STATES = {
     "learn_status": {"learning", "captured"},
     "learn_stop": {"idle"},
 }
+KNOWN_LEARNING_STATES = {"learning", "captured", "timeout", "idle", "error"}
+
+
+def _valid_capture(capture: object) -> bool:
+    if not isinstance(capture, dict):
+        return False
+    capture_id = capture.get("captureId")
+    if not isinstance(capture_id, str) or not capture_id.strip():
+        return False
+    return isinstance(capture.get("signal"), dict)
+
+
+def _learning_failure_message(state: str, invalid_capture: bool) -> str:
+    if state == "timeout":
+        return "infrared learning timed out"
+    if state == "error":
+        return "IR controller reported an error"
+    if state == "idle":
+        return "infrared controller left learning mode without a capture"
+    if invalid_capture:
+        return "invalid infrared capture"
+    return "unexpected learning response"
 
 
 def _learning_result(
@@ -38,25 +60,22 @@ def _learning_result(
     state = state if isinstance(state, str) else ""
     capture = response.get("capture")
     ok = response.get("ok") is True
+    capture_ok = state != "captured" or _valid_capture(capture)
     result: dict = {"ok": ok}
     if state:
         result["state"] = state
-    if state == "captured" and isinstance(capture, dict):
+    if state == "captured" and capture_ok:
         # captureId / signal / isRepeat を落とさずそのまま返す。
         result["capture"] = capture
-    if ok and state in LEARNING_SUCCESS_STATES[command_type]:
+    if ok and capture_ok and state in LEARNING_SUCCESS_STATES[command_type]:
         return True, "", result
 
-    if state not in ("timeout", "error"):
+    invalid_capture = state == "captured" and not capture_ok
+    if state not in KNOWN_LEARNING_STATES:
         # 空・欠落・想定外の state は成功にしない。
         result["state"] = "error"
     result["ok"] = False
-    if state == "timeout":
-        message = "infrared learning timed out"
-    elif state == "error":
-        message = "IR controller reported an error"
-    else:
-        message = "unexpected learning response"
+    message = _learning_failure_message(state, invalid_capture)
     result["message"] = message
     return False, message, result
 

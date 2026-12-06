@@ -348,6 +348,63 @@ def test_learn_status_capture_preserves_fields(servers) -> None:
     assert relay.next_poll_interval() == 0.01
 
 
+def test_learn_status_captured_without_capture_is_failure(servers) -> None:
+    cloud_state = _CloudState(
+        [_learn_command("learn-no-capture", "learn_status", {"controllerId": "main-ir"})]
+    )
+    ir_state = _IRState(learn_status=[{"ok": True, "state": "captured"}])
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["result"]["state"] == "captured"
+    assert report["result"]["message"] == "invalid infrared capture"
+    assert "capture" not in report["result"]
+
+
+def test_learn_status_captured_without_signal_is_failure(servers) -> None:
+    cloud_state = _CloudState(
+        [_learn_command("learn-no-signal", "learn_status", {"controllerId": "main-ir"})]
+    )
+    ir_state = _IRState(
+        learn_status=[
+            {
+                "ok": True,
+                "state": "captured",
+                "capture": {"captureId": "capture-1", "isRepeat": False},
+            }
+        ]
+    )
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["result"]["state"] == "captured"
+    assert report["result"]["message"] == "invalid infrared capture"
+    assert "capture" not in report["result"]
+
+
+def test_learn_status_idle_is_failure_and_keeps_state(servers) -> None:
+    cloud_state = _CloudState(
+        [_learn_command("learn-idle", "learn_status", {"controllerId": "main-ir"})]
+    )
+    ir_state = _IRState(learn_status=[{"ok": True, "state": "idle"}])
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["result"]["state"] == "idle"
+    assert report["result"]["message"] == (
+        "infrared controller left learning mode without a capture"
+    )
+
+
 def test_learn_status_timeout_is_reported(servers) -> None:
     cloud_state = _CloudState(
         [_learn_command("learn-3", "learn_status", {"controllerId": "main-ir"})]
