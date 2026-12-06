@@ -492,8 +492,8 @@ deploy は次を行う。
 Actions → **Start / Stop app** → Run workflow → `action: stop` → `production` の承認。
 
 - Cloud Run を**先に**最小 0 にしてから、Cloud SQL を停止する（`activationPolicy=NEVER`）。逆順だと、新しいリビジョンの startup probe（`/healthz` は DB 必須）が DB 停止で失敗する。
-- Cloud SQL が既に停止している場合は、一時的に `ALWAYS` で起動し、`ALWAYS` かつ `RUNNABLE` を待ってから Cloud Run を更新し、最後に停止する。所要時間を見て job の上限は 30 分。
-- 1 サービスでも更新に失敗した場合、Cloud SQL は停止せずに job を失敗させる（backend が DB を必要とするため）。
+- Cloud SQL が既に停止している（`NEVER`）場合だけ、一時的に `ALWAYS` で起動し、`ALWAYS` かつ `RUNNABLE` を待ってから Cloud Run を更新し、最後に停止する。起動は手動 start と同じく `--async` の操作 ID を追跡する（同期の待機上限で打ち切られないように）。所要時間を見て job の上限は 30 分。
+- 1 サービスでも更新に失敗した場合、job を失敗させる。DB をこの job が一時起動した場合は**元の停止状態（`NEVER`）に戻し**、元から起動していた場合はそのままにする。
 - 対象は backend / front / 認識（無いサービスは skip）。
 - 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
 
