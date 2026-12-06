@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,11 +36,19 @@ class _IRState:
         self.sends: list[dict] = []
         self.fail = fail
         self.learn_calls: list[dict] = []
-        self.learn_start_response = learn_start or {"ok": True, "state": "learning"}
-        self.learn_status_responses = list(
-            learn_status or [{"ok": True, "state": "idle"}]
+        self.learn_start_response = (
+            {"ok": True, "state": "learning"}
+            if learn_start is None
+            else learn_start
         )
-        self.learn_stop_response = learn_stop or {"ok": True, "state": "idle"}
+        self.learn_status_responses = list(
+            [{"ok": True, "state": "idle"}]
+            if learn_status is None
+            else learn_status
+        )
+        self.learn_stop_response = (
+            {"ok": True, "state": "idle"} if learn_stop is None else learn_stop
+        )
 
 
 def _response(spec: dict | tuple[int, dict]) -> tuple[int, dict]:
@@ -362,12 +371,69 @@ def test_learn_status_timeout_is_reported(servers) -> None:
 
     report = cloud_state.reports[0]
     assert report["success"] is False
-    assert report["error"] == "No infrared signal was received before timeout"
+    assert report["error"] == "infrared learning timed out"
     assert report["result"]["ok"] is False
     assert report["result"]["state"] == "timeout"
-    assert report["result"]["message"] == (
-        "No infrared signal was received before timeout"
+    assert report["result"]["message"] == "infrared learning timed out"
+    assert relay.learning_active is False
+
+
+def test_learn_status_empty_408_is_timeout_failure(servers) -> None:
+    cloud_state = _CloudState(
+        [_learn_command("learn-408", "learn_status", {"controllerId": "main-ir"})]
     )
+    ir_state = _IRState(learn_status=[(408, {})])
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["error"] == "infrared learning timed out"
+    assert report["result"] == {
+        "ok": False,
+        "state": "timeout",
+        "message": "infrared learning timed out",
+    }
+
+
+def test_learn_status_empty_200_is_failure(servers) -> None:
+    cloud_state = _CloudState(
+        [_learn_command("learn-empty", "learn_status", {"controllerId": "main-ir"})]
+    )
+    ir_state = _IRState(learn_status=[{}])
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["error"] == "unexpected learning response"
+    assert report["result"] == {
+        "ok": False,
+        "state": "error",
+        "message": "unexpected learning response",
+    }
+
+
+def test_learn_start_empty_response_is_failure(servers) -> None:
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-start-empty",
+                "learn_start",
+                {"controllerId": "main-ir", "timeoutSeconds": 30},
+            )
+        ]
+    )
+    ir_state = _IRState(learn_start={})
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["result"]["state"] == "error"
     assert relay.learning_active is False
 
 
@@ -415,8 +481,37 @@ def test_learn_start_failure_is_reported(servers) -> None:
     report = cloud_state.reports[0]
     assert report["success"] is False
     assert "503" in report["error"]
-    assert "result" not in report
+    assert report["result"] == {
+        "ok": False,
+        "state": "error",
+        "message": "IR controller returned HTTP 503",
+    }
     assert relay.learning_active is False
+
+
+def test_http_error_body_is_not_logged_or_reported(servers, caplog) -> None:
+    secret_body = "raw-signal-body-should-not-appear"
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-body",
+                "learn_start",
+                {"controllerId": "main-ir", "timeoutSeconds": 30},
+            )
+        ]
+    )
+    ir_state = _IRState(
+        learn_start=(503, {"ok": False, "message": secret_body, "signal": secret_body})
+    )
+    relay = _relay(servers, cloud_state, ir_state)
+
+    with caplog.at_level(logging.WARNING):
+        relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["error"] == "IR controller returned HTTP 503"
+    assert secret_body not in json.dumps(report)
+    assert secret_body not in caplog.text
 
 
 def test_learning_poll_interval_setting() -> None:

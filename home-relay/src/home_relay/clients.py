@@ -39,6 +39,10 @@ class IRRequestError(RuntimeError):
         self.payload = payload
 
 
+class IRValidationError(IRRequestError):
+    """A local command or configuration problem (not an HTTP/transport error)."""
+
+
 def _request(
     opener: UrlOpener,
     url: str,
@@ -63,8 +67,9 @@ def _request(
     except urllib.error.HTTPError as error:  # includes 401/408/409 from the devices
         detail = error.read().decode("utf-8", errors="replace")
         payload = _parse_payload(detail)
+        # 本文は外部由来の未検証データなので、例外メッセージには載せない。
         raise CloudError(
-            f"HTTP {error.code}: {detail}", status=error.code, payload=payload
+            f"HTTP {error.code}", status=error.code, payload=payload
         ) from error
     except OSError as error:
         raise CloudError(str(error)) from error
@@ -192,7 +197,7 @@ class IRController:
     def send(self, params: dict) -> None:
         signal = params.get("signal")
         if not isinstance(signal, dict):
-            raise IRRequestError("command params have no signal")
+            raise IRValidationError("command params have no signal")
         repeat = params.get("repeat", 1)
         response = self._call(
             "POST",
@@ -200,20 +205,21 @@ class IRController:
             {"signal": signal, "repeat": repeat},
         )
         if response.get("ok") is False or response.get("sent") is False:
-            raise IRRequestError(
-                str(response.get("message") or response.get("code") or "IR send failed")
-            )
+            # デバイス本文の message は外部由来なのでそのまま出さない。
+            raise IRRequestError("IR send failed")
 
     def learn_start(self, params: dict) -> dict:
         timeout = params.get("timeoutSeconds", 30)
         if isinstance(timeout, bool):
-            raise IRRequestError("timeoutSeconds must be between 5 and 120")
+            raise IRValidationError("timeoutSeconds must be between 5 and 120")
         try:
             timeout = int(timeout)
         except (TypeError, ValueError) as exc:
-            raise IRRequestError("timeoutSeconds must be between 5 and 120") from exc
+            raise IRValidationError(
+                "timeoutSeconds must be between 5 and 120"
+            ) from exc
         if not 5 <= timeout <= 120:
-            raise IRRequestError("timeoutSeconds must be between 5 and 120")
+            raise IRValidationError("timeoutSeconds must be between 5 and 120")
         return self._call(
             "POST",
             "/api/learn/start",
@@ -224,10 +230,14 @@ class IRController:
         try:
             return self._call("GET", "/api/learn/status")
         except IRRequestError as error:
-            # ESP32 may return the timeout state as HTTP 408 with a JSON body
-            # (contract §8). Treat that as a valid learning result.
-            if error.status == 408 and isinstance(error.payload, dict):
-                return error.payload
+            # ESP32 はタイムアウトを HTTP 408 で返すことがある（契約 §8）。
+            # 本文の内容には依存せず、常に timeout の失敗として返す。
+            if error.status == 408:
+                return {
+                    "ok": False,
+                    "state": "timeout",
+                    "message": "infrared learning timed out",
+                }
             raise
 
     def learn_stop(self) -> dict:

@@ -7,7 +7,13 @@ import time
 from collections import deque
 from threading import Event
 
-from .clients import CloudError, IRController, RelayCloud
+from .clients import (
+    CloudError,
+    IRController,
+    IRRequestError,
+    IRValidationError,
+    RelayCloud,
+)
 from .config import Settings
 
 logger = logging.getLogger(__name__)
@@ -16,21 +22,52 @@ logger = logging.getLogger(__name__)
 START_ATTEMPTS = 3
 START_RETRY_SECONDS = 0.2
 
+LEARNING_COMMAND_TYPES = ("learn_start", "learn_status", "learn_stop")
+LEARNING_SUCCESS_STATES = {
+    "learn_start": {"learning"},
+    "learn_status": {"learning", "captured"},
+    "learn_stop": {"idle"},
+}
 
-def _learning_result(response: dict) -> dict:
-    """Normalize an ESP32 learning response for the backend result field."""
-    result: dict = {"ok": response.get("ok") is not False}
+
+def _learning_result(
+    command_type: str, response: dict
+) -> tuple[bool, str, dict]:
+    """Validate an ESP32 learning response and normalize it for the backend."""
     state = response.get("state")
-    if isinstance(state, str) and state:
-        result["state"] = state
+    state = state if isinstance(state, str) else ""
     capture = response.get("capture")
-    if isinstance(capture, dict):
+    ok = response.get("ok") is True
+    result: dict = {"ok": ok}
+    if state:
+        result["state"] = state
+    if state == "captured" and isinstance(capture, dict):
         # captureId / signal / isRepeat を落とさずそのまま返す。
         result["capture"] = capture
-    message = response.get("message") or response.get("error")
-    if message:
-        result["message"] = str(message)
-    return result
+    if ok and state in LEARNING_SUCCESS_STATES[command_type]:
+        return True, "", result
+
+    if state not in ("timeout", "error"):
+        # 空・欠落・想定外の state は成功にしない。
+        result["state"] = "error"
+    result["ok"] = False
+    if state == "timeout":
+        message = "infrared learning timed out"
+    elif state == "error":
+        message = "IR controller reported an error"
+    else:
+        message = "unexpected learning response"
+    result["message"] = message
+    return False, message, result
+
+
+def _ir_error_message(exc: Exception) -> str:
+    """Build a safe failure message without external response bodies."""
+    if isinstance(exc, IRValidationError):
+        return str(exc)
+    if isinstance(exc, IRRequestError) and exc.status is not None:
+        return f"IR controller returned HTTP {exc.status}"
+    return "could not reach IR controller"
 
 
 class HomeRelay:
@@ -140,7 +177,10 @@ class HomeRelay:
                         command_type, params
                     )
             except Exception as exc:  # noqa: BLE001 - every command failure is reported
-                success, error = False, str(exc)
+                success = False
+                error = _ir_error_message(exc)
+                if command_type in LEARNING_COMMAND_TYPES:
+                    result = {"ok": False, "state": "error", "message": error}
                 if command_type == "learn_start":
                     self._learning_active = False
             self._remember(command_id)
@@ -166,11 +206,8 @@ class HomeRelay:
             response = self._ir.learn_status()
         else:
             response = self._ir.learn_stop()
-        result = _learning_result(response)
-        state = result.get("state")
-        success = bool(result.get("ok")) and state not in ("timeout", "error")
-        error = "" if success else str(result.get("message") or "")
-        self._learning_active = state == "learning"
+        success, error, result = _learning_result(command_type, response)
+        self._learning_active = success and result.get("state") == "learning"
         return success, error, result
 
     def run_forever(self, stop: Event) -> None:
