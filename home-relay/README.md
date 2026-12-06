@@ -8,11 +8,30 @@
 ## 動作
 
 1. `POST /api/relay/ir/commands/claim` で未処理コマンドを取得（backend が 60 秒のリースを付け、処理中の二重実行を防ぐ）
-2. `POST {IR_CONTROLLER_URL}/api/send/signal` に `signal` と `repeat` を送る
-3. `POST /api/relay/ir/commands/{id}/result` に成功/失敗を返す
+2. コマンドの `type` で分岐する（未設定は従来の `send`）
+   - `send`: `POST {IR_CONTROLLER_URL}/api/send/signal` に `signal` と `repeat` を送る
+   - `learn_start` / `learn_status` / `learn_stop`: ESP32 の学習 API を呼ぶ（下記）
+3. `POST /api/relay/ir/commands/{id}/result` に成功/失敗を返す。学習コマンドは `result` も返す
 4. 結果を返せなかったときは有限キュー（`MAX_PENDING_RESULTS`）に残し、次回の取得前に再送する
 
 クラウドに届かないときは指数バックオフ（`POLL_INTERVAL_SECONDS` → `MAX_BACKOFF_SECONDS`）で再接続します。直近に処理したコマンド ID は `SEEN_HISTORY` 件だけ覚えておき、同じ ID を再取得しても二重実行しません。
+
+## 学習コマンド（learn_start / learn_status / learn_stop）
+
+クラウドが積む学習コマンドは `type` で分岐します。
+
+| `type` | ESP32 へ | 備考 |
+|---|---|---|
+| `learn_start` | `POST /api/learn/start` | `params.timeoutSeconds`（5〜120、未設定は 30）を `{"mode":"single","timeoutSeconds":...}` で送る |
+| `learn_status` | `GET /api/learn/status` | `state` / `capture` をそのまま `result` に詰める |
+| `learn_stop` | `POST /api/learn/stop` | 本文は `{}`。冪等 |
+
+- 結果は `{"ok":bool,"state":"learning|captured|timeout|idle|error","capture":{...},"message":"..."}` を `result` に入れて返します。`capture` は `captureId` / `signal` / `isRepeat` を落とさずそのまま返します。captured でも `capture` / `captureId` / `signal` が欠ける場合は失敗（`state=error`, `message=invalid infrared capture`）にし、capture は返しません。
+- `learn_status` が `idle` を返した場合は失敗とし、`state=idle` を保持して「learning 中に capture なしで抜けた」ことを返します。`timeout` / `error` も state を保持します。
+- `ok=false` の `captured` / `learning` など、上記以外の失敗は `state=error` にし、capture を返しません。
+- `timeout` / `error` は `success=false` とし、`result.state` と固定の安全な `result.message` で理由を返します。
+- 学習中（`state=learning`）はクラウドの取得間隔を `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）に短縮し、`captured` / `timeout` / `idle` / `error` で `POLL_INTERVAL_SECONDS`（既定 5 秒）に戻します。
+- at-most-once は `send` と同じです。実行前に `start` を通知し、結果を返せないときはキューで再送します。`IR_CONTROLLER_API_KEY` などの秘密はログに出しません。
 
 ## 二重送信を避ける考え方（at-most-once）
 
@@ -26,7 +45,7 @@
 
 ## 設定
 
-`.env.example` を参考に環境変数を設定します。`RELAY_TOKEN` は backend の `RELAY_TOKEN` と同じ値にしてください（backend 側で未設定なら中継 API は 503 で無効です）。
+`.env.example` を参考に環境変数を設定します。`RELAY_TOKEN` は backend の `RELAY_TOKEN` と同じ値にしてください（backend 側で未設定なら中継 API は 503 で無効です）。学習中の取得間隔は `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）、通常時は `POLL_INTERVAL_SECONDS`（既定 5 秒）です。
 
 ```bash
 cd home-relay
@@ -49,7 +68,7 @@ cd home-relay
 pytest
 ```
 
-テストはローカルの HTTP サーバー（クラウド役と IR 役）を使い、実機やクラウドを必要としません。取得→送信→結果返却、IR 失敗の報告、結果返却の再試行、二重取得の抑止を確認します。
+テストはローカルの HTTP サーバー（クラウド役と IR 役）を使い、実機やクラウドを必要としません。取得→送信→結果返却、IR 失敗の報告、結果返却の再試行、二重取得の抑止に加え、学習の start / status（captured・timeout）/ stop、capture の保持、学習失敗、send 互換、学習中のポーリング間隔を確認します。
 
 ## 注意
 

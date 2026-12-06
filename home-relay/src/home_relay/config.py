@@ -19,6 +19,7 @@ class Settings:
     controller_id: str = "main-ir"
     ir_api_key: str = ""
     poll_interval_seconds: float = 5.0
+    learning_poll_interval_seconds: float = 1.0
     request_timeout_seconds: float = 10.0
     max_backoff_seconds: float = 60.0
     claim_limit: int = 5
@@ -40,6 +41,9 @@ class Settings:
             ir_api_key=values.get("IR_CONTROLLER_API_KEY", "").strip(),
             poll_interval_seconds=_positive(
                 values, "POLL_INTERVAL_SECONDS", 5.0
+            ),
+            learning_poll_interval_seconds=_positive(
+                values, "LEARNING_POLL_INTERVAL_SECONDS", 1.0
             ),
             request_timeout_seconds=_positive(
                 values, "REQUEST_TIMEOUT_SECONDS", 10.0
