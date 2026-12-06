@@ -649,3 +649,101 @@ func TestRelayIRClaimLogsLatencySegments(t *testing.T) {
 		}
 	}
 }
+
+type slowClaimStore struct {
+	store.Store
+	delay time.Duration
+}
+
+func (s *slowClaimStore) ClaimIRCommands(ctx context.Context, controllerID string, limit int, lease time.Duration, now time.Time) ([]domain.IRCommand, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.Store.ClaimIRCommands(ctx, controllerID, limit, lease, now)
+}
+
+func TestRelayIRClaimWaitAppliesToSlowStore(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	server := relayClaimServer(t, &slowClaimStore{Store: repository, delay: 1250 * time.Millisecond}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	start := time.Now()
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, relayClaimRequest(`{"controllerId":"main-ir","waitSeconds":1}`))
+	elapsed := time.Since(start)
+	if response.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var claimed struct {
+		Commands []domain.IRCommand `json:"commands"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if claimed.Commands == nil || len(claimed.Commands) != 0 {
+		t.Fatalf("claimed = %+v, want an empty list", claimed.Commands)
+	}
+	// DB が遅くても、待機の期限を超えて保留しない。
+	if elapsed > 1300*time.Millisecond {
+		t.Fatalf("claim took %v, want about the 1s wait", elapsed)
+	}
+}
+
+func TestRelayIRClaimStopsWhenClientDisconnects(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	server := relayClaimServer(t, repository, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	request := relayClaimRequest(`{"controllerId":"main-ir","waitSeconds":20}`).WithContext(ctx)
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		server.ServeHTTP(httptest.NewRecorder(), request)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("claim did not stop after the client disconnected")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("claim took %v after the client disconnected", elapsed)
+	}
+}
+
+func TestRelayIRCompleteLogsReportDelayNotDeviceTime(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	ctx := context.Background()
+	startedAt := time.Now().UTC().Add(-100 * time.Millisecond)
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-report",
+		ControllerID: "main-ir",
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+		StartedAt:    &startedAt,
+		Status:       domain.IRCommandInProgress,
+		Attempts:     1,
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+
+	var logs bytes.Buffer
+	server := relayClaimServer(t, repository, slog.New(slog.NewJSONHandler(&logs, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/api/relay/ir/commands/ir-report/result", strings.NewReader(`{"attempt":1,"success":true}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Relay-Token", "relay-secret")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("result status = %d, body = %s", response.Code, response.Body.String())
+	}
+	output := logs.String()
+	if !strings.Contains(output, `"msg":"ir command result received"`) || !strings.Contains(output, `"reportDelayMs":`) {
+		t.Fatalf("result log = %s, want reportDelayMs", output)
+	}
+	if strings.Contains(output, `"sendMs":`) {
+		t.Fatalf("result log = %s, must not report device send time", output)
+	}
+}

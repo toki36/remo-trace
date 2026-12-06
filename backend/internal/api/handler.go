@@ -432,22 +432,50 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	deadline := time.Now().Add(time.Duration(input.WaitSeconds) * time.Second)
-	for {
+	if input.WaitSeconds == 0 {
 		claimedAt := time.Now().UTC()
 		items, err := h.store.ClaimIRCommands(ctx, input.ControllerID, input.Limit, irCommandLease, claimedAt)
 		if err != nil {
 			return err
 		}
-		if len(items) > 0 || input.WaitSeconds == 0 || !time.Now().Before(deadline) {
+		h.logClaimedIRCommands(items, claimedAt)
+		return c.JSON(http.StatusOK, map[string]any{"commands": items})
+	}
+
+	// 待機の期限は、キューを見直す DB 呼び出しにも適用する。DB が遅い場合でも
+	// waitSeconds を超えて保留しない。
+	deadline := time.Now().Add(time.Duration(input.WaitSeconds) * time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(input.WaitSeconds)*time.Second)
+	defer cancel()
+	for {
+		claimedAt := time.Now().UTC()
+		items, err := h.store.ClaimIRCommands(waitCtx, input.ControllerID, input.Limit, irCommandLease, claimedAt)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				// 待機の期限切れは空の結果として返す。
+				return c.JSON(http.StatusOK, map[string]any{"commands": []domain.IRCommand{}})
+			}
+			return err
+		}
+		if len(items) > 0 {
 			h.logClaimedIRCommands(items, claimedAt)
 			return c.JSON(http.StatusOK, map[string]any{"commands": items})
 		}
-		timer := time.NewTimer(irClaimPollInterval)
+		remaining := time.Until(deadline)
+		if remaining <= 0 || waitCtx.Err() != nil {
+			return c.JSON(http.StatusOK, map[string]any{"commands": []domain.IRCommand{}})
+		}
+		if remaining > irClaimPollInterval {
+			remaining = irClaimPollInterval
+		}
+		timer := time.NewTimer(remaining)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-waitCtx.Done():
+			timer.Stop()
+			return c.JSON(http.StatusOK, map[string]any{"commands": []domain.IRCommand{}})
 		case <-timer.C:
 		}
 	}
@@ -463,6 +491,7 @@ func (h *Handler) logClaimedIRCommands(items []domain.IRCommand, claimedAt time.
 			"commandId", item.ID,
 			"commandType", item.Type,
 			"actionId", item.ActionID,
+			"attempt", item.Attempts,
 			"createdAt", item.CreatedAt,
 			"claimedAt", claimedAt,
 			"queueWaitMs", claimedAt.Sub(item.CreatedAt).Milliseconds(),
@@ -545,7 +574,9 @@ func (h *Handler) completeIRCommand(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})
 }
 
-// logCompletedIRCommand は遅延計測用に、送信開始〜完了と全体の時刻を残す。
+// logCompletedIRCommand は遅延計測用に、送信開始から結果報告を受けるまでの
+// 時刻を残す。端末への送信時間そのものは home-relay 側の sendMs を使う
+// （結果報告の再送・遅延がここに混ざるため）。
 func (h *Handler) logCompletedIRCommand(id string, command domain.IRCommand, lookupErr error, attempt int, success bool, now time.Time) {
 	if h.logger == nil {
 		return
@@ -554,7 +585,7 @@ func (h *Handler) logCompletedIRCommand(id string, command domain.IRCommand, loo
 		"commandId", id,
 		"attempt", attempt,
 		"success", success,
-		"finishedAt", now,
+		"reportedAt", now,
 	}
 	if lookupErr == nil {
 		attrs = append(attrs, "createdAt", command.CreatedAt)
@@ -567,12 +598,12 @@ func (h *Handler) logCompletedIRCommand(id string, command domain.IRCommand, loo
 		if command.StartedAt != nil {
 			attrs = append(attrs,
 				"startedAt", *command.StartedAt,
-				"sendMs", now.Sub(*command.StartedAt).Milliseconds(),
+				"reportDelayMs", now.Sub(*command.StartedAt).Milliseconds(),
 				"dispatchMs", command.StartedAt.Sub(command.CreatedAt).Milliseconds(),
 			)
 		}
 	}
-	h.logger.Info("ir command send done", attrs...)
+	h.logger.Info("ir command result received", attrs...)
 }
 
 func (h *Handler) logs(c echo.Context) error {

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -21,6 +23,8 @@ class _CloudState:
         self.fail_reports = 0
         self.claims = 0
         self.claim_waits: list[int | None] = []
+        self.claim_times: list[float] = []
+        self.report_delay = 0.0
         self.starts: list[dict] = []
         self.fail_starts = 0
         self.report_409 = 0
@@ -35,6 +39,8 @@ class _IRState:
         learn_stop: dict | tuple[int, dict] | None = None,
     ) -> None:
         self.sends: list[dict] = []
+        self.send_delay = 0.0
+        self.send_finished: list[float] = []
         self.fail = fail
         self.learn_calls: list[dict] = []
         self.learn_start_response = (
@@ -72,6 +78,7 @@ def _cloud_handler(state: _CloudState):
                 limit = int(body.get("limit", 5))
                 commands = state.commands[:limit]
                 state.commands = state.commands[limit:]
+                state.claim_times.append(time.monotonic())
                 self._json(200, {"commands": commands})
                 return
             if self.path.endswith("/start"):
@@ -94,6 +101,8 @@ def _cloud_handler(state: _CloudState):
                     return
                 command_id = self.path.split("/")[-2]
                 state.reports.append({"id": command_id, **body})
+                if state.report_delay > 0:
+                    time.sleep(state.report_delay)
                 self._json(200, {"ok": True})
                 return
             self._json(404, {"error": "not found"})
@@ -158,6 +167,9 @@ def _ir_handler(state: _IRState):
                 self._json(*_response(state.learn_stop_response))
                 return
             state.sends.append({"path": self.path, "body": body, "key": self.headers.get("X-API-Key")})
+            if state.send_delay > 0:
+                time.sleep(state.send_delay)
+            state.send_finished.append(time.monotonic())
             if state.fail:
                 self._json(503, {"ok": False, "message": "controller busy"})
                 return
@@ -842,3 +854,30 @@ def test_claim_omits_wait_when_disabled() -> None:
     _, body, timeout = opener.requests[0]
     assert "waitSeconds" not in body
     assert timeout == 10.0
+
+
+def test_command_timing_separates_send_from_result_report(servers, caplog) -> None:
+    cloud_state = _CloudState([_command()])
+    cloud_state.report_delay = 0.35
+    ir_state = _IRState()
+    ir_state.send_delay = 0.1
+    relay = _relay(servers, cloud_state, ir_state)
+
+    with caplog.at_level(logging.INFO):
+        relay.run_once()
+
+    match = re.search(
+        r"command timing ir-1 attempt=1 claimToStartMs=(\d+) sendMs=(\d+) reportMs=(\d+)",
+        caplog.text,
+    )
+    assert match is not None, caplog.text
+    claim_to_start_ms, send_ms, report_ms = (int(value) for value in match.groups())
+    # 端末への送信は約100ms。結果報告の350msは sendMs に混ぜない。
+    assert 80 <= send_ms < 350
+    assert report_ms >= 300
+    # 模擬中継の claim 応答から端末の送信完了までは1秒未満。
+    claim_to_send_ms = (
+        ir_state.send_finished[0] - cloud_state.claim_times[0]
+    ) * 1000
+    assert claim_to_send_ms < 1000
+    assert claim_to_start_ms < 1000

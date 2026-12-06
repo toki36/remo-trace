@@ -14,6 +14,14 @@
 3. `POST /api/relay/ir/commands/{id}/result` に成功/失敗を返す。学習コマンドは `result` も返す
 4. 結果を返せなかったときは有限キュー（`MAX_PENDING_RESULTS`）に残し、次回の取得前に再送する
 
+実行した命令ごとに、遅延の内訳を INFO で出します。`sendMs` は ESP32 の API 呼び出し時間、`reportMs` は結果報告の時間で、報告の遅れ・再送は `sendMs` に混ざりません。
+
+```
+command timing <commandId> attempt=<n> claimToStartMs=<n> sendMs=<n> reportMs=<n>
+```
+
+区間の定義と実機での確認方法は [docs/DEPLOY.md](../docs/DEPLOY.md) §6.12 を参照してください。
+
 クラウドに届かないときは指数バックオフ（`POLL_INTERVAL_SECONDS` → `MAX_BACKOFF_SECONDS`）で再接続します。直近に処理したコマンド ID は `SEEN_HISTORY` 件だけ覚えておき、同じ ID を再取得しても二重実行しません。
 
 ## 学習コマンド（learn_start / learn_status / learn_stop）
