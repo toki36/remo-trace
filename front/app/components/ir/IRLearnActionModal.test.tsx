@@ -53,11 +53,13 @@ const capture = {
 function mockBackend({
   statusResponse,
   startResponse,
+  stopResponse,
   startStatus = 200,
   onConfirm,
 }: {
   statusResponse: () => Response | Promise<Response>;
   startResponse?: () => Response | Promise<Response>;
+  stopResponse?: () => Response | Promise<Response>;
   startStatus?: number;
   onConfirm?: (body: unknown) => void;
 }) {
@@ -105,7 +107,7 @@ function mockBackend({
     }
     if (url.endsWith("/ir/learn/stop")) {
       stopBodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
-      return json({ ok: true, state: "stopped" });
+      return stopResponse ? await stopResponse() : json({ ok: true, state: "stopped" });
     }
     return json({}, 404);
   }) as typeof fetch;
@@ -305,4 +307,96 @@ test("閉じた後に届いた古い status 応答では保存画面を開かな
   });
   assert.equal(screen.queryByText("信号を受信しました"), null);
   assert.ok(screen.getByRole("button", { name: "学習を開始" }));
+});
+
+test("停止の完了前は再試行しても開始せず、完了後に開始する", async () => {
+  mockBackend({
+    statusResponse: () =>
+      json({ error: "sensor temporarily unavailable" }, 500),
+    stopResponse: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ ok: true, state: "stopped" });
+    },
+  });
+  renderModal();
+  const starts = () =>
+    calls.filter(
+      (call) => call.startsWith("POST") && call.endsWith("/ir/learn/start"),
+    );
+
+  await startLearning();
+  await screen.findByText("学習に失敗しました");
+  fireEvent.click(screen.getByRole("button", { name: /再\s*試\s*行/ }));
+  await screen.findByRole("button", { name: "学習を開始" });
+  fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+
+  // まだ停止が終わっていないので、start は投げない。
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  assert.equal(starts().length, 1);
+
+  await waitFor(() => assert.equal(starts().length, 2), { timeout: 2000 });
+});
+
+test("試行をまたぐ遅い status 応答で新しい取得の同時実行を解除しない", async () => {
+  let statusCalls = 0;
+  mockBackend({
+    statusResponse: async () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return json({ state: "learning", sessionId: "session-1" });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return json({ state: "captured", sessionId: "session-1", capture });
+    },
+  });
+  renderModal();
+
+  await startLearning();
+  await screen.findByText("赤外線信号を待っています...");
+  fireEvent.click(screen.getByRole("button", { name: /キャンセル/ }));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+  await screen.findByText("赤外線信号を待っています...");
+
+  // 旧試行の GET が返っても、新しい試行の取得中フラグは解除されない。
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  });
+  assert.equal(statusCalls, 2);
+
+  await screen.findByText("信号を受信しました", undefined, { timeout: 3000 });
+});
+
+test("status の取得中でも期限を過ぎたらタイムアウトする", async (t) => {
+  mockBackend({
+    // 応答が返らないケース。
+    statusResponse: () => new Promise<Response>(() => {}),
+  });
+  renderModal();
+  const timeout = (await screen.findByLabelText(
+    "学習タイムアウト（秒）",
+  )) as HTMLInputElement;
+  await waitFor(() => assert.equal(timeout.value, "60"));
+
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+    await act(async () => {});
+    assert.ok(screen.getByText("赤外線信号を待っています..."));
+
+    // 既定60秒 + 中継の余裕20秒。取得が未完了でも期限で止まる。
+    await act(async () => {
+      t.mock.timers.tick(80_100);
+    });
+
+    assert.ok(screen.getByText("学習に失敗しました"));
+    assert.deepEqual(stopBodies, [{ sessionId: "session-1" }]);
+  } finally {
+    t.mock.timers.reset();
+  }
 });

@@ -51,11 +51,16 @@ export function IRLearnActionModal({
 
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const deadlineRef = useRef<number | null>(null);
-  const stopPending = useRef<Promise<unknown> | null>(null);
+  const deadlineTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 停止中のセッション。完了するまで次の学習を開始しない。
+  const stopPending = useRef<{
+    id: string;
+    promise: Promise<unknown>;
+  } | null>(null);
   // 学習の試行（開始〜終了）ごとの世代。古い応答を無視するために使う。
   const attemptRef = useRef(0);
-  // status は同時に1件だけにする。
-  const statusInFlight = useRef(false);
+  // status を取得中の試行。同時に1件だけにし、試行をまたいで解除しない。
+  const statusInFlight = useRef<number | null>(null);
   // アンマウント時にも最新の状態を参照できるようにする。
   const sessionRef = useRef<{ id: string | null; phase: LearnPhase }>({
     id: null,
@@ -86,32 +91,45 @@ export function IRLearnActionModal({
     }
   }, []);
 
+  const clearDeadlineTimer = useCallback(() => {
+    if (deadlineTimer.current) {
+      clearTimeout(deadlineTimer.current);
+      deadlineTimer.current = null;
+    }
+  }, []);
+
   const stopLearning = useCallback(
     (id: string) => {
-      if (stopPending.current) return;
-      stopPending.current = stopIRLearning(applianceId, id).catch(() => {
+      // 同じセッションの停止は1回だけ投げ、完了を待てるようにする。
+      if (stopPending.current?.id === id) {
+        return stopPending.current.promise;
+      }
+      const promise = stopIRLearning(applianceId, id).catch(() => {
         // タイムアウトや未完了でも停止はベストエフォートで続行する。
       });
+      stopPending.current = { id, promise };
+      return promise;
     },
     [applianceId],
   );
 
   const reset = useCallback(() => {
     clearPolling();
+    clearDeadlineTimer();
+    deadlineRef.current = null;
     attemptRef.current += 1;
-    statusInFlight.current = false;
+    statusInFlight.current = null;
     setPhase("idle");
     setSessionId(null);
     setCapture(null);
     setErrorMessage(null);
-    stopPending.current = null;
     setTimeoutSeconds(60);
     setName("");
     setRepeat(1);
     setTimeoutError(null);
     setNameError(null);
     setRepeatError(null);
-  }, [clearPolling]);
+  }, [clearPolling, clearDeadlineTimer]);
 
   useEffect(() => {
     if (open) {
@@ -129,26 +147,50 @@ export function IRLearnActionModal({
       return;
     }
     clearPolling();
+    clearDeadlineTimer();
     // 閉じた後に届く開始応答や status 応答を無効にする。
     attemptRef.current += 1;
-    statusInFlight.current = false;
+    statusInFlight.current = null;
     const session = sessionToStop(sessionId, phase);
     if (session) {
       stopLearning(session);
     }
-  }, [open, sessionId, phase, clearPolling, stopLearning]);
+  }, [open, sessionId, phase, clearPolling, clearDeadlineTimer, stopLearning]);
 
   // 画面離脱（アンマウント）でも、学習が残らないように止める。
   useEffect(() => {
     return () => {
+      clearDeadlineTimer();
       attemptRef.current += 1;
-      statusInFlight.current = false;
+      statusInFlight.current = null;
       const session = sessionToStop(sessionRef.current.id, sessionRef.current.phase);
       if (session) {
         stopLearning(session);
       }
     };
-  }, [stopLearning]);
+  }, [clearDeadlineTimer, stopLearning]);
+
+  // 学習を中断してエラー表示にし、開始済みのセッションはベストエフォートで止める。
+  const failLearning = useCallback(
+    (message: string) => {
+      clearPolling();
+      clearDeadlineTimer();
+      deadlineRef.current = null;
+      statusInFlight.current = null;
+      // 後から届く captured 応答を受け付けない。
+      sessionRef.current = { id: sessionRef.current.id, phase: "error" };
+      const session = sessionToStop(
+        sessionRef.current.id,
+        "learning",
+      );
+      if (session) {
+        stopLearning(session);
+      }
+      setErrorMessage(message);
+      setPhase("error");
+    },
+    [clearPolling, clearDeadlineTimer, stopLearning],
+  );
 
   const handleStart = async () => {
     if (
@@ -164,6 +206,14 @@ export function IRLearnActionModal({
     setPhase("starting");
     setErrorMessage(null);
     try {
+      // 停止が終わる前に開始すると旧セッションと競合するため、完了を待つ。
+      const pendingStop = stopPending.current?.promise;
+      if (pendingStop) {
+        await pendingStop;
+      }
+      if (attempt !== attemptRef.current || !mountedRef.current || !openRef.current) {
+        return;
+      }
       const session = await startIRLearning(applianceId, timeoutSeconds);
       if (attempt !== attemptRef.current || !mountedRef.current || !openRef.current) {
         // 画面を離れた・閉じた後に応答が届いた場合も、開始した学習を止める。
@@ -171,8 +221,16 @@ export function IRLearnActionModal({
         return;
       }
       setSessionId(session.sessionId);
-      deadlineRef.current =
+      const deadline =
         Date.now() + timeoutSeconds * 1000 + (relayMode ? 20_000 : 5_000);
+      deadlineRef.current = deadline;
+      // status の取得が返らなくても期限でタイムアウトさせる。
+      clearDeadlineTimer();
+      deadlineTimer.current = setTimeout(() => {
+        if (attempt !== attemptRef.current) return;
+        if (sessionRef.current.phase !== "learning") return;
+        failLearning(timeoutMessage);
+      }, Math.max(0, deadline - Date.now()));
       setPhase("learning");
     } catch (err) {
       if (attempt !== attemptRef.current || !mountedRef.current) {
@@ -185,37 +243,21 @@ export function IRLearnActionModal({
     }
   };
 
-  // 学習を中断してエラー表示にし、開始済みのセッションはベストエフォートで止める。
-  const failLearning = useCallback(
-    (message: string) => {
-      clearPolling();
-      statusInFlight.current = false;
-      const session = sessionToStop(
-        sessionRef.current.id,
-        sessionRef.current.phase,
-      );
-      if (session) {
-        stopLearning(session);
-      }
-      setErrorMessage(message);
-      setPhase("error");
-    },
-    [clearPolling, stopLearning],
-  );
-
   const pollStatus = useCallback(async () => {
-    // 前の status が終わるまで次を投げない（応答の追い越しを防ぐ）。
-    if (statusInFlight.current) return;
+    // 期限は取得中でも判定する（未完了の status で止まらない）。
     if (deadlineRef.current !== null && Date.now() > deadlineRef.current) {
       failLearning(timeoutMessage);
       return;
     }
+    // 前の status が終わるまで次を投げない（応答の追い越しを防ぐ）。
+    if (statusInFlight.current !== null) return;
     const attempt = attemptRef.current;
-    statusInFlight.current = true;
+    statusInFlight.current = attempt;
     try {
       const session = await getIRLearningStatus(applianceId);
       // 閉じた・再試行した後の古い応答は保存画面を上書きしない。
       if (attempt !== attemptRef.current) return;
+      if (sessionRef.current.phase !== "learning") return;
       if (
         session.sessionId &&
         sessionRef.current.id &&
@@ -225,6 +267,7 @@ export function IRLearnActionModal({
       }
       if (session.state === "captured" && session.capture) {
         clearPolling();
+        clearDeadlineTimer();
         setSessionId(session.sessionId);
         setCapture(session.capture);
         setPhase("captured");
@@ -244,9 +287,12 @@ export function IRLearnActionModal({
         err instanceof Error ? err.message : "学習状態の取得に失敗しました";
       failLearning(/timeout|タイムアウト/i.test(message) ? timeoutMessage : message);
     } finally {
-      statusInFlight.current = false;
+      // この試行の取得だけを解除する（新しい試行のフラグを消さない）。
+      if (statusInFlight.current === attempt) {
+        statusInFlight.current = null;
+      }
     }
-  }, [applianceId, clearPolling, failLearning, timeoutMessage]);
+  }, [applianceId, clearPolling, clearDeadlineTimer, failLearning, timeoutMessage]);
 
   useEffect(() => {
     if (phase !== "learning") return;
