@@ -491,8 +491,10 @@ deploy は次を行う。
 
 Actions → **Start / Stop app** → Run workflow → `action: stop` → `production` の承認。
 
-- Cloud SQL を停止する（`activationPolicy=NEVER`）。
-- Cloud Run を最小 0 にする（サービスは残す）。認識サービスも対象（無い場合は skip）。
+- Cloud Run を**先に**最小 0 にしてから、Cloud SQL を停止する（`activationPolicy=NEVER`）。逆順だと、新しいリビジョンの startup probe（`/healthz` は DB 必須）が DB 停止で失敗する。
+- Cloud SQL が既に停止している場合は、一時的に `ALWAYS` で起動し、`ALWAYS` かつ `RUNNABLE` を待ってから Cloud Run を更新し、最後に停止する。所要時間を見て job の上限は 30 分。
+- 1 サービスでも更新に失敗した場合、Cloud SQL は停止せずに job を失敗させる（backend が DB を必要とするため）。
+- 対象は backend / front / 認識（無いサービスは skip）。
 - 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
 
 Cloud SQL の起動・停止は **Start / Stop app** が行う。**Deploy app も、停止中の DB を起動して待つ**（§5.3）。Terraform は**既存インスタンスの更新時**に `activation_policy` を変更しない（`infra/sql.tf` の `ignore_changes`）。新規作成時は Cloud SQL の既定（`ALWAYS`）に従う。
@@ -501,7 +503,7 @@ Cloud SQL の起動・停止は **Start / Stop app** が行う。**Deploy app �
 
 ### 5.2 夜間の自動停止
 
-毎日 **23:00 JST**（cron は UTC で `0 14 * * *`）に `production-nightly`（承認なし）で停止する。夜間停止を止める場合は、この workflow の schedule を外す（手動の start / stop は残す）。**朝の自動起動は無い。** 夜間停止のあとは、軍曹が `start` を押す（または Deploy app を実行する）まで DB は止まったままになる。
+毎日 **23:00 JST**（cron は UTC で `0 14 * * *`）に `production-nightly`（承認なし）で停止する。手動 stop と同じく **Cloud Run → Cloud SQL** の順で、DB が既に停止していれば一時起動してから更新する。夜間停止を止める場合は、この workflow の schedule を外す（手動の start / stop は残す）。**朝の自動起動は無い。** 夜間停止のあとは、軍曹が `start` を押す（または Deploy app を実行する）まで DB は止まったままになる。
 
 ### 5.3 再開
 

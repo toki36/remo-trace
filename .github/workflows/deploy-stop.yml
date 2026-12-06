@@ -56,7 +56,8 @@ jobs:
     name: stop (nightly, 23:00 JST)
     if: github.event_name == 'schedule' && github.event.schedule == '0 14 * * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # DB が既に停止している場合は一時起動を待つため、長めに取る。
+    timeout-minutes: 30
     environment: production-nightly
 
     steps:
@@ -72,14 +73,41 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
 
-      - name: Stop Cloud SQL and Cloud Run
+      - name: Stop Cloud Run then Cloud SQL
         run: |
           set -euo pipefail
-          echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
-          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
-            --activation-policy=NEVER \
-            --quiet
-          # 1 サービスの失敗で止めず、残りも処理して最後にまとめて失敗を報告する。
+
+          read_sql() {
+            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
+              --format='value(settings.activationPolicy,state)'
+          }
+
+          values="$(read_sql)"
+          policy="$(echo "${values}" | awk '{print $1}')"
+          state="$(echo "${values}" | awk '{print $2}')"
+          if [ "${policy}" != "ALWAYS" ]; then
+            echo "Cloud SQL is stopped; starting it temporarily so the new revision can pass its startup probe"
+            gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+              --activation-policy=ALWAYS \
+              --quiet
+          fi
+          for attempt in $(seq 1 60); do
+            values="$(read_sql)"
+            policy="$(echo "${values}" | awk '{print $1}')"
+            state="$(echo "${values}" | awk '{print $2}')"
+            if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
+              break
+            fi
+            echo "waiting for Cloud SQL (policy=${policy} state=${state}) attempt=${attempt}/60"
+            sleep 10
+          done
+          if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ]; then
+            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
+            exit 1
+          fi
+
+          # Cloud Run を先に 0 にする。DB を止めた後に更新すると、新しいリビジョンの
+          # startup probe（/healthz は DB 必須）が失敗する。
           failed=()
           for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
@@ -100,15 +128,21 @@ jobs:
             fi
           done
           if [ "${#failed[@]}" -gt 0 ]; then
-            echo "::error::failed to stop ${#failed[@]} service(s): ${failed[*]}"
+            echo "::error::failed to stop ${#failed[@]} service(s): ${failed[*]}; leaving Cloud SQL running"
             exit 1
           fi
+
+          echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
+          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+            --activation-policy=NEVER \
+            --quiet
 
   stop-manual:
     name: stop (manual)
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'stop'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # DB が既に停止している場合は一時起動を待つため、長めに取る。
+    timeout-minutes: 30
     environment: production
 
     steps:
@@ -124,14 +158,41 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
 
-      - name: Stop Cloud SQL and Cloud Run
+      - name: Stop Cloud Run then Cloud SQL
         run: |
           set -euo pipefail
-          echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
-          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
-            --activation-policy=NEVER \
-            --quiet
-          # 1 サービスの失敗で止めず、残りも処理して最後にまとめて失敗を報告する。
+
+          read_sql() {
+            gcloud sql instances describe "${CLOUD_SQL_INSTANCE}" \
+              --format='value(settings.activationPolicy,state)'
+          }
+
+          values="$(read_sql)"
+          policy="$(echo "${values}" | awk '{print $1}')"
+          state="$(echo "${values}" | awk '{print $2}')"
+          if [ "${policy}" != "ALWAYS" ]; then
+            echo "Cloud SQL is stopped; starting it temporarily so the new revision can pass its startup probe"
+            gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+              --activation-policy=ALWAYS \
+              --quiet
+          fi
+          for attempt in $(seq 1 60); do
+            values="$(read_sql)"
+            policy="$(echo "${values}" | awk '{print $1}')"
+            state="$(echo "${values}" | awk '{print $2}')"
+            if [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
+              break
+            fi
+            echo "waiting for Cloud SQL (policy=${policy} state=${state}) attempt=${attempt}/60"
+            sleep 10
+          done
+          if [ "${policy}" != "ALWAYS" ] || [ "${state}" != "RUNNABLE" ]; then
+            echo "::error::Cloud SQL ${CLOUD_SQL_INSTANCE} did not become RUNNABLE"
+            exit 1
+          fi
+
+          # Cloud Run を先に 0 にする。DB を止めた後に更新すると、新しいリビジョンの
+          # startup probe（/healthz は DB 必須）が失敗する。
           failed=()
           for service in "${BACKEND_SERVICE}" "${FRONT_SERVICE}" "${RECOGNITION_SERVICE}"; do
             if output="$(gcloud run services describe "${service}" \
@@ -152,9 +213,14 @@ jobs:
             fi
           done
           if [ "${#failed[@]}" -gt 0 ]; then
-            echo "::error::failed to stop ${#failed[@]} service(s): ${failed[*]}"
+            echo "::error::failed to stop ${#failed[@]} service(s): ${failed[*]}; leaving Cloud SQL running"
             exit 1
           fi
+
+          echo "stopping Cloud SQL: ${CLOUD_SQL_INSTANCE}"
+          gcloud sql instances patch "${CLOUD_SQL_INSTANCE}" \
+            --activation-policy=NEVER \
+            --quiet
 
   start-manual:
     name: start (manual)
