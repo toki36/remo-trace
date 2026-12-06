@@ -31,6 +31,11 @@ export interface SessionState {
   authEnabled?: boolean;
 }
 
+export interface ApiHttpError extends Error {
+  /** HTTP ステータス。文言に依存せず判定するために付ける。 */
+  status: number;
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
@@ -55,7 +60,9 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (path !== "/api/auth/login") redirectToLogin();
       throw new UnauthorizedError(message);
     }
-    throw new Error(message);
+    const error = new Error(message) as ApiHttpError;
+    error.status = response.status;
+    throw error;
   }
 
   if (response.status === 204) {

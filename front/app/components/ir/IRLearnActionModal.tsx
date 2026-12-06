@@ -18,6 +18,7 @@ import {
   getIRLearningStatus,
   startIRLearning,
   stopIRLearning,
+  type ApiHttpError,
 } from "~/services/backendApiClient";
 import type { IRLearnCapture } from "~/types/backendApi";
 
@@ -122,9 +123,8 @@ export function IRLearnActionModal({
           if (stopPending.current?.id === id) {
             stopPending.current = null;
           }
-          // 404 はすでに終了済みとして扱う。
-          const text = err instanceof Error ? err.message : String(err);
-          const alreadyEnded = /^404\b/.test(text);
+          // HTTP 404 はすでに終了済みとして扱う（文言は実装依存のため status で判定）。
+          const alreadyEnded = (err as ApiHttpError | null)?.status === 404;
           if (alreadyEnded && activeSessionRef.current === id) {
             activeSessionRef.current = null;
           }
@@ -255,6 +255,10 @@ export function IRLearnActionModal({
       const session = await startIRLearning(applianceId, timeoutSeconds);
       if (attempt !== attemptRef.current || !mountedRef.current || !openRef.current) {
         // 画面を離れた・閉じた後に応答が届いた場合も、開始した学習を止める。
+        // 停止に失敗しても、次の開始で再送できるよう ID を残す。
+        if (!activeSessionRef.current) {
+          activeSessionRef.current = session.sessionId;
+        }
         stopLearning(session.sessionId);
         return;
       }

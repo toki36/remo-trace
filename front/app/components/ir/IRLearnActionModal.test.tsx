@@ -139,6 +139,28 @@ async function startLearning() {
   fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
 }
 
+function renderModalWithOpenControl() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  currentQueryClient = queryClient;
+  const tree = (open: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <IRLearnActionModal
+        applianceId="appliance-1"
+        open={open}
+        onClose={() => {}}
+        relayMode
+      />
+    </QueryClientProvider>
+  );
+  const view = render(tree(true));
+  currentUnmount = view.unmount;
+  return {
+    setOpen: (open: boolean) => view.rerender(tree(open)),
+  };
+}
+
 test("中継モードでは 60 秒既定で学習を開始し、待ち状態を表示する", async () => {
   mockBackend({ statusResponse: () => json({ state: "learning", sessionId: "session-1" }) });
   renderModal();
@@ -475,4 +497,84 @@ test("期限後に届いた古い status の失敗応答は表示しない", asy
   } finally {
     t.mock.timers.reset();
   }
+});
+
+test("stop の 404 は HTTP ステータスで終了済みと判定して再開できる", async () => {
+  let statusCalls = 0;
+  let stopCalls = 0;
+  mockBackend({
+    statusResponse: () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return json({ error: "sensor temporarily unavailable" }, 500);
+      }
+      return json({ state: "learning", sessionId: "session-1" });
+    },
+    stopResponse: () => {
+      stopCalls += 1;
+      // 実 API 形式: message が "404" で始まらない。
+      return json({ error: "infrared learning session not found" }, 404);
+    },
+  });
+  renderModal();
+  const starts = () =>
+    calls.filter(
+      (call) => call.startsWith("POST") && call.endsWith("/ir/learn/start"),
+    );
+
+  await startLearning();
+  await screen.findByText("学習に失敗しました");
+  await waitFor(() => assert.equal(stopCalls, 1));
+
+  fireEvent.click(screen.getByRole("button", { name: /再\s*試\s*行/ }));
+  await screen.findByRole("button", { name: "学習を開始" });
+  fireEvent.click(screen.getByRole("button", { name: "学習を開始" }));
+
+  await waitFor(() => assert.equal(starts().length, 2), { timeout: 2000 });
+  await screen.findByText("赤外線信号を待っています...");
+  // 終了済みなので停止の再送はしない。
+  assert.equal(stopCalls, 1);
+});
+
+test("開始応答前に閉じた後の停止が失敗しても、次に停止を再送する", async () => {
+  let stopCalls = 0;
+  mockBackend({
+    statusResponse: () => json({ state: "learning", sessionId: "session-1" }),
+    startResponse: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return json({
+        sessionId: "session-1",
+        applianceId: "appliance-1",
+        controllerId: "main-ir",
+        state: "learning",
+        expiresAt: "2026-12-06T00:01:00Z",
+      });
+    },
+    stopResponse: () => {
+      stopCalls += 1;
+      if (stopCalls === 1) {
+        return json({ error: "home-relay unreachable" }, 500);
+      }
+      return json({ ok: true, state: "stopped" });
+    },
+  });
+  const starts = () =>
+    calls.filter(
+      (call) => call.startsWith("POST") && call.endsWith("/ir/learn/start"),
+    );
+  const { setOpen } = renderModalWithOpenControl();
+
+  await startLearning();
+  fireEvent.click(screen.getByRole("button", { name: /キャンセル/ }));
+  setOpen(false);
+
+  // 閉じた後に応答が届き、停止が失敗する。
+  await waitFor(() => assert.equal(stopCalls, 1), { timeout: 2000 });
+
+  setOpen(true);
+  fireEvent.click(await screen.findByRole("button", { name: "学習を開始" }));
+
+  // 残した ID で停止を再送し、成功してから開始する。
+  await waitFor(() => assert.equal(stopCalls, 2), { timeout: 2000 });
+  await waitFor(() => assert.equal(starts().length, 2), { timeout: 2000 });
 });
