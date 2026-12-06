@@ -159,11 +159,18 @@ jobs:
             fi
           done
 
-          values="$(read_sql)"
-          policy="$(echo "${values}" | awk '{print $1}')"
-          state="$(echo "${values}" | awk '{print $2}')"
           db_error=false
-          if [ "${needs_db}" = true ]; then
+          policy=""
+          state=""
+          if ! values="$(read_sql)"; then
+            echo "::error::failed to read Cloud SQL state"
+            failed+=("cloud-sql")
+            db_error=true
+          else
+            policy="$(echo "${values}" | awk '{print $1}')"
+            state="$(echo "${values}" | awk '{print $2}')"
+          fi
+          if [ "${needs_db}" = true ] && [ "${db_error}" != true ]; then
             if [ "${policy}" = "NEVER" ]; then
               started_temporarily=true
               echo "backend needs an update; starting Cloud SQL temporarily"
@@ -192,8 +199,16 @@ jobs:
                     db_error=true
                     break
                   fi
-                  op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
-                  op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"
+                  if ! op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"; then
+                    echo "::error::failed to parse Cloud SQL operation"
+                    db_error=true
+                    break
+                  fi
+                  if ! op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"; then
+                    echo "::error::failed to parse Cloud SQL operation"
+                    db_error=true
+                    break
+                  fi
                   if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ] \
                     && [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
                     ready=true
@@ -374,11 +389,18 @@ jobs:
             fi
           done
 
-          values="$(read_sql)"
-          policy="$(echo "${values}" | awk '{print $1}')"
-          state="$(echo "${values}" | awk '{print $2}')"
           db_error=false
-          if [ "${needs_db}" = true ]; then
+          policy=""
+          state=""
+          if ! values="$(read_sql)"; then
+            echo "::error::failed to read Cloud SQL state"
+            failed+=("cloud-sql")
+            db_error=true
+          else
+            policy="$(echo "${values}" | awk '{print $1}')"
+            state="$(echo "${values}" | awk '{print $2}')"
+          fi
+          if [ "${needs_db}" = true ] && [ "${db_error}" != true ]; then
             if [ "${policy}" = "NEVER" ]; then
               started_temporarily=true
               echo "backend needs an update; starting Cloud SQL temporarily"
@@ -407,8 +429,16 @@ jobs:
                     db_error=true
                     break
                   fi
-                  op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"
-                  op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"
+                  if ! op_status="$(printf '%s' "${operation_json}" | jq -r '.status // empty')"; then
+                    echo "::error::failed to parse Cloud SQL operation"
+                    db_error=true
+                    break
+                  fi
+                  if ! op_error="$(printf '%s' "${operation_json}" | jq -r 'if .error then (.error.message // "operation error") else "" end')"; then
+                    echo "::error::failed to parse Cloud SQL operation"
+                    db_error=true
+                    break
+                  fi
                   if [ "${op_status}" = "DONE" ] && [ -z "${op_error}" ] \
                     && [ "${policy}" = "ALWAYS" ] && [ "${state}" = "RUNNABLE" ]; then
                     ready=true

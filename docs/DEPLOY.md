@@ -495,7 +495,7 @@ Actions → **Start / Stop app** → Run workflow → `action: stop` → `produc
 - Cloud Run は **minScale が 0 より大きいサービスだけ**更新し、既に 0 のサービスは触らない（不要なリビジョンを作らない）。
 - **backend の更新が必要なときだけ** DB を必要とする。backend が更新対象で Cloud SQL が `NEVER` の場合だけ、一時的に `ALWAYS` で起動し、`ALWAYS` かつ `RUNNABLE` を待ってから更新し、最後に停止する。起動は手動 start と同じく `--async` の操作 ID を追跡する（同期の待機上限で打ち切られないように）。所要時間を見て job の上限は 30 分。
 - backend が更新対象でない場合、front / 認識の更新に DB は不要なので起動しない。
-- DB の準備（起動・`RUNNABLE` 待ち）に失敗しても、front / 認識の停止は続け、backend だけ更新をスキップして job を失敗させる。
+- DB の準備（状態の取得・起動・起動操作の解析・`RUNNABLE` 待ち）に失敗しても、front / 認識の停止は続け、backend だけ更新をスキップして job を失敗させる。
 - 1 サービスでも更新に失敗した場合、job を失敗させる。DB をこの job が一時起動した場合は**元の停止状態（`NEVER`）に戻し**（起動直後の状態取得に失敗した場合も含む）、元から起動していた場合はそのままにする。復元が 409 などで競合した場合は 10 分まで再試行し、`activationPolicy=NEVER` を確認する。
 - 対象は backend / front / 認識（無いサービスは skip）。
 - 認識は WebSocket が開いている間はインスタンスが残る。**止めるときは家のカメラ中継も止める**（§6.5）。
