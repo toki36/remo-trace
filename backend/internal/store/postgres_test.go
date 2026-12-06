@@ -456,3 +456,69 @@ func TestPostgresDeleteLogsBeforeHonorsLimit(t *testing.T) {
 		t.Fatalf("remaining logs = %+v, want only %q", logs, ids[0])
 	}
 }
+
+func TestPostgresLearningStopWaitsForLearningStart(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	start, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-learn-start",
+		Type:         domain.IRCommandLearnStart,
+		ControllerID: "main-ir",
+		Params:       []byte(`{}`),
+		CreatedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIRCommand(start) error = %v", err)
+	}
+	stop, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-learn-stop",
+		Type:         domain.IRCommandLearnStop,
+		ControllerID: "main-ir",
+		ActionID:     start.ID,
+		Params:       []byte(`{}`),
+		CreatedAt:    now.Add(time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIRCommand(stop) error = %v", err)
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != start.ID {
+		t.Fatalf("claimed = %+v, want only the learning start", claimed)
+	}
+	// 開始を取得した中継役が実行開始を報告していない間も、停止だけを配信しない。
+	blocked, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(blocked) != 0 {
+		t.Fatalf("claimed = %+v, want nothing while the start is in progress", blocked)
+	}
+
+	// 開始の取得期限が切れた再取得でも、停止を先に返さない。
+	reclaimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(reclaimed) != 1 || reclaimed[0].ID != start.ID || reclaimed[0].Attempts != 2 {
+		t.Fatalf("reclaimed = %+v, want only the learning start retried", reclaimed)
+	}
+
+	if err := repository.StartIRCommand(ctx, start.ID, 2, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("StartIRCommand() error = %v", err)
+	}
+	if err := repository.CompleteIRCommand(ctx, start.ID, 2, true, "", nil, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("CompleteIRCommand() error = %v", err)
+	}
+	afterStart, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(3*time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(afterStart) != 1 || afterStart[0].ID != stop.ID || afterStart[0].Type != domain.IRCommandLearnStop {
+		t.Fatalf("claimed = %+v, want the learning stop", afterStart)
+	}
+}

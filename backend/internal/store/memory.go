@@ -207,6 +207,14 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 		if item.ControllerID != controllerID || item.Status != domain.IRCommandPending {
 			continue
 		}
+		// 学習停止は、同じセッションの学習開始が実行完了するまで配信しない。
+		// 停止が先に消費されると、後から開始されて端末が学習のまま残り得る。
+		if item.Type == domain.IRCommandLearnStop {
+			if start, ok := m.irCommands[item.ActionID]; ok &&
+				start.Type == domain.IRCommandLearnStart && start.Status != domain.IRCommandDone {
+				continue
+			}
+		}
 		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {

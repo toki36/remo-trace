@@ -551,6 +551,63 @@ func TestMemoryIRCommandTypeAndResult(t *testing.T) {
 	}
 }
 
+func TestMemoryLearningStopWaitsForLearningStart(t *testing.T) {
+	repository := NewMemory(SeedData{})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	start, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-learn-start",
+		Type:         domain.IRCommandLearnStart,
+		ControllerID: "main-ir",
+		CreatedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIRCommand(start) error = %v", err)
+	}
+	stop, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		Type:         domain.IRCommandLearnStop,
+		ControllerID: "main-ir",
+		ActionID:     start.ID,
+		CreatedAt:    now.Add(time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIRCommand(stop) error = %v", err)
+	}
+
+	// 開始より先に停止を配信しない。
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != start.ID {
+		t.Fatalf("claimed = %+v, want only the learning start", claimed)
+	}
+
+	// 開始が取得中の間も停止だけを配信しない。
+	if err := repository.StartIRCommand(ctx, start.ID, 1, now.Add(time.Second)); err != nil {
+		t.Fatalf("StartIRCommand() error = %v", err)
+	}
+	blocked, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(blocked) != 0 {
+		t.Fatalf("claimed = %+v, want nothing while the start is in progress", blocked)
+	}
+
+	// 開始が完了してから停止を配信する。
+	if err := repository.CompleteIRCommand(ctx, start.ID, 1, true, "", nil, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("CompleteIRCommand() error = %v", err)
+	}
+	afterStart, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(afterStart) != 1 || afterStart[0].ID != stop.ID || afterStart[0].Type != domain.IRCommandLearnStop {
+		t.Fatalf("claimed = %+v, want the learning stop", afterStart)
+	}
+}
+
 func TestMemoryDeleteLogsBefore(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	repository := NewMemory(DefaultSeed(now))

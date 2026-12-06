@@ -274,7 +274,8 @@ func (h *Handler) startIRLearning(c echo.Context) error {
 	if err := bindStrict(c, &input); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
+	// home-relay のポーリング（既定5秒）を複数回待てるようにする。
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 30*time.Second)
 	defer cancel()
 	session, err := h.service.StartIRLearning(ctx, strings.TrimSpace(c.Param("id")), time.Duration(input.TimeoutSeconds)*time.Second)
 	if err != nil {
