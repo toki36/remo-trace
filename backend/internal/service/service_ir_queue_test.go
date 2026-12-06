@@ -303,6 +303,31 @@ func TestRelayLearningStartFailureDoesNotCreateSession(t *testing.T) {
 	}
 }
 
+func TestRelayLearningStartAfterRequestDeadlineIsStopped(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	type result struct {
+		session IRLearningSession
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		session, err := appService.StartIRLearning(ctx, action.ApplianceID, 5*time.Second)
+		ch <- result{session: session, err: err}
+	}()
+	time.Sleep(5200 * time.Millisecond)
+	startCommand := claimIRCommand(t, repository, domain.IRCommandLearnStart, json.RawMessage(`{"ok":true,"state":"learning"}`))
+	started := <-ch
+	if started.err == nil {
+		t.Fatalf("StartIRLearning() = %+v, want expired error", started.session)
+	}
+	stopCommand := claimIRCommand(t, repository, domain.IRCommandLearnStop, nil)
+	if stopCommand.ActionID != startCommand.ID {
+		t.Fatalf("stop command action = %s, want start command %s", stopCommand.ActionID, startCommand.ID)
+	}
+}
+
 func TestRelayLearningStatusDeduplicatesStatusCommands(t *testing.T) {
 	ctx := context.Background()
 	appService, repository, action := irRelayService(t)

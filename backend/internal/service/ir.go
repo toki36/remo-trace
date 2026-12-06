@@ -26,6 +26,10 @@ type IRLearningSession struct {
 	stopEnqueued    bool
 }
 
+// home-relay の既定ポーリング間隔（5秒）を踏まえ、開始結果を複数回の
+// ポーリング分待つ。
+const irLearningStartWait = 20 * time.Second
+
 // irRelayLearnResult は home-relay が返す学習結果。
 type irRelayLearnResult struct {
 	OK      bool                     `json:"ok"`
@@ -157,12 +161,16 @@ func (s *Service) startIRLearningRelayLocked(ctx context.Context, appliance doma
 		_ = s.enqueueIRLearnStop(ctx, cleanup)
 		return IRLearningSession{}, fmt.Errorf("%s", message)
 	}
-	confirmed, err := s.waitIRCommand(ctx, command.ID, 5*time.Second)
+	confirmed, err := s.waitIRCommand(ctx, command.ID, irLearningStartWait)
 	if err != nil {
 		return failed("wait for infrared learning start: " + err.Error())
 	}
 	if confirmed.Status != domain.IRCommandDone {
 		return failed("infrared learning did not start in time")
+	}
+	if s.now().After(confirmed.CreatedAt.Add(timeout)) {
+		// 要求した学習時間を過ぎてから開始された場合は、開始を取り消す。
+		return failed("infrared learning request expired before start")
 	}
 	var result irRelayLearnResult
 	if len(confirmed.Result) == 0 {
@@ -347,7 +355,11 @@ func (s *Service) irLearningStatusRelay(ctx context.Context, appliance domain.Ap
 		return IRLearningSession{}, ErrIRLearningNotFound
 	}
 	if !s.now().Before(session.ExpiresAt) {
-		s.enqueueIRLearnStopLocked(ctx, session)
+		// stop を保存できなければセッションを残し、次の status で再試行する。
+		if err := s.enqueueIRLearnStop(ctx, session); err != nil {
+			s.irMu.Unlock()
+			return IRLearningSession{}, ErrIRLearningTimeout
+		}
 		delete(s.irSessions, session.SessionID)
 		s.activeIRSessionID = ""
 		s.irMu.Unlock()
