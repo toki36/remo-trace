@@ -28,7 +28,6 @@ LEARNING_SUCCESS_STATES = {
     "learn_status": {"learning", "captured"},
     "learn_stop": {"idle"},
 }
-KNOWN_LEARNING_STATES = {"learning", "captured", "timeout", "idle", "error"}
 
 
 def _valid_capture(capture: object) -> bool:
@@ -61,23 +60,26 @@ def _learning_result(
     capture = response.get("capture")
     ok = response.get("ok") is True
     capture_ok = state != "captured" or _valid_capture(capture)
-    result: dict = {"ok": ok}
-    if state:
-        result["state"] = state
-    if state == "captured" and capture_ok:
-        # captureId / signal / isRepeat を落とさずそのまま返す。
-        result["capture"] = capture
     if ok and capture_ok and state in LEARNING_SUCCESS_STATES[command_type]:
+        result: dict = {"ok": True, "state": state}
+        if state == "captured":
+            # captureId / signal / isRepeat を落とさずそのまま返す。
+            result["capture"] = capture
         return True, "", result
 
+    # 失敗時は capture を返さない。backend は state だけで分岐するため、
+    # ok=false の captured / learning を成功扱いさせない。
     invalid_capture = state == "captured" and not capture_ok
-    if state not in KNOWN_LEARNING_STATES:
-        # 空・欠落・想定外の state は成功にしない。
-        result["state"] = "error"
-    result["ok"] = False
+    if state in ("idle", "timeout", "error"):
+        failure_state = state
+    else:
+        failure_state = "error"
     message = _learning_failure_message(state, invalid_capture)
-    result["message"] = message
-    return False, message, result
+    return False, message, {
+        "ok": False,
+        "state": failure_state,
+        "message": message,
+    }
 
 
 def _ir_error_message(exc: Exception) -> str:

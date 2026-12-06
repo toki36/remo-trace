@@ -26,8 +26,9 @@
 | `learn_status` | `GET /api/learn/status` | `state` / `capture` をそのまま `result` に詰める |
 | `learn_stop` | `POST /api/learn/stop` | 本文は `{}`。冪等 |
 
-- 結果は `{"ok":bool,"state":"learning|captured|timeout|idle|error","capture":{...},"message":"..."}` を `result` に入れて返します。`capture` は `captureId` / `signal` / `isRepeat` を落とさずそのまま返します。captured でも `capture` / `captureId` / `signal` が欠ける場合は失敗（`state=captured`, `message=invalid infrared capture`）にします。
-- `learn_status` が `idle` を返した場合は失敗とし、`state=idle` を保持して「learning 中に capture なしで抜けた」ことを返します。
+- 結果は `{"ok":bool,"state":"learning|captured|timeout|idle|error","capture":{...},"message":"..."}` を `result` に入れて返します。`capture` は `captureId` / `signal` / `isRepeat` を落とさずそのまま返します。captured でも `capture` / `captureId` / `signal` が欠ける場合は失敗（`state=error`, `message=invalid infrared capture`）にし、capture は返しません。
+- `learn_status` が `idle` を返した場合は失敗とし、`state=idle` を保持して「learning 中に capture なしで抜けた」ことを返します。`timeout` / `error` も state を保持します。
+- `ok=false` の `captured` / `learning` など、上記以外の失敗は `state=error` にし、capture を返しません。
 - `timeout` / `error` は `success=false` とし、`result.state` と固定の安全な `result.message` で理由を返します。
 - 学習中（`state=learning`）はクラウドの取得間隔を `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）に短縮し、`captured` / `timeout` / `idle` / `error` で `POLL_INTERVAL_SECONDS`（既定 5 秒）に戻します。
 - at-most-once は `send` と同じです。実行前に `start` を通知し、結果を返せないときはキューで再送します。`IR_CONTROLLER_API_KEY` などの秘密はログに出しません。

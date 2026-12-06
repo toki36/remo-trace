@@ -359,7 +359,7 @@ def test_learn_status_captured_without_capture_is_failure(servers) -> None:
 
     report = cloud_state.reports[0]
     assert report["success"] is False
-    assert report["result"]["state"] == "captured"
+    assert report["result"]["state"] == "error"
     assert report["result"]["message"] == "invalid infrared capture"
     assert "capture" not in report["result"]
 
@@ -383,9 +383,59 @@ def test_learn_status_captured_without_signal_is_failure(servers) -> None:
 
     report = cloud_state.reports[0]
     assert report["success"] is False
-    assert report["result"]["state"] == "captured"
+    assert report["result"]["state"] == "error"
     assert report["result"]["message"] == "invalid infrared capture"
     assert "capture" not in report["result"]
+
+
+def test_learn_status_captured_ok_false_is_failure(servers) -> None:
+    capture = {
+        "captureId": "capture-ok-false",
+        "isRepeat": False,
+        "signal": {"protocol": "NEC", "bits": 32, "code": "0x00FF18E7"},
+    }
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-captured-ok-false",
+                "learn_status",
+                {"controllerId": "main-ir"},
+            )
+        ]
+    )
+    ir_state = _IRState(
+        learn_status=[{"ok": False, "state": "captured", "capture": capture}]
+    )
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["result"]["state"] == "error"
+    assert report["result"]["message"] == "unexpected learning response"
+    assert "capture" not in report["result"]
+
+
+def test_learn_status_learning_ok_false_is_failure(servers) -> None:
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-learning-ok-false",
+                "learn_status",
+                {"controllerId": "main-ir"},
+            )
+        ]
+    )
+    ir_state = _IRState(learn_status=[{"ok": False, "state": "learning"}])
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["result"]["state"] == "error"
+    assert report["result"]["message"] == "unexpected learning response"
 
 
 def test_learn_status_idle_is_failure_and_keeps_state(servers) -> None:
