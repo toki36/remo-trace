@@ -386,3 +386,22 @@ LAN内でIPアドレスが変わらないよう、DHCP予約または固定IPを
 - repeat=1とrepeat=5が指定回数送信される
 - 送信直後の自己受信が学習結果にならない
 - タイムアウト後にidleへ復帰する
+
+## 13. home-relay 経由の学習（クラウド連携）
+
+クラウドの backend が積んだ学習コマンドを、家の `home-relay` が取得してこの契約の ESP32 API を呼ぶ。クラウドに赤外線の鍵は置かない。
+
+| コマンド `type` | home-relay が ESP32 に呼ぶ API | 本文 |
+|---|---|---|
+| `learn_start` | `POST /api/learn/start` | `{"mode":"single","timeoutSeconds":<5〜120>}` |
+| `learn_status` | `GET /api/learn/status` | なし |
+| `learn_stop` | `POST /api/learn/stop` | `{}` |
+| `send`（従来） | `POST /api/send/signal` | `{"signal":...,"repeat":...}` |
+
+- `learn_start` の `timeoutSeconds` はコマンドの `params.timeoutSeconds`（未設定は 30）を使う。範囲外は実行せず失敗として返す。
+- `learn_status` は ESP32 の応答にある `state` と `capture` を保持して返す。`capture` の `captureId` / `signal` / `isRepeat` を欠落させない。HTTP 408 のタイムアウト応答も `state=timeout` の結果として扱う。
+- backend へ返す `result` は `{"ok","state","capture","message"}`。`timeout` / `error` は `success=false` とし、`result.state` / `result.message` で理由を返す。
+- 学習中（`state=learning`）はクラウドの取得間隔を `LEARNING_POLL_INTERVAL_SECONDS`（既定 1 秒）に短縮し、`captured` / `timeout` / `idle` / `error` で通常（`POLL_INTERVAL_SECONDS`、既定 5 秒）に戻す。
+- at-most-once は `send` と同じ。実行前に `start` を通知し、結果を返せないときは有限キューで再送する。`IR_CONTROLLER_API_KEY` などの秘密はログに出さない。
+
+確認方法: `home-relay` の `pytest`（mock ESP32）で start / status（captured・timeout）/ stop、capture 保持、失敗、send 互換、ポーリング間隔を確認する。実機では、クラウドから学習を開始して ESP32 の `state` が `learning` → `captured` になり、返した `capture.signal` が backend に届くことを確認する。

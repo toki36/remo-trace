@@ -25,9 +25,27 @@ class _CloudState:
 
 
 class _IRState:
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(
+        self,
+        fail: bool = False,
+        learn_start: dict | tuple[int, dict] | None = None,
+        learn_status: list[dict | tuple[int, dict]] | None = None,
+        learn_stop: dict | tuple[int, dict] | None = None,
+    ) -> None:
         self.sends: list[dict] = []
         self.fail = fail
+        self.learn_calls: list[dict] = []
+        self.learn_start_response = learn_start or {"ok": True, "state": "learning"}
+        self.learn_status_responses = list(
+            learn_status or [{"ok": True, "state": "idle"}]
+        )
+        self.learn_stop_response = learn_stop or {"ok": True, "state": "idle"}
+
+
+def _response(spec: dict | tuple[int, dict]) -> tuple[int, dict]:
+    if isinstance(spec, tuple):
+        return spec
+    return 200, spec
 
 
 def _cloud_handler(state: _CloudState):
@@ -85,9 +103,49 @@ def _cloud_handler(state: _CloudState):
 
 def _ir_handler(state: _IRState):
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server API
+            if self.path == "/api/learn/status":
+                state.learn_calls.append(
+                    {
+                        "method": "GET",
+                        "path": self.path,
+                        "body": None,
+                        "key": self.headers.get("X-API-Key"),
+                    }
+                )
+                if len(state.learn_status_responses) > 1:
+                    spec = state.learn_status_responses.pop(0)
+                else:
+                    spec = state.learn_status_responses[0]
+                self._json(*_response(spec))
+                return
+            self._json(404, {"error": "not found"})
+
         def do_POST(self) -> None:  # noqa: N802 - http.server API
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length) or b"{}")
+            if self.path == "/api/learn/start":
+                state.learn_calls.append(
+                    {
+                        "method": "POST",
+                        "path": self.path,
+                        "body": body,
+                        "key": self.headers.get("X-API-Key"),
+                    }
+                )
+                self._json(*_response(state.learn_start_response))
+                return
+            if self.path == "/api/learn/stop":
+                state.learn_calls.append(
+                    {
+                        "method": "POST",
+                        "path": self.path,
+                        "body": body,
+                        "key": self.headers.get("X-API-Key"),
+                    }
+                )
+                self._json(*_response(state.learn_stop_response))
+                return
             state.sends.append({"path": self.path, "body": body, "key": self.headers.get("X-API-Key")})
             if state.fail:
                 self._json(503, {"ok": False, "message": "controller busy"})
@@ -152,6 +210,17 @@ def _command(command_id: str = "ir-1") -> dict:
     }
 
 
+def _learn_command(command_id: str, command_type: str, params: dict) -> dict:
+    return {
+        "id": command_id,
+        "controllerId": "main-ir",
+        "attempts": 1,
+        "actionName": "赤外線学習",
+        "type": command_type,
+        "params": params,
+    }
+
+
 def _relay(
     servers,
     cloud_state: _CloudState,
@@ -200,6 +269,171 @@ def test_ir_failure_is_reported(servers) -> None:
     assert cloud_state.reports[0]["id"] == "ir-1"
     assert cloud_state.reports[0]["success"] is False
     assert "503" in cloud_state.reports[0]["error"]
+
+
+def test_learn_start_calls_esp32_and_reports_learning(servers) -> None:
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-1",
+                "learn_start",
+                {"controllerId": "main-ir", "timeoutSeconds": 45},
+            )
+        ]
+    )
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    assert relay.run_once() == 1
+
+    assert cloud_state.starts == [{"id": "learn-1", "attempt": 1}]
+    assert len(ir_state.learn_calls) == 1
+    call = ir_state.learn_calls[0]
+    assert call["method"] == "POST"
+    assert call["path"] == "/api/learn/start"
+    assert call["body"] == {"mode": "single", "timeoutSeconds": 45}
+    assert call["key"] == "dev-mock-ir-key"
+    assert cloud_state.reports == [
+        {
+            "id": "learn-1",
+            "attempt": 1,
+            "success": True,
+            "result": {"ok": True, "state": "learning"},
+        }
+    ]
+    assert relay.learning_active is True
+    assert relay.next_poll_interval() == 1.0
+
+
+def test_learn_status_capture_preserves_fields(servers) -> None:
+    capture = {
+        "captureId": "capture-42",
+        "isRepeat": False,
+        "signal": {
+            "protocol": "NEC",
+            "bits": 32,
+            "code": "0x00FF18E7",
+            "address": "0x00FF",
+            "command": "0x18",
+            "raw": [9000, 4500, 560, 560],
+            "carrierHz": 38000,
+        },
+    }
+    cloud_state = _CloudState(
+        [_learn_command("learn-2", "learn_status", {"controllerId": "main-ir"})]
+    )
+    ir_state = _IRState(
+        learn_status=[{"ok": True, "state": "captured", "capture": capture}]
+    )
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is True
+    assert report["result"]["state"] == "captured"
+    assert report["result"]["capture"] == capture
+    assert ir_state.learn_calls[0]["method"] == "GET"
+    assert ir_state.learn_calls[0]["path"] == "/api/learn/status"
+    assert relay.learning_active is False
+    assert relay.next_poll_interval() == 0.01
+
+
+def test_learn_status_timeout_is_reported(servers) -> None:
+    cloud_state = _CloudState(
+        [_learn_command("learn-3", "learn_status", {"controllerId": "main-ir"})]
+    )
+    ir_state = _IRState(
+        learn_status=[
+            (
+                408,
+                {
+                    "ok": False,
+                    "state": "timeout",
+                    "error": "learn_timeout",
+                    "message": "No infrared signal was received before timeout",
+                },
+            )
+        ]
+    )
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert report["error"] == "No infrared signal was received before timeout"
+    assert report["result"]["ok"] is False
+    assert report["result"]["state"] == "timeout"
+    assert report["result"]["message"] == (
+        "No infrared signal was received before timeout"
+    )
+    assert relay.learning_active is False
+
+
+def test_learn_stop_after_start_returns_to_normal_poll(servers) -> None:
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-4",
+                "learn_start",
+                {"controllerId": "main-ir", "timeoutSeconds": 30},
+            ),
+            _learn_command("learn-5", "learn_stop", {"controllerId": "main-ir"}),
+        ]
+    )
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    assert [call["path"] for call in ir_state.learn_calls] == [
+        "/api/learn/start",
+        "/api/learn/stop",
+    ]
+    assert ir_state.learn_calls[1]["body"] == {}
+    assert cloud_state.reports[1]["result"] == {"ok": True, "state": "idle"}
+    assert relay.learning_active is False
+    assert relay.next_poll_interval() == 0.01
+
+
+def test_learn_start_failure_is_reported(servers) -> None:
+    cloud_state = _CloudState(
+        [
+            _learn_command(
+                "learn-6",
+                "learn_start",
+                {"controllerId": "main-ir", "timeoutSeconds": 30},
+            )
+        ]
+    )
+    ir_state = _IRState(learn_start=(503, {"ok": False, "message": "controller busy"}))
+    relay = _relay(servers, cloud_state, ir_state)
+
+    relay.run_once()
+
+    report = cloud_state.reports[0]
+    assert report["success"] is False
+    assert "503" in report["error"]
+    assert "result" not in report
+    assert relay.learning_active is False
+
+
+def test_learning_poll_interval_setting() -> None:
+    base = {
+        "CLOUD_API_URL": "http://cloud",
+        "RELAY_TOKEN": "t",
+        "IR_CONTROLLER_URL": "http://ir",
+    }
+    assert Settings.from_env(base).learning_poll_interval_seconds == 1.0
+    custom = Settings.from_env(
+        {**base, "LEARNING_POLL_INTERVAL_SECONDS": "0.5"}
+    )
+    assert custom.learning_poll_interval_seconds == 0.5
+    with pytest.raises(
+        ConfigurationError, match="LEARNING_POLL_INTERVAL_SECONDS"
+    ):
+        Settings.from_env({**base, "LEARNING_POLL_INTERVAL_SECONDS": "0"})
 
 
 def test_duplicate_claim_is_not_executed_twice(servers) -> None:

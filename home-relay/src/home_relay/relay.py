@@ -17,6 +17,22 @@ START_ATTEMPTS = 3
 START_RETRY_SECONDS = 0.2
 
 
+def _learning_result(response: dict) -> dict:
+    """Normalize an ESP32 learning response for the backend result field."""
+    result: dict = {"ok": response.get("ok") is not False}
+    state = response.get("state")
+    if isinstance(state, str) and state:
+        result["state"] = state
+    capture = response.get("capture")
+    if isinstance(capture, dict):
+        # captureId / signal / isRepeat を落とさずそのまま返す。
+        result["capture"] = capture
+    message = response.get("message") or response.get("error")
+    if message:
+        result["message"] = str(message)
+    return result
+
+
 class HomeRelay:
     """Claims cloud commands, sends them locally, and reports the result.
 
@@ -34,11 +50,25 @@ class HomeRelay:
         self._settings = settings
         self._seen: deque[str] = deque()
         self._seen_set: set[str] = set()
-        self._pending_results: deque[tuple[str, int, bool, str]] = deque()
+        self._pending_results: deque[
+            tuple[str, int, bool, str, dict | None]
+        ] = deque()
+        # learn_start / learn_status が learning を返している間は、クラウドの
+        # 取得間隔を短くする（既定 1 秒）。captured/timeout/idle/error で戻す。
+        self._learning_active = False
 
     @property
     def pending_result_count(self) -> int:
         return len(self._pending_results)
+
+    @property
+    def learning_active(self) -> bool:
+        return self._learning_active
+
+    def next_poll_interval(self) -> float:
+        if self._learning_active:
+            return self._settings.learning_poll_interval_seconds
+        return self._settings.poll_interval_seconds
 
     def run_once(self) -> int:
         """Flush old results, claim a batch, execute it, and report each result."""
@@ -76,36 +106,82 @@ class HomeRelay:
                 self._remember(command_id)
                 continue
 
-            # Announce the send first. The backend makes start idempotent, so a
-            # lost response can be retried within the same lease; only then do
-            # we send. If every attempt fails, do not send and let the lease
-            # expire (the backend re-queues commands that never started).
+            command_type = str(command.get("type") or "send")
+            if command_type not in (
+                "send",
+                "learn_start",
+                "learn_status",
+                "learn_stop",
+            ):
+                self._report(
+                    command_id,
+                    attempt,
+                    False,
+                    f"unsupported command type: {command_type}",
+                )
+                self._remember(command_id)
+                continue
+
+            # Announce the execution first. The backend makes start idempotent,
+            # so a lost response can be retried within the same lease; only then
+            # do we call the device. If every attempt fails, do not execute and
+            # let the lease expire (the backend re-queues commands that never
+            # started).
             if not self._announce_start(command_id, attempt):
                 continue
 
+            result: dict | None = None
             try:
-                self._ir.send(params)
-                success, error = True, ""
-            except Exception as exc:  # noqa: BLE001 - every send failure is reported
+                if command_type == "send":
+                    self._ir.send(params)
+                    success, error = True, ""
+                else:
+                    success, error, result = self._execute_learning(
+                        command_type, params
+                    )
+            except Exception as exc:  # noqa: BLE001 - every command failure is reported
                 success, error = False, str(exc)
+                if command_type == "learn_start":
+                    self._learning_active = False
             self._remember(command_id)
             if success:
-                logger.info("sent command %s", command_id)
+                logger.info("executed command %s (%s)", command_id, command_type)
             else:
-                logger.warning("failed to send command %s: %s", command_id, error)
-            self._report(command_id, attempt, success, error)
+                logger.warning(
+                    "failed to execute command %s (%s): %s",
+                    command_id,
+                    command_type,
+                    error,
+                )
+            self._report(command_id, attempt, success, error, result)
             executed += 1
         return executed
 
+    def _execute_learning(
+        self, command_type: str, params: dict
+    ) -> tuple[bool, str, dict]:
+        if command_type == "learn_start":
+            response = self._ir.learn_start(params)
+        elif command_type == "learn_status":
+            response = self._ir.learn_status()
+        else:
+            response = self._ir.learn_stop()
+        result = _learning_result(response)
+        state = result.get("state")
+        success = bool(result.get("ok")) and state not in ("timeout", "error")
+        error = "" if success else str(result.get("message") or "")
+        self._learning_active = state == "learning"
+        return success, error, result
+
     def run_forever(self, stop: Event) -> None:
         """Poll forever, backing off when the cloud is unreachable."""
-        backoff = self._settings.poll_interval_seconds
+        backoff = self.next_poll_interval()
         while not stop.is_set():
             try:
                 executed = self.run_once()
                 if executed:
                     logger.info("executed %d command(s)", executed)
-                backoff = self._settings.poll_interval_seconds
+                backoff = self.next_poll_interval()
                 stop.wait(backoff)
             except CloudError as exc:
                 logger.warning("cloud unavailable: %s; retrying in %.1fs", exc, backoff)
@@ -113,10 +189,15 @@ class HomeRelay:
                 backoff = min(backoff * 2, self._settings.max_backoff_seconds)
 
     def _report(
-        self, command_id: str, attempt: int, success: bool, error: str
+        self,
+        command_id: str,
+        attempt: int,
+        success: bool,
+        error: str,
+        result: dict | None = None,
     ) -> None:
         try:
-            self._cloud.report(command_id, attempt, success, error)
+            self._cloud.report(command_id, attempt, success, error, result)
         except CloudError as exc:
             if exc.status in (404, 409):
                 # Already completed (or no such command): retrying cannot change
@@ -124,7 +205,9 @@ class HomeRelay:
                 logger.info("result for %s is final (HTTP %s); not retrying", command_id, exc.status)
                 return
             logger.warning("result for %s not delivered: %s", command_id, exc)
-            self._pending_results.append((command_id, attempt, success, error))
+            self._pending_results.append(
+                (command_id, attempt, success, error, result)
+            )
 
     def _announce_start(self, command_id: str, attempt: int) -> bool:
         for remaining in range(START_ATTEMPTS):
@@ -146,9 +229,9 @@ class HomeRelay:
 
     def _flush_pending_results(self) -> None:
         while self._pending_results:
-            command_id, attempt, success, error = self._pending_results[0]
+            command_id, attempt, success, error, result = self._pending_results[0]
             try:
-                self._cloud.report(command_id, attempt, success, error)
+                self._cloud.report(command_id, attempt, success, error, result)
             except CloudError as exc:
                 if exc.status in (404, 409):
                     logger.info(
