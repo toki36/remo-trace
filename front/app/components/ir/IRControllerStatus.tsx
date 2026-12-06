@@ -26,8 +26,8 @@ export function IRControllerStatus({ applianceId }: IRControllerStatusProps) {
       <Alert
         type="info"
         showIcon
-        message="クラウドからは直接使えません（home-relay 経由）"
-        description="ESP32 IR の命令は home-relay のキューに保存され、家側から送信されます。"
+        message="home-relay 経由で使えます"
+        description="ESP32 IR の命令は home-relay のキューに保存され、家側から送信されます。学習と登録済みボタンの送信は使えます（待ち時間は中継の間隔に合わせます）。LEDテストは中継モードでは未対応です。"
       />
     );
   }

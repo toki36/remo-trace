@@ -34,10 +34,9 @@ test("中継役方式では not configured の赤いエラーではなく home-r
     </QueryClientProvider>,
   );
 
-  const message = await screen.findByText(
-    "クラウドからは直接使えません（home-relay 経由）",
-  );
+  const message = await screen.findByText("home-relay 経由で使えます");
   assert.ok(message);
+  assert.ok(screen.getByText(/LEDテストは中継モードでは未対応/));
   assert.equal(
     screen.queryByText("赤外線コントローラーに接続できません"),
     null,

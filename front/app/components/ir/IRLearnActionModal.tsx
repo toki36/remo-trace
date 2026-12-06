@@ -4,7 +4,6 @@ import {
   Button,
   Collapse,
   Descriptions,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -24,25 +23,26 @@ import type { IRLearnCapture } from "~/types/backendApi";
 
 const { Text } = Typography;
 
-interface LearnFormValues {
-  name: string;
-  repeat: number;
-  timeoutSeconds: number;
-}
-
 interface IRLearnActionModalProps {
   applianceId: string;
   open: boolean;
   onClose: () => void;
+  relayMode?: boolean;
 }
 
 export function IRLearnActionModal({
   applianceId,
   open,
   onClose,
+  relayMode = false,
 }: IRLearnActionModalProps) {
-  const [form] = Form.useForm<LearnFormValues>();
   const confirmLearning = useConfirmIRLearning();
+  const [timeoutSeconds, setTimeoutSeconds] = useState<number | null>(60);
+  const [name, setName] = useState("");
+  const [repeat, setRepeat] = useState<number | null>(1);
+  const [timeoutError, setTimeoutError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [repeatError, setRepeatError] = useState<string | null>(null);
 
   const [phase, setPhase] = useState<LearnPhase>("idle");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -50,6 +50,7 @@ export function IRLearnActionModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const deadlineRef = useRef<number | null>(null);
   const stopPending = useRef<Promise<unknown> | null>(null);
   // アンマウント時にも最新の状態を参照できるようにする。
   const sessionRef = useRef<{ id: string | null; phase: LearnPhase }>({
@@ -94,15 +95,23 @@ export function IRLearnActionModal({
     setCapture(null);
     setErrorMessage(null);
     stopPending.current = null;
-    form.resetFields();
-    form.setFieldsValue({ timeoutSeconds: 30, repeat: 1 });
-  }, [clearPolling, form]);
+    setTimeoutSeconds(60);
+    setName("");
+    setRepeat(1);
+    setTimeoutError(null);
+    setNameError(null);
+    setRepeatError(null);
+  }, [clearPolling]);
 
   useEffect(() => {
     if (open) {
       reset();
     }
   }, [open, reset]);
+
+  const timeoutMessage = relayMode
+    ? "信号を受信できませんでした（タイムアウト）。home-relay が動いているか、家のESP32が学習モードに入れるか確認して再試行してください。"
+    : "信号を受信できませんでした（タイムアウト）。再試行してください。";
 
   // キャンセル以外の経路（親の再レンダーなど）で閉じられたときも、学習をベストエフォートで止める。
   useEffect(() => {
@@ -127,13 +136,15 @@ export function IRLearnActionModal({
   }, [stopLearning]);
 
   const handleStart = async () => {
-    let timeoutSeconds = 30;
-    try {
-      const values = await form.validateFields(["timeoutSeconds"]);
-      timeoutSeconds = values.timeoutSeconds ?? 30;
-    } catch {
+    if (
+      timeoutSeconds === null ||
+      timeoutSeconds < 5 ||
+      timeoutSeconds > 120
+    ) {
+      setTimeoutError("5〜120秒で入力してください");
       return;
     }
+    setTimeoutError(null);
     setPhase("starting");
     setErrorMessage(null);
     try {
@@ -144,6 +155,8 @@ export function IRLearnActionModal({
         return;
       }
       setSessionId(session.sessionId);
+      deadlineRef.current =
+        Date.now() + timeoutSeconds * 1000 + (relayMode ? 20_000 : 5_000);
       setPhase("learning");
     } catch (err) {
       setErrorMessage(
@@ -154,6 +167,12 @@ export function IRLearnActionModal({
   };
 
   const pollStatus = useCallback(async () => {
+    if (deadlineRef.current !== null && Date.now() > deadlineRef.current) {
+      clearPolling();
+      setErrorMessage(timeoutMessage);
+      setPhase("error");
+      return;
+    }
     try {
       const session = await getIRLearningStatus(applianceId);
       if (session.state === "captured" && session.capture) {
@@ -161,29 +180,44 @@ export function IRLearnActionModal({
         setSessionId(session.sessionId);
         setCapture(session.capture);
         setPhase("captured");
+        return;
+      }
+      if (
+        session.state === "timeout" ||
+        session.state === "idle" ||
+        session.state === "error"
+      ) {
+        clearPolling();
+        setErrorMessage(timeoutMessage);
+        setPhase("error");
       }
       // state === "learning" は継続してポーリングする。
     } catch (err) {
       clearPolling();
+      const message =
+        err instanceof Error ? err.message : "学習状態の取得に失敗しました";
       setErrorMessage(
-        err instanceof Error ? err.message : "学習状態の取得に失敗しました",
+        /timeout|タイムアウト/i.test(message) ? timeoutMessage : message,
       );
       setPhase("error");
     }
-  }, [applianceId, clearPolling]);
+  }, [applianceId, clearPolling, timeoutMessage]);
 
   useEffect(() => {
     if (phase !== "learning") return;
     pollStatus();
-    pollTimer.current = setInterval(pollStatus, 700);
+    pollTimer.current = setInterval(pollStatus, relayMode ? 1_000 : 700);
     return () => clearPolling();
-  }, [phase, pollStatus, clearPolling]);
+  }, [phase, pollStatus, clearPolling, relayMode]);
 
   const handleSave = async () => {
-    let values: LearnFormValues;
-    try {
-      values = await form.validateFields();
-    } catch {
+    const trimmedName = name.trim();
+    const validName = trimmedName.length > 0 && trimmedName.length <= 100;
+    const validRepeat =
+      repeat !== null && repeat >= 1 && repeat <= 5;
+    setNameError(validName ? null : "ボタン名を1〜100文字で入力してください");
+    setRepeatError(validRepeat ? null : "送信回数は1〜5で入力してください");
+    if (!validName || !validRepeat) {
       return;
     }
     if (!sessionId || !capture) {
@@ -197,11 +231,15 @@ export function IRLearnActionModal({
         input: {
           sessionId,
           captureId: capture.captureId,
-          name: values.name,
-          repeat: values.repeat,
+          name: trimmedName,
+          repeat: repeat as number,
         },
       });
-      message.success("赤外線ボタンを登録しました");
+      message.success(
+        relayMode
+          ? "赤外線ボタンを登録しました。押すと中継役のキューに保存されます"
+          : "赤外線ボタンを登録しました",
+      );
       reset();
       onClose();
     } catch (err) {
@@ -265,17 +303,28 @@ export function IRLearnActionModal({
             type="info"
             showIcon
             message="学習の手順"
-            description="1. タイムアウト時間を設定して「学習を開始」を押す。2. リモコンのボタンを赤外線受信機に向けて押す。3. 受信した信号に名前を付けて保存する。"
+            description={
+              relayMode
+                ? "中継モードです。1. 待ち時間（60秒推奨）を設定して「学習を開始」を押す。2. リモコンのボタンを赤外線受信機に向けて押す。3. 受信した信号に名前を付けて保存する。"
+                : "1. タイムアウト時間を設定して「学習を開始」を押す。2. リモコンのボタンを赤外線受信機に向けて押す。3. 受信した信号に名前を付けて保存する。"
+            }
           />
-          <Form form={form} layout="vertical">
-            <Form.Item
-              name="timeoutSeconds"
-              label="学習タイムアウト（秒）"
-              rules={[{ required: true, message: "タイムアウトを入力してください" }]}
-            >
-              <InputNumber min={5} max={120} style={{ width: 160 }} />
-            </Form.Item>
-          </Form>
+          <div>
+            <label htmlFor="ir-learn-timeout">学習タイムアウト（秒）</label>
+            <div style={{ marginTop: 4 }}>
+              <InputNumber
+                id="ir-learn-timeout"
+                min={5}
+                max={120}
+                value={timeoutSeconds}
+                onChange={(value) =>
+                  setTimeoutSeconds(typeof value === "number" ? value : null)
+                }
+                style={{ width: 160 }}
+              />
+            </div>
+            {timeoutError && <Text type="danger">{timeoutError}</Text>}
+          </div>
         </Space>
       )}
 
@@ -338,25 +387,36 @@ export function IRLearnActionModal({
               ]}
             />
           )}
-          <Form form={form} layout="vertical">
-            <Form.Item
-              name="name"
-              label="ボタン名"
-              rules={[
-                { required: true, message: "ボタン名を入力してください" },
-                { max: 100, message: "100文字以内で入力してください" },
-              ]}
-            >
-              <Input placeholder="例: 電源" />
-            </Form.Item>
-            <Form.Item
-              name="repeat"
-              label="送信回数 (repeat)"
-              rules={[{ required: true, message: "送信回数を入力してください" }]}
-            >
-              <InputNumber min={1} max={5} style={{ width: 160 }} />
-            </Form.Item>
-          </Form>
+          <div>
+            <label htmlFor="ir-learn-name">ボタン名</label>
+            <div style={{ marginTop: 4 }}>
+              <Input
+                id="ir-learn-name"
+                value={name}
+                placeholder="例: 電源"
+                maxLength={100}
+                status={nameError ? "error" : undefined}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </div>
+            {nameError && <Text type="danger">{nameError}</Text>}
+          </div>
+          <div>
+            <label htmlFor="ir-learn-repeat">送信回数 (repeat)</label>
+            <div style={{ marginTop: 4 }}>
+              <InputNumber
+                id="ir-learn-repeat"
+                min={1}
+                max={5}
+                value={repeat}
+                onChange={(value) =>
+                  setRepeat(typeof value === "number" ? value : null)
+                }
+                style={{ width: 160 }}
+              />
+            </div>
+            {repeatError && <Text type="danger">{repeatError}</Text>}
+          </div>
         </Space>
       )}
 
@@ -365,7 +425,12 @@ export function IRLearnActionModal({
           type="error"
           showIcon
           message="学習に失敗しました"
-          description={errorMessage ?? "タイムアウトまたは通信エラーが発生しました。"}
+          description={
+            (errorMessage ?? "タイムアウトまたは通信エラーが発生しました。") +
+            (relayMode
+              ? " home-relay が動いているか、家のESP32が学習モードに入れるか確認してください。"
+              : "")
+          }
         />
       )}
     </Modal>

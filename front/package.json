@@ -7,7 +7,7 @@
     "dev": "react-router dev",
     "start": "react-router-serve ./build/server/index.js",
     "typecheck": "react-router typegen && tsc",
-    "test": "node --import tsx --import ./app/test/dom.ts --test --no-warnings \"app/**/*.test.ts\" \"app/**/*.test.tsx\""
+    "test": "node --import tsx --import ./app/test/dom.ts --test --test-force-exit --no-warnings \"app/**/*.test.ts\" \"app/**/*.test.tsx\""
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
