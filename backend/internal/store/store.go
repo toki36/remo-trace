@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -55,5 +56,6 @@ type Store interface {
 	ClaimIRCommands(context.Context, string, int, time.Duration, time.Time) ([]domain.IRCommand, error)
 	// StartIRCommand marks that the relay is about to send the command.
 	StartIRCommand(context.Context, string, int, time.Time) error
-	CompleteIRCommand(context.Context, string, int, bool, string, time.Time) error
+	CompleteIRCommand(context.Context, string, int, bool, string, json.RawMessage, time.Time) error
+	IRCommandByID(context.Context, string) (domain.IRCommand, error)
 }

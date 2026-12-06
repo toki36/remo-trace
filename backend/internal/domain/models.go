@@ -118,14 +118,26 @@ const (
 	IRCommandDone       IRCommandStatus = "DONE"
 )
 
-// IRCommand は IR コントローラーに直接届かなかった赤外線命令。
-// Params は action の IR パラメータ（controllerId / signal / repeat）をそのまま保持する。
+type IRCommandType string
+
+const (
+	IRCommandSend        IRCommandType = "send"
+	IRCommandLearnStart  IRCommandType = "learn_start"
+	IRCommandLearnStatus IRCommandType = "learn_status"
+	IRCommandLearnStop   IRCommandType = "learn_stop"
+)
+
+// IRCommand は home-relay が処理する赤外線命令。
+// Params は send なら action の IR パラメータ、学習なら controllerId などを保持する。
 type IRCommand struct {
-	ID             string          `json:"id"`
-	ControllerID   string          `json:"controllerId"`
-	ActionID       string          `json:"actionId,omitempty"`
-	ActionName     string          `json:"actionName,omitempty"`
-	Params         json.RawMessage `json:"params"`
+	ID           string          `json:"id"`
+	Type         IRCommandType   `json:"type"`
+	ControllerID string          `json:"controllerId"`
+	ActionID     string          `json:"actionId,omitempty"`
+	ActionName   string          `json:"actionName,omitempty"`
+	Params       json.RawMessage `json:"params"`
+	// Result は学習命令の結果（ok/state/capture/message）。send では未使用。
+	Result         json.RawMessage `json:"result,omitempty"`
 	Status         IRCommandStatus `json:"status"`
 	Attempts       int             `json:"attempts"`
 	LeaseExpiresAt *time.Time      `json:"leaseExpiresAt,omitempty"`
