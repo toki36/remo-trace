@@ -308,10 +308,21 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		    lease_expires_at = $2,
 		    updated_at = $3
 		WHERE id IN (
-			SELECT id FROM ir_commands
-			WHERE controller_id = $1
-			  AND status = 'PENDING'
-			ORDER BY created_at, id
+			SELECT pending.id FROM ir_commands pending
+			WHERE pending.controller_id = $1
+			  AND pending.status = 'PENDING'
+			  -- 学習停止は、同じセッションの学習開始が実行完了するまで配信しない。
+			  -- 停止が先に消費されると、後から開始されて端末が学習のまま残り得る。
+			  AND NOT (
+			    pending.type = 'learn_stop'
+			    AND EXISTS (
+			      SELECT 1 FROM ir_commands start
+			      WHERE start.id = pending.action_id
+			        AND start.type = 'learn_start'
+			        AND start.status <> 'DONE'
+			    )
+			  )
+			ORDER BY pending.created_at, pending.id
 			LIMIT $4
 			FOR UPDATE SKIP LOCKED
 		)
