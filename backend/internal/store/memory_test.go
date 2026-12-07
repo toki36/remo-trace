@@ -551,6 +551,27 @@ func TestMemoryIRCommandTypeAndResult(t *testing.T) {
 	}
 }
 
+func TestMemoryIRCommandKeepsDetectedAt(t *testing.T) {
+	repository := NewMemory(SeedData{})
+	ctx := context.Background()
+	detectedAt := time.Now().UTC().Add(-500 * time.Millisecond)
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-detected",
+		ControllerID: "main-ir",
+		DetectedAt:   &detectedAt,
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 1, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].DetectedAt == nil || !claimed[0].DetectedAt.Equal(detectedAt) {
+		t.Fatalf("claimed = %+v, want detectedAt %v", claimed, detectedAt)
+	}
+}
+
 func TestMemoryLearningStopWaitsForLearningStart(t *testing.T) {
 	repository := NewMemory(SeedData{})
 	ctx := context.Background()

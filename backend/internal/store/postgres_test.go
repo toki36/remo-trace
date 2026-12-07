@@ -522,3 +522,31 @@ func TestPostgresLearningStopWaitsForLearningStart(t *testing.T) {
 		t.Fatalf("claimed = %+v, want the learning stop", afterStart)
 	}
 }
+
+func TestPostgresIRCommandKeepsDetectedAt(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	detectedAt := time.Now().UTC().Add(-500 * time.Millisecond)
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-detected-pg",
+		ControllerID: "main-ir",
+		DetectedAt:   &detectedAt,
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+	stored, err := repository.IRCommandByID(ctx, "ir-detected-pg")
+	if err != nil {
+		t.Fatalf("IRCommandByID() error = %v", err)
+	}
+	if stored.DetectedAt == nil || stored.DetectedAt.Sub(detectedAt).Abs() > time.Millisecond {
+		t.Fatalf("DetectedAt = %v, want %v", stored.DetectedAt, detectedAt)
+	}
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 1, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].DetectedAt == nil || claimed[0].DetectedAt.Sub(detectedAt).Abs() > time.Millisecond {
+		t.Fatalf("claimed = %+v, want detectedAt %v", claimed, detectedAt)
+	}
+}

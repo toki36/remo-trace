@@ -136,6 +136,9 @@ type IRCommand struct {
 	ActionID     string          `json:"actionId,omitempty"`
 	ActionName   string          `json:"actionName,omitempty"`
 	Params       json.RawMessage `json:"params"`
+	// DetectedAt は元になったジェスチャ検出の時刻（自動実行のみ）。
+	// 遅延の計測用で、送信の可否には使わない。
+	DetectedAt *time.Time `json:"detectedAt,omitempty"`
 	// Result は学習命令の結果（ok/state/capture/message）。send では未使用。
 	Result         json.RawMessage `json:"result,omitempty"`
 	Status         IRCommandStatus `json:"status"`

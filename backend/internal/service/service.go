@@ -117,8 +117,13 @@ func (s *Service) ProcessDetection(ctx context.Context, event domain.DetectionEv
 	}
 
 	log := *claim.Log
+	var detectedAt *time.Time
+	if !claim.Log.DetectedAt.IsZero() {
+		value := claim.Log.DetectedAt
+		detectedAt = &value
+	}
 	if s.relayIRAction(*claim.Action) {
-		if err := s.enqueueIRCommand(ctx, *claim.Action); err != nil {
+		if err := s.enqueueIRCommand(ctx, *claim.Action, detectedAt); err != nil {
 			log.Status = domain.LogFailed
 			log.ErrorMessage = err.Error()
 		} else {
@@ -160,7 +165,8 @@ func (s *Service) ExecuteAction(ctx context.Context, actionID string) (ExecuteRe
 	var executionErr error
 	if s.relayIRAction(action) {
 		// 中継役方式では、クラウドから直接送らず、常にキューへ保存する。
-		if err := s.enqueueIRCommand(ctx, action); err != nil {
+		// 手動実行には検出時刻が無いので、計測は保存時刻から始める。
+		if err := s.enqueueIRCommand(ctx, action, nil); err != nil {
 			log.Status = domain.LogFailed
 			log.ErrorMessage = err.Error()
 			result.Success = false
@@ -203,7 +209,7 @@ func (s *Service) enqueueIRCommandForRelay(ctx context.Context, action domain.Ac
 	if action.ProviderType != domain.ProviderESP32IR || !errors.Is(cause, executor.ErrIRUnavailable) {
 		return false
 	}
-	return s.enqueueIRCommand(ctx, action) == nil
+	return s.enqueueIRCommand(ctx, action, nil) == nil
 }
 
 // relayIRAction は、この action を home-relay のキューへ保存する構成か。
@@ -211,7 +217,7 @@ func (s *Service) relayIRAction(action domain.Action) bool {
 	return s.irRelayMode && action.ProviderType == domain.ProviderESP32IR
 }
 
-func (s *Service) enqueueIRCommand(ctx context.Context, action domain.Action) error {
+func (s *Service) enqueueIRCommand(ctx context.Context, action domain.Action, detectedAt *time.Time) error {
 	var params executor.IRParams
 	if err := json.Unmarshal(action.Params, &params); err != nil {
 		return fmt.Errorf("decode infrared action: %w", err)
@@ -226,6 +232,7 @@ func (s *Service) enqueueIRCommand(ctx context.Context, action domain.Action) er
 		ActionID:     action.ID,
 		ActionName:   action.Name,
 		Params:       action.Params,
+		DetectedAt:   detectedAt,
 	})
 	return err
 }

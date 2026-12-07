@@ -140,7 +140,13 @@ class HomeRelay:
             logger.warning("result queue is full; not claiming new commands")
             return 0
         limit = min(self._settings.claim_limit, free_slots)
-        commands = self._cloud.claim(self._settings.controller_id, limit)
+        commands = self._cloud.claim(
+            self._settings.controller_id, limit, self._settings.claim_wait_seconds
+        )
+        # claimToStart は「応答を受けてから送信開始まで」。保留中（ロング
+        # ポーリング）の待ちは backend 側の queueWaitMs に入るため、ここでは
+        # 応答受信後の時間だけを測る。
+        claimed_at = time.monotonic()
         executed = 0
         for command in commands:
             command_id = str(command.get("id") or "")
@@ -188,6 +194,7 @@ class HomeRelay:
             if not self._announce_start(command_id, attempt):
                 continue
 
+            send_started = time.monotonic()
             result: dict | None = None
             try:
                 if command_type == "send":
@@ -204,6 +211,7 @@ class HomeRelay:
                     result = {"ok": False, "state": "error", "message": error}
                 if command_type == "learn_start":
                     self._learning_active = False
+            send_finished = time.monotonic()
             self._remember(command_id)
             if success:
                 logger.info("executed command %s (%s)", command_id, command_type)
@@ -214,7 +222,20 @@ class HomeRelay:
                     command_type,
                     error,
                 )
+            report_started = time.monotonic()
             self._report(command_id, attempt, success, error, result)
+            report_finished = time.monotonic()
+            # 端末への送信時間（sendMs）と結果報告の初回試行（reportMs）を分ける。
+            # 報告は失敗時に後から再送されるため、再送待ちは reportMs に入れず、
+            # backend の reportDelayMs を見る。
+            logger.info(
+                "command timing %s attempt=%d claimToStartMs=%d sendMs=%d reportMs=%d",
+                command_id,
+                attempt,
+                int((send_started - claimed_at) * 1000),
+                int((send_finished - send_started) * 1000),
+                int((report_finished - report_started) * 1000),
+            )
             executed += 1
         return executed
 
