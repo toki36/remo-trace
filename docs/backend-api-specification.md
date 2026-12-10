@@ -120,13 +120,14 @@ http://localhost:5173
 | 対象 | 方式 | 送るもの | 認証が有効なときの失敗 |
 |---|---|---|---|
 | `/api/*`（`/api/auth/*`、`/api/healthz`、`/api/relay/*` を除く） | セッション Cookie | `remo_session`（`HttpOnly`、`SameSite=Lax`、HTTPS では `Secure`） | `401 login required` |
-| `/internal/detections`、`/internal/motions` | 共有鍵 | `X-API-Key: <INTERNAL_API_KEY>` | `401 invalid API key` |
+| `/internal/detections`、`/internal/motions` | 共有鍵。設定時だけ必須 | `X-API-Key: <INTERNAL_API_KEY>` | 欠落・不一致は `401 invalid API key` |
 | `/api/relay/ir/commands/*` | 中継トークン | `X-Relay-Token: <RELAY_TOKEN>` | 未設定は `503`、不一致は `401 invalid relay token` |
 
 - `ADMIN_PASSWORD` を設定すると画面ログインが必要になる。`POST /api/auth/login` にパスワードを送り、成功時に `Set-Cookie` でセッションを発行する。有効期間は `SESSION_TTL_HOURS`（既定12時間、1〜168）。
 - ログインの失敗が同じクライアントで5分間に5回、または全体で50回に達すると、`429 Too Many Requests` と `Retry-After`（秒）を返す。
 - `POST /api/auth/logout` は Cookie を消す。`GET /api/auth/me` は `authenticated` と `authEnabled` を返す。
-- 認証が無効な環境では `/api/*` は誰でも呼べ、`/api/auth/login` と `/api/auth/me` は `authenticated: true`、`authEnabled: false` を返す。
+- 画面セッションの対象（`/api/*` のうち `/api/auth/*`、`/api/healthz`、`/api/relay/*` を除く）は、`ADMIN_PASSWORD` が空ならログイン不要で誰でも呼べる。`/api/auth/login` と `/api/auth/me` は `authenticated: true`、`authEnabled: false` を返す。内部 API と中継 API は別の設定で制御し、画面セッションの有効・無効には左右されない。
+- 内部 API（`/internal/detections`、`/internal/motions`）は、`INTERNAL_API_KEY` を設定したときだけ `X-API-Key` が必須になる。未設定なら鍵なしで受け付ける。
 - `RELAY_TOKEN` が空の場合、中継 API は誤公開を避けるため常に `503` で無効になる。
 - セッション Cookie はブラウザだけが使い、`X-API-Key` / `X-Relay-Token` は家側の認識・中継役だけが使う。秘密の値は文書・リポジトリに書かない。
 
@@ -840,6 +841,7 @@ Content-Type: application/json
 | `200` | ログイン成功。認証が無効な環境では Cookie を発行せず `authenticated: true`、`authEnabled: false` |
 | `400` | 本文が不正 |
 | `401` | パスワードが違う |
+| `415` | 認証が有効で、`Content-Type` が `application/json` ではない（認証が無効なら本文を読まずに `200`） |
 | `429` | 失敗が多すぎる。`Retry-After` 秒だけ待つ |
 
 #### ログアウト
@@ -949,7 +951,7 @@ ACTION_COOLDOWN_SECONDS=5
 
 ### 6.4 家の中継役向けAPI
 
-`/api/relay/ir/commands/*` は家の中継役（home-relay）だけが使う。backend と中継役で同じ `RELAY_TOKEN` を設定し、各リクエストに `X-Relay-Token` を付ける。`RELAY_TOKEN` が未設定なら `503`、値が違えば `401` になる。本文は JSON で、`Content-Type: application/json` が必要。
+`/api/relay/ir/commands/*` は家の中継役（home-relay）だけが使う。backend と中継役で同じ `RELAY_TOKEN` を設定し、各リクエストに `X-Relay-Token` を付ける。`RELAY_TOKEN` が未設定なら `503`、値が違えば `401` になる。本文は JSON で、`Content-Type: application/json` が必要。無い、または JSON 以外なら `400` ではなく `415` を返す。
 
 #### コマンド取得
 
@@ -970,7 +972,7 @@ Content-Type: application/json
 | Field | 条件 |
 |---|---|
 | `controllerId` | 必須。赤外線コントローラーの ID |
-| `limit` | 1〜20。省略時は 5 |
+| `limit` | 0〜20。`0` または省略時は 5（`0` は「既定件数」の意味で、エラーにはならない） |
 | `waitSeconds` | 0〜25。省略時は 0（即返す）。1以上なら命令が来るまで、または期限まで保留する |
 
 レスポンス `200 OK`。取得した命令には 60 秒のリースが付き、`attempts` が世代になる。期限までに命令が無ければ `{"commands": []}` を返す。
@@ -984,7 +986,16 @@ Content-Type: application/json
       "controllerId": "main-ir",
       "actionId": "action-light-on",
       "actionName": "ライト オン",
-      "params": { "protocol": "NEC", "bits": 32, "code": "..." },
+      "params": {
+        "controllerId": "main-ir",
+        "signal": {
+          "protocol": "NEC",
+          "bits": 32,
+          "code": "0x20DF10EF",
+          "carrierHz": 38000
+        },
+        "repeat": 1
+      },
       "status": "IN_PROGRESS",
       "attempts": 1,
       "leaseExpiresAt": "2026-08-05T12:01:00Z",
@@ -996,6 +1007,14 @@ Content-Type: application/json
 ```
 
 `type` は `send`（赤外線送信）、`learn_start` / `learn_status` / `learn_stop`（赤外線学習）。既存の命令は `send` として扱う。
+
+`params` は命令の種類ごとに形が違う。中継役は `send` のときだけ `params.signal` と `params.repeat` を使い、学習では `params.controllerId` と（`learn_start` のみ）`params.timeoutSeconds` を使う。
+
+| `type` | `params` の形 |
+|---|---|
+| `send` | `{"controllerId": "...", "signal": {"protocol": "NEC", "bits": 32, "code": "0x...", "carrierHz": 38000}, "repeat": 1}` |
+| `learn_start` | `{"controllerId": "...", "timeoutSeconds": 30}` |
+| `learn_status` / `learn_stop` | `{"controllerId": "..."}` |
 
 #### 送信開始の通知
 

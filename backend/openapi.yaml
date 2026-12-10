@@ -2,16 +2,25 @@ openapi: 3.1.0
 info:
   title: Gesture Smart Home API
   version: 0.2.0
+  description: |
+    Authentication depends on environment variables.
+    - Browser operations under /api/* except /api/auth/*, /api/healthz, and /api/relay/* require the remo_session cookie when ADMIN_PASSWORD is set. Without a valid session they answer 401 login required. When ADMIN_PASSWORD is empty they are open.
+    - /internal/* requires X-API-Key only when INTERNAL_API_KEY is set. A missing or wrong key answers 401 invalid API key.
+    - /api/relay/* always requires X-Relay-Token. When RELAY_TOKEN is not configured it answers 503; a wrong token answers 401 invalid relay token.
 servers:
   - url: http://localhost:8080
+security:
+  - sessionCookie: []
 paths:
   /healthz:
     get:
+      security: []
       responses:
         "200":
           description: Healthy
   /api/healthz:
     get:
+      security: []
       summary: Health check for the frontend proxy
       description: Does not require a session.
       responses:
@@ -21,6 +30,7 @@ paths:
           description: Storage is unavailable
   /api/auth/login:
     post:
+      security: []
       summary: Start a browser session
       requestBody:
         required: true
@@ -40,6 +50,11 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "415":
+          description: Authentication is enabled and Content-Type is not application/json. When authentication is disabled the body is not read and the request succeeds.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "429":
           description: Too many failed attempts. Wait for Retry-After seconds.
           headers:
@@ -50,6 +65,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
   /api/auth/logout:
     post:
+      security: []
       summary: Clear the browser session
       responses:
         "200":
@@ -63,6 +79,7 @@ paths:
                   authenticated: { type: boolean, enum: [false] }
   /api/auth/me:
     get:
+      security: []
       summary: Read the current session state
       responses:
         "200":
@@ -87,6 +104,8 @@ paths:
           description: The event was processed or deduplicated
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /internal/motions:
     get:
       summary: List motions for the recognition worker
@@ -110,6 +129,8 @@ paths:
   /api/cameras:
     get:
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Camera list
           content:
@@ -124,6 +145,8 @@ paths:
   /api/motions:
     get:
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Motion list
           content:
@@ -151,11 +174,15 @@ paths:
               schema: { $ref: "#/components/schemas/Motion" }
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Motion not found
   /api/appliances:
     get:
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Appliance list
     post:
@@ -166,6 +193,8 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateAppliance"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "201":
           description: Created appliance
           content:
@@ -178,6 +207,8 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApplianceId"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Current appliance state
           content:
@@ -194,6 +225,8 @@ paths:
           name: applianceId
           schema: { type: string }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Action list
     post:
@@ -204,6 +237,8 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateAction"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "201":
           description: Created action
           content:
@@ -219,6 +254,8 @@ paths:
           required: true
           schema: { type: string }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "204":
           description: Action deleted
         "404":
@@ -231,6 +268,8 @@ paths:
           required: true
           schema: { type: string }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Manual execution result
           content:
@@ -249,6 +288,8 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApplianceId"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Infrared controller status
           content:
@@ -277,6 +318,8 @@ paths:
                   maximum: 120
                   description: Omit to use IR_LEARNING_TIMEOUT_SECONDS.
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Learning started
           content:
@@ -293,6 +336,8 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApplianceId"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Current learning state
           content:
@@ -313,6 +358,8 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/ConfirmIRLearning" }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "201":
           description: Learned action created
           content:
@@ -339,6 +386,8 @@ paths:
               properties:
                 sessionId: { type: string }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Learning stopped
           content:
@@ -357,6 +406,8 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApplianceId"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Test signal emitted
           content:
@@ -373,6 +424,8 @@ paths:
   /api/bindings:
     get:
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Binding list
     post:
@@ -384,6 +437,8 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateBinding"
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "201":
           description: Created or updated binding
           content:
@@ -404,6 +459,8 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/UpdateBinding" }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Updated binding
           content:
@@ -421,6 +478,8 @@ paths:
           required: true
           schema: { type: string }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "204":
           description: Binding deleted
         "404":
@@ -437,6 +496,8 @@ paths:
           description: A log id returned by this endpoint. Returns the logs older than that entry (the entry itself is excluded), newest first, limited by limit. An unknown id or one longer than 128 characters answers 400.
           schema: { type: string, maxLength: 128 }
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Action log list
         "400":
@@ -445,6 +506,8 @@ paths:
     get:
       summary: Stream newly persisted action logs
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "200":
           description: Server-sent event stream. Events use `log` with an ActionLog JSON payload.
           content:
@@ -478,6 +541,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "503":
           $ref: "#/components/responses/RelayUnavailable"
   /api/relay/ir/commands/{id}/start:
@@ -509,6 +574,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/RelayConflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "503":
           $ref: "#/components/responses/RelayUnavailable"
   /api/relay/ir/commands/{id}/result:
@@ -540,6 +607,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/RelayConflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "503":
           $ref: "#/components/responses/RelayUnavailable"
 components:
@@ -596,6 +665,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
       description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnsupportedMediaType:
+      description: Content-Type is not application/json
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -787,12 +861,26 @@ components:
         carrierHz: { type: integer, minimum: 30000, maximum: 60000 }
     IRParams:
       type: object
+      description: Send parameters. signal and repeat are nested under params; protocol, bits, code, and carrierHz belong inside signal.
       additionalProperties: false
       required: [controllerId, signal, repeat]
       properties:
         controllerId: { type: string }
         signal: { $ref: "#/components/schemas/IRSignal" }
         repeat: { type: integer, minimum: 1, maximum: 5 }
+    IRLearnStartParams:
+      type: object
+      additionalProperties: false
+      required: [controllerId, timeoutSeconds]
+      properties:
+        controllerId: { type: string }
+        timeoutSeconds: { type: integer, minimum: 5, maximum: 120, description: How long the controller stays in learning mode. }
+    IRLearnControlParams:
+      type: object
+      additionalProperties: false
+      required: [controllerId]
+      properties:
+        controllerId: { type: string }
     IRHealth:
       type: object
       required: [ok, controllerId, state, wifiConnected]
@@ -877,7 +965,12 @@ components:
       required: [controllerId]
       properties:
         controllerId: { type: string }
-        limit: { type: integer, minimum: 1, maximum: 20, default: 5 }
+        limit:
+          type: integer
+          minimum: 0
+          maximum: 20
+          default: 5
+          description: 0 is treated like omitting the field and returns the default 5. Values 1 to 20 are returned as requested.
         waitSeconds: { type: integer, minimum: 0, maximum: 25, default: 0 }
     StartIRCommand:
       type: object
@@ -905,7 +998,14 @@ components:
         actionId: { type: string }
         actionName: { type: string }
         params:
-          description: Command parameters (JSON)
+          description: |
+            Command parameters as stored in the queue. The shape depends on type.
+            send uses IRParams. learn_start uses controllerId and timeoutSeconds.
+            learn_status and learn_stop use only controllerId.
+          oneOf:
+            - $ref: "#/components/schemas/IRParams"
+            - $ref: "#/components/schemas/IRLearnStartParams"
+            - $ref: "#/components/schemas/IRLearnControlParams"
         detectedAt: { type: string, format: date-time }
         result:
           description: Learning result (JSON)
