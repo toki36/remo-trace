@@ -242,8 +242,9 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 | 計測 | fps（直近 2 秒のフレーム数）と最終更新時刻を表示する |
 | 映像待ち | 接続直後、または 3 秒以上新しいフレームが来ないときに「映像待ち」へ切り替える |
 | 再接続 | WebSocket が切れたら指数バックオフ（1 秒から最大 30 秒）で再接続する。最初のフレームが来たら待ち時間を戻す |
-| 利用できません | `POST /api/preview/token` が 401（未ログイン）または 503（ライブ表示が未設定、または画面ログインが無効な構成）を返したとき。自動再接続はしない |
-| 取得エラー | 401 はログイン画面へ移動する。503 は「ライブ表示を開始できません」と、API の `error` 文言を表示する |
+| 利用できません（503） | `POST /api/preview/token` が 503（ライブ表示が未設定、または画面ログインが無効な構成）を返したとき。自動再接続はしない |
+| 未ログイン（401） | 共通の `request` が `/login?next=<元のパス>` へ移動する。`useLivePreview` は `UnauthorizedError` に HTTP ステータスが無いため 401 を判別できず、遷移までの間は「再接続中」になる |
+| 取得エラー | 503 は「ライブ表示を開始できません」と、API の `error` 文言を表示する |
 
 バックエンド側の設定（`PREVIEW_WS_URL`、`INTERNAL_API_KEY`、認識サービスの公開）と配備手順は
 `docs/DEPLOY.md` §6.12 を参照する。
@@ -345,6 +346,8 @@ front/app/
 | `["bindings"]` | バインディング |
 | `["logs", limit]` | ログ（最新 `limit` 件） |
 
+`["session"]` だけは `queryKeys.ts` になく、`AppLayout.tsx` と `Header.tsx` が同じ文字列を直接指定している。
+
 ### 8.3 ミューテーション後の invalidate
 
 | 操作 | invalidate 対象（目安） |
@@ -392,8 +395,10 @@ front/app/
 | `CreateBindingRequest` | cameraId?, motionId, actionId |
 | `ExecuteActionResponse` | success, message? |
 | `BackendSnapshot` | 上記コレクションの一括 |
-| `SessionState` | authenticated, authEnabled? |
+| `SessionState` | authenticated, authEnabled?（`services/backendApiClient.ts` で定義） |
 | `PreviewToken` | token, url, expiresAt, ttlSeconds |
+
+`SessionState` は `types/backendApi.ts` ではなく `services/backendApiClient.ts` で定義している。
 
 詳細なリクエスト/レスポンス契約は `docs/backend-api-specification.md` および `backend/openapi.yaml` を正とする。
 
