@@ -149,7 +149,7 @@ class RecognitionWorker:
 
                 if self._preview is not None:
                     self._preview.state.update_landmarks(
-                        landmarks, sequence=frame.sequence
+                        landmarks, sequence=frame.sequence, video_frame=frame
                     )
 
                 for detection in self._engine.update(landmarks):

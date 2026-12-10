@@ -43,6 +43,28 @@ def _wait_until(predicate, timeout: float = 3.0) -> bool:
     return False
 
 
+def _recognize_latest(hub, source, *, hands: int = 0):
+    """模擬の認識結果: 取り込み済みの最新フレームを認識済みにする。"""
+    frame = source.read_latest()
+    assert frame is not None
+    hub.state.update_landmarks(
+        LandmarkFrame(
+            captured_at=datetime.now(timezone.utc),
+            pose={},
+            hands=tuple(
+                HandObservation(
+                    handedness="Left",
+                    landmarks=tuple(Landmark(0.3, 0.4) for _ in range(21)),
+                )
+                for _ in range(hands)
+            ),
+        ),
+        sequence=frame.sequence,
+        video_frame=frame,
+    )
+    return frame
+
+
 def _fixture(*, encoder=None):
     calls: list[bytes] = []
 
@@ -112,26 +134,30 @@ def test_preview_does_not_encode_without_viewers(preview_source) -> None:
 
 def test_preview_streams_frame_and_landmarks(preview_source) -> None:
     source, hub, calls = preview_source
-    hub.state.update_landmarks(
-        LandmarkFrame(
-            captured_at=datetime.now(timezone.utc),
-            pose={},
-            hands=(
-                HandObservation(
-                    handedness="Right",
-                    landmarks=tuple(Landmark(0.1, 0.2) for _ in range(21)),
-                ),
-            ),
-        ),
-        sequence=1,
-    )
-    hub.state.update_detection("POSE_RIGHT_HAND_UP", 0.93, sequence=1)
-
     with connect(
         f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
     ) as ingest:
         ingest.send(JPEG)
         assert _wait_until(lambda: source.read_latest() is not None)
+        received = source.read_latest()
+        assert received is not None
+        hub.state.update_landmarks(
+            LandmarkFrame(
+                captured_at=datetime.now(timezone.utc),
+                pose={},
+                hands=(
+                    HandObservation(
+                        handedness="Right",
+                        landmarks=tuple(Landmark(0.1, 0.2) for _ in range(21)),
+                    ),
+                ),
+            ),
+            sequence=received.sequence,
+            video_frame=received,
+        )
+        hub.state.update_detection(
+            "POSE_RIGHT_HAND_UP", 0.93, sequence=received.sequence
+        )
 
     with connect(
         f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}",
@@ -180,6 +206,7 @@ def test_encode_preview_jpeg_resizes_to_max_width() -> None:
 
 
 def test_preview_hides_landmarks_from_another_frame() -> None:
+    from gesture_recognition.domain.models import CapturedFrame
     from gesture_recognition.preview import PreviewState
 
     state = PreviewState()
@@ -193,41 +220,53 @@ def test_preview_hides_landmarks_from_another_frame() -> None:
             ),
         ),
     )
-    state.update_landmarks(frame, sequence=1)
+    state.update_landmarks(
+        frame,
+        sequence=1,
+        video_frame=CapturedFrame(JPEG, datetime.now(timezone.utc), 1),
+    )
     state.update_detection("POSE_RIGHT_HAND_UP", 0.93, sequence=1)
 
-    stale_hands, motion = state.snapshot(2)
-    assert stale_hands == [], "別フレームの骨格を新しい映像に重ねない"
+    paired = state.recognized_frame(0)
+    assert paired is not None
+    video, hands, motion = paired
+    assert video.sequence == 1
+    assert len(hands) == 1
     assert motion is not None and motion["seq"] == 1
 
-    fresh_hands, _ = state.snapshot(1)
-    assert len(fresh_hands) == 1
+    # 骨格だけが次のフレームへ進み、その映像がまだ無い場合は重ねない。
+    state.update_landmarks(frame, sequence=2)
+    stale = state.recognized_frame(0)
+    assert stale is not None
+    assert stale[1] == [], "別フレームの骨格を新しい映像に重ねない"
 
 
-def test_preview_does_not_reuse_old_landmarks_when_recognition_lags(
+def test_preview_pairs_landmarks_with_the_recognized_frame_when_it_lags(
     preview_source,
 ) -> None:
     source, hub, _ = preview_source
-    hub.state.update_landmarks(
-        LandmarkFrame(
-            captured_at=datetime.now(timezone.utc),
-            pose={},
-            hands=(
-                HandObservation(
-                    handedness="Left",
-                    landmarks=tuple(Landmark(0.3, 0.4) for _ in range(21)),
-                ),
-            ),
-        ),
-        sequence=1,
-    )
-
     with connect(
         f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
     ) as ingest:
-        # 骨格はフレーム1のもの。認識が遅れて、配信はフレーム2を指す。
+        # フレーム1は認識済み。認識が1枚遅れて、取り込みだけフレーム2へ進む。
         ingest.send(JPEG)
         assert _wait_until(lambda: source.read_latest() is not None)
+        first = source.read_latest()
+        assert first is not None
+        hub.state.update_landmarks(
+            LandmarkFrame(
+                captured_at=datetime.now(timezone.utc),
+                pose={},
+                hands=(
+                    HandObservation(
+                        handedness="Left",
+                        landmarks=tuple(Landmark(0.3, 0.4) for _ in range(21)),
+                    ),
+                ),
+            ),
+            sequence=first.sequence,
+            video_frame=first,
+        )
         ingest.send(JPEG)
         assert _wait_until(
             lambda: source.read_latest() is not None
@@ -239,13 +278,16 @@ def test_preview_does_not_reuse_old_landmarks_when_recognition_lags(
             subprotocols=[PREVIEW_SUBPROTOCOL, _token()],
             open_timeout=3,
         ) as viewer:
+            # 最新の受信フレーム(2)ではなく、認識済みのフレーム(1)を骨格と組で配信する。
             message = json.loads(viewer.recv(timeout=5))
             assert message["type"] == "meta"
-            assert message["seq"] == 2
-            assert message["hands"] == [], "古いフレームの骨格を重ねない"
+            assert message["seq"] == first.sequence
+            assert len(message["hands"]) == 1, "認識が遅れても骨格を表示する"
             viewer.recv(timeout=5)  # 画像
 
             # 認識が追いついたら、そのフレームの骨格を付ける。
+            second = source.read_latest()
+            assert second is not None
             hub.state.update_landmarks(
                 LandmarkFrame(
                     captured_at=datetime.now(timezone.utc),
@@ -257,14 +299,14 @@ def test_preview_does_not_reuse_old_landmarks_when_recognition_lags(
                         ),
                     ),
                 ),
-                sequence=3,
+                sequence=second.sequence,
+                video_frame=second,
             )
-            ingest.send(JPEG)
             while True:
                 message = json.loads(viewer.recv(timeout=5))
                 if message["type"] != "meta":
                     continue
-                if message["seq"] == 3:
+                if message["seq"] == second.sequence:
                     break
                 viewer.recv(timeout=5)
             assert len(message["hands"]) == 1
@@ -277,6 +319,7 @@ def test_ingest_and_preview_stay_open_at_the_same_time(preview_source) -> None:
     ) as ingest:
         ingest.send(JPEG)
         assert _wait_until(lambda: source.read_latest() is not None)
+        _recognize_latest(hub, source)
 
         with connect(
             f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}",
@@ -290,6 +333,7 @@ def test_ingest_and_preview_stay_open_at_the_same_time(preview_source) -> None:
             # 視聴中も取り込みは開いたまま。新しいフレームが届く。
             ingest.send(JPEG)
             assert _wait_until(lambda: source.read_latest().sequence == 2)
+            _recognize_latest(hub, source)
             message = json.loads(viewer.recv(timeout=5))
             while message["type"] != "meta":
                 message = json.loads(viewer.recv(timeout=5))
@@ -299,4 +343,5 @@ def test_ingest_and_preview_stay_open_at_the_same_time(preview_source) -> None:
         # 視聴が終わっても取り込みは続く。
         ingest.send(JPEG)
         assert _wait_until(lambda: source.read_latest().sequence == 3)
+        _recognize_latest(hub, source)
     assert calls, "同時接続中にフレームを配信していない"

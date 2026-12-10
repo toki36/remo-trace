@@ -414,8 +414,10 @@ class FakePreviewState:
         self.landmarks = []
         self.detections = []
 
-    def update_landmarks(self, frame: LandmarkFrame, *, sequence=None) -> None:
-        self.landmarks.append((frame, sequence))
+    def update_landmarks(
+        self, frame: LandmarkFrame, *, sequence=None, video_frame=None
+    ) -> None:
+        self.landmarks.append((frame, sequence, video_frame))
 
     def update_detection(
         self, motion_code, confidence, detected_at, *, sequence=None
@@ -443,4 +445,7 @@ def test_worker_updates_preview_with_landmarks_and_accepted_detection() -> None:
     worker.run(stop)
 
     assert preview.state.landmarks, "landmarks were not published to the preview"
+    published = preview.state.landmarks[0]
+    assert published[2] is not None, "the recognized JPEG was not paired with landmarks"
+    assert published[2].sequence == published[1], "the pair must be from the same frame"
     assert [item[0] for item in preview.state.detections] == ["ACCEPTED"]

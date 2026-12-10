@@ -27,17 +27,14 @@ function percent(confidence: number): string {
 }
 
 export function LivePage() {
-  const { status, message, meta, frameUrl, fps, lastFrameAt } = useLivePreview();
+  const { status, message, frame, fps, lastFrameAt } = useLivePreview();
   const { data: motions = [] } = useMotions();
   const imageRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
-  const metaRef = useRef<PreviewMetaMessage | null>(meta);
 
-  metaRef.current = meta;
-
-  // 受け取った JPEG を下の canvas に描く。骨格は別の canvas に重ねる。
+  // JPEG と骨格を組のまま受ける。画像を描けた時点で同じ組の骨格を描く。
   useEffect(() => {
-    if (!frameUrl) return;
+    if (!frame) return;
     let cancelled = false;
     const image = new Image();
     image.onload = () => {
@@ -47,24 +44,15 @@ export function LivePage() {
       canvas.width = image.naturalWidth;
       canvas.height = image.naturalHeight;
       canvas.getContext("2d")?.drawImage(image, 0, 0);
-      drawOverlay(overlayRef.current, canvas.width, canvas.height, metaRef.current);
+      drawOverlay(overlayRef.current, canvas.width, canvas.height, frame.meta);
     };
-    image.src = frameUrl;
+    image.src = frame.url;
     return () => {
       cancelled = true;
     };
-  }, [frameUrl]);
+  }, [frame]);
 
-  useEffect(() => {
-    const base = imageRef.current;
-    drawOverlay(
-      overlayRef.current,
-      base?.width ?? meta?.width ?? 0,
-      base?.height ?? meta?.height ?? 0,
-      meta,
-    );
-  }, [meta]);
-
+  const meta = frame?.meta ?? null;
   const motion = meta?.motion ?? null;
   const motionName =
     motions.find((candidate) => candidate.code === motion?.code)?.name ??
@@ -149,7 +137,7 @@ export function LivePage() {
               pointerEvents: "none",
             }}
           />
-          {!frameUrl && status !== "error" && (
+          {!frame && status !== "error" && (
             <div
               style={{
                 position: "absolute",

@@ -158,9 +158,12 @@ resource "google_cloud_run_v2_service" "backend" {
       # ライブプレビュー（#311）。ブラウザは認識サービスの /preview へ直接つなぐ。
       # recognition の URL は backend より後に決まるため、ここでは tfvars の値だけを
       # 渡す。deploy workflow は認識の配備後に同じ env を更新する。
+      # 認識サービス自体が無効（recognition_enabled=false）なら URL も渡さない。
       dynamic "env" {
         for_each = (
-          trimspace(var.preview_ws_url) != "" && var.recognition_allow_unauthenticated
+          var.recognition_enabled
+          && var.recognition_allow_unauthenticated
+          && trimspace(var.preview_ws_url) != ""
           ? [trimspace(var.preview_ws_url)]
           : []
         )
