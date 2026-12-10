@@ -295,7 +295,7 @@ home-relay
 - [ ] 画面ログイン、赤外線のテスト（Tuya 経由）を確認する
 - [ ] **モーションのオン/オフ（#310）**: Motions 画面で1件オフにし、PC-A の認識が最大30秒（`MOTION_SETTINGS_REFRESH_SECONDS` の既定は30秒）でそのモーションを判定しなくなることを確認する。オフの間は操作ログにも出ないこと。確認後に元へ戻し、判定とログが戻ることも見る
 - [ ] **Live 表示（#311 / #316）**: Live を開き、状態が「ライブ」で、映像・骨格・判定名・信頼度・fps が出ることを確認する。`home-camera` を止めると「映像待ち」になり、再開すると戻ること
-  - 「利用できません」のときは `docs/DEPLOY.md` §6.12 を見る。backend の `PREVIEW_WS_URL` が設定されているか、GitHub vars の `RECOGNITION_ENABLED` と `RECOGNITION_ALLOW_UNAUTHENTICATED` が `true` か（認識が有効かつ公開）を確認する
+  - 「利用できません」のときは `docs/DEPLOY.md` §6.13 を見る。backend の `PREVIEW_WS_URL` が設定されているか、GitHub vars の `RECOGNITION_ENABLED` と `RECOGNITION_ALLOW_UNAUTHENTICATED` が `true` か（認識が有効かつ公開）を確認する
 - [ ] PC-B のローカル認識（モデル・カメラ）も起動できることを確認する
 - [ ] 掲示文と、映像を保存しないことの確認状況を確認する（[security-cloud-recognition.md](./security-cloud-recognition.md) §8。未確認の項目は掲示に反映する）
 - [ ] モーションのオン/オフと Live の確認（#310 / #311 / #316）は、この追記を書いた時点では**文書だけ**。実機・実クラウドでは**未確認**で、前日と当日の確認で実際に確かめる
