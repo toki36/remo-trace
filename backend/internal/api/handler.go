@@ -61,6 +61,8 @@ func NewWithAuth(repository store.Store, appService *service.Service, logger *sl
 
 	e.GET("/healthz", h.health)
 	e.POST("/internal/detections", h.detection, h.requireInternalAPIKey)
+	// 認識（PC-A）が有効なモーションを取得する。画面セッションは使わない。
+	e.GET("/internal/motions", h.internalMotions, h.requireInternalAPIKey)
 
 	api := e.Group("/api")
 	api.GET("/healthz", h.health)
@@ -71,6 +73,7 @@ func NewWithAuth(repository store.Store, appService *service.Service, logger *sl
 	secured := api.Group("", h.requireSession)
 	secured.GET("/cameras", h.cameras)
 	secured.GET("/motions", h.motions)
+	secured.PATCH("/motions/:id", h.updateMotion)
 	secured.GET("/appliances", h.appliances)
 	secured.POST("/appliances", h.createAppliance)
 	secured.GET("/appliances/:id/state", h.applianceState)
@@ -139,6 +142,48 @@ func (h *Handler) motions(c echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusOK, map[string]any{"motions": items})
+}
+
+type motionSetting struct {
+	Code      string `json:"code"`
+	IsEnabled bool   `json:"isEnabled"`
+}
+
+// internalMotions returns every motion and whether recognition should judge it.
+// The recognition worker polls this with the shared internal API key.
+func (h *Handler) internalMotions(c echo.Context) error {
+	items, err := h.store.ListMotions(c.Request().Context())
+	if err != nil {
+		return err
+	}
+	settings := make([]motionSetting, 0, len(items))
+	for _, item := range items {
+		settings = append(settings, motionSetting{Code: item.Code, IsEnabled: item.IsEnabled})
+	}
+	return c.JSON(http.StatusOK, map[string]any{"motions": settings})
+}
+
+type updateMotionRequest struct {
+	IsEnabled *bool `json:"isEnabled"`
+}
+
+func (h *Handler) updateMotion(c echo.Context) error {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
+	}
+	var input updateMotionRequest
+	if err := bindStrict(c, &input); err != nil {
+		return err
+	}
+	if input.IsEnabled == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "isEnabled is required")
+	}
+	item, err := h.store.UpdateMotionEnabled(c.Request().Context(), id, *input.IsEnabled)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, item)
 }
 
 func (h *Handler) appliances(c echo.Context) error {

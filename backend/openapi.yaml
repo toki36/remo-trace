@@ -25,6 +25,24 @@ paths:
           description: The event was processed or deduplicated
         "400":
           $ref: "#/components/responses/BadRequest"
+  /internal/motions:
+    get:
+      summary: List motions for the recognition worker
+      description: Requires the shared internal key in X-API-Key when INTERNAL_API_KEY is set. Returns every motion and whether recognition should judge it.
+      responses:
+        "200":
+          description: Motion settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [motions]
+                properties:
+                  motions:
+                    type: array
+                    items: { $ref: "#/components/schemas/MotionSetting" }
+        "401":
+          description: Invalid or missing API key
   /api/cameras:
     get:
       responses:
@@ -53,6 +71,24 @@ paths:
                   motions:
                     type: array
                     items: { $ref: "#/components/schemas/Motion" }
+    patch:
+      summary: Enable or disable a motion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMotionEnabled"
+      responses:
+        "200":
+          description: Updated motion
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Motion" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: Motion not found
   /api/appliances:
     get:
       responses:
@@ -415,12 +451,27 @@ components:
         createdAt: { type: string, format: date-time }
     Motion:
       type: object
-      required: [id, code, name, description]
+      required: [id, code, name, description, isEnabled]
       properties:
         id: { type: string }
         code: { type: string }
         name: { type: string }
         description: { type: string }
+        isEnabled:
+          type: boolean
+          description: When false, recognition does not judge or send this motion.
+    MotionSetting:
+      type: object
+      required: [code, isEnabled]
+      properties:
+        code: { type: string }
+        isEnabled: { type: boolean }
+    UpdateMotionEnabled:
+      type: object
+      additionalProperties: false
+      required: [isEnabled]
+      properties:
+        isEnabled: { type: boolean }
     Appliance:
       type: object
       required: [id, name, category, controlProvider, createdAt]

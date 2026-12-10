@@ -805,3 +805,60 @@ func TestRelayIRCompleteLogsReportDelayNotDeviceTime(t *testing.T) {
 		t.Fatalf("result log = %s, must not report device send time", output)
 	}
 }
+
+func TestMotionsEndpointExposesAndUpdatesEnabledFlag(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	logHub := events.NewLogHub()
+	t.Cleanup(logHub.Close)
+	server := New(repository, service.New(repository, executor.NewRegistry(&recordingExecutor{}), 0, logHub), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"*"}, logHub)
+
+	response := performRequest(server, http.MethodGet, "/api/motions", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/motions = %d %s", response.Code, response.Body.String())
+	}
+	var list struct {
+		Motions []domain.Motion `json:"motions"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode motions: %v", err)
+	}
+	enabled := map[string]bool{}
+	for _, motion := range list.Motions {
+		enabled[motion.Code] = motion.IsEnabled
+	}
+	if !enabled["POSE_RIGHT_HAND_UP"] || enabled["MOTION_CLAP"] {
+		t.Fatalf("default isEnabled = %+v, want POSE_RIGHT_HAND_UP true and MOTION_CLAP false", enabled)
+	}
+
+	response = performRequest(server, http.MethodPatch, "/api/motions/motion-clap", `{"isEnabled":true}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("PATCH = %d %s", response.Code, response.Body.String())
+	}
+	var updated domain.Motion
+	if err := json.Unmarshal(response.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode patched motion: %v", err)
+	}
+	if updated.ID != "motion-clap" || !updated.IsEnabled {
+		t.Fatalf("patched motion = %+v, want enabled motion-clap", updated)
+	}
+
+	response = performRequest(server, http.MethodGet, "/api/motions", "")
+	if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode motions after patch: %v", err)
+	}
+	for _, motion := range list.Motions {
+		if motion.Code == "MOTION_CLAP" && !motion.IsEnabled {
+			t.Fatal("MOTION_CLAP is still disabled after PATCH")
+		}
+	}
+
+	if response := performRequest(server, http.MethodPatch, "/api/motions/missing", `{"isEnabled":true}`); response.Code != http.StatusNotFound {
+		t.Fatalf("missing motion PATCH = %d %s, want 404", response.Code, response.Body.String())
+	}
+	if response := performRequest(server, http.MethodPatch, "/api/motions/motion-clap", `{"isEnabled":"yes"}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid isEnabled PATCH = %d %s, want 400", response.Code, response.Body.String())
+	}
+	if response := performRequest(server, http.MethodPatch, "/api/motions/motion-clap", `{}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("missing isEnabled PATCH = %d %s, want 400", response.Code, response.Body.String())
+	}
+}

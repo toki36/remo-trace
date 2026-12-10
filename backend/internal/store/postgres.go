@@ -123,7 +123,7 @@ func (p *Postgres) ListCameras(ctx context.Context) ([]domain.Camera, error) {
 }
 
 func (p *Postgres) ListMotions(ctx context.Context) ([]domain.Motion, error) {
-	rows, err := p.pool.Query(ctx, `SELECT id, code, name, description FROM motions ORDER BY id`)
+	rows, err := p.pool.Query(ctx, `SELECT id, code, name, description, is_enabled FROM motions ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -131,12 +131,28 @@ func (p *Postgres) ListMotions(ctx context.Context) ([]domain.Motion, error) {
 	items := []domain.Motion{}
 	for rows.Next() {
 		var item domain.Motion
-		if err := rows.Scan(&item.ID, &item.Code, &item.Name, &item.Description); err != nil {
+		if err := rows.Scan(&item.ID, &item.Code, &item.Name, &item.Description, &item.IsEnabled); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+func (p *Postgres) UpdateMotionEnabled(ctx context.Context, id string, isEnabled bool) (domain.Motion, error) {
+	var item domain.Motion
+	err := p.pool.QueryRow(ctx, `
+		UPDATE motions SET is_enabled = $2
+		WHERE id = $1
+		RETURNING id, code, name, description, is_enabled`,
+		id, isEnabled).Scan(&item.ID, &item.Code, &item.Name, &item.Description, &item.IsEnabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Motion{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.Motion{}, mapPostgresError(err)
+	}
+	return item, nil
 }
 
 func (p *Postgres) ListAppliances(ctx context.Context) ([]domain.Appliance, error) {
