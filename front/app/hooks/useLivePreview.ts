@@ -6,13 +6,19 @@
  * - 受信は最新フレームだけを残し、古い画像 URL は解放する
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { createPreviewToken } from "~/services/backendApiClient";
 import type { PreviewMetaMessage, PreviewToken } from "~/types/backendApi";
 import { nextReconnectDelay, parsePreviewMessage, previewProtocols } from "~/lib/livePreview";
 
-export type LiveStatus = "connecting" | "live" | "waiting" | "retrying" | "error";
+export type LiveStatus =
+  | "connecting"
+  | "live"
+  | "waiting"
+  | "retrying"
+  | "error"
+  | "blocked";
 
 /** JPEG とそのフレームの骨格メタデータの組。画像を描いた時点で骨格も描く。 */
 export interface LiveFrame {
@@ -28,6 +34,11 @@ export interface LivePreviewState {
   lastFrameAt: number | null;
 }
 
+export interface LivePreview extends LivePreviewState {
+  /** 手動の再接続。視聴枠が埋まっていたり、自動再接続を止めたあとに使う。 */
+  reconnect: () => void;
+}
+
 const INITIAL: LivePreviewState = {
   status: "connecting",
   message: null,
@@ -38,6 +49,10 @@ const INITIAL: LivePreviewState = {
 
 const STALE_AFTER_MS = 3_000;
 const FPS_WINDOW_MS = 2_000;
+/** フレームを1枚も受け取れない接続の連続失敗。これを超えたら自動再接続を止める。 */
+const FAILURE_LIMIT = 3;
+const BLOCKED_MESSAGE =
+  "接続できませんでした。視聴枠（同時4人）が埋まっている可能性があります。他のタブや端末のライブ表示を閉じてから「再接続」を押してください。";
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -52,14 +67,18 @@ function httpStatus(error: unknown): number | undefined {
   return undefined;
 }
 
-export function useLivePreview(): LivePreviewState {
+export function useLivePreview(): LivePreview {
   const [state, setState] = useState<LivePreviewState>(INITIAL);
+  const reconnectRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     let disposed = false;
     let socket: WebSocket | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    // フレームを1枚も受け取れないまま切れた接続の連続回数。フレームが届けば戻す。
+    let failures = 0;
+    let receivedFrame = false;
     let objectUrl: string | null = null;
     let pendingMeta: PreviewMetaMessage | null = null;
     let lastFrameAt = 0;
@@ -77,6 +96,22 @@ export function useLivePreview(): LivePreviewState {
       retryTimer = setTimeout(() => {
         void connect();
       }, nextReconnectDelay(attempt));
+    };
+
+    const blockAfterFailures = (): boolean => {
+      if (!disposed && failures >= FAILURE_LIMIT) {
+        update({ status: "blocked", message: BLOCKED_MESSAGE });
+        return true;
+      }
+      return false;
+    };
+
+    // フレームを受け取れない接続の失敗。続けて失敗したら自動再接続を止める。
+    const failWithoutFrame = (message: string) => {
+      if (disposed) return;
+      failures += 1;
+      if (blockAfterFailures()) return;
+      scheduleReconnect(message);
     };
 
     const handleText = (raw: string) => {
@@ -113,6 +148,7 @@ export function useLivePreview(): LivePreviewState {
 
     const connect = async () => {
       if (disposed) return;
+      receivedFrame = false;
       update({ status: "connecting", message: null });
       let token: PreviewToken;
       try {
@@ -123,7 +159,7 @@ export function useLivePreview(): LivePreviewState {
           update({ status: "error", message: errorMessage(error) });
           return;
         }
-        scheduleReconnect("プレビューに接続できません。再接続します");
+        failWithoutFrame("プレビューに接続できません。再接続します");
         return;
       }
       if (disposed) return;
@@ -132,7 +168,7 @@ export function useLivePreview(): LivePreviewState {
       try {
         nextSocket = new WebSocket(token.url, previewProtocols(token.token));
       } catch {
-        scheduleReconnect("プレビューに接続できません。再接続します");
+        failWithoutFrame("プレビューに接続できません。再接続します");
         return;
       }
       socket = nextSocket;
@@ -147,20 +183,46 @@ export function useLivePreview(): LivePreviewState {
         if (typeof event.data === "string") {
           handleText(event.data);
         } else if (event.data instanceof Blob) {
-          // 最初のフレームが届いてからバックオフを戻す（開いてすぐ切れる場合に
-          // 再接続を連打しない）。
+          // 最初のフレームが届いてからバックオフと連続失敗の回数を戻す
+          // （開いてすぐ切れる場合に再接続を連打しない）。
           attempt = 0;
+          failures = 0;
+          receivedFrame = true;
           handleFrame(event.data);
         }
       };
       nextSocket.onclose = () => {
+        if (disposed) return;
+        // 手動の再接続で置き換えた古い接続の close は数えない。
+        if (socket !== nextSocket) return;
         socket = null;
-        scheduleReconnect("接続が切れました。再接続します");
+        if (receivedFrame) {
+          failures = 0;
+          scheduleReconnect("接続が切れました。再接続します");
+          return;
+        }
+        failWithoutFrame("接続が切れました。再接続します");
       };
       nextSocket.onerror = () => {
         // 続けて onclose が来るので、ここでは何もしない。
       };
     };
+
+    const reconnect = () => {
+      if (disposed) return;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      // 古い接続は閉じる。socket を先に外し、その onclose は数えない。
+      const stale = socket;
+      socket = null;
+      stale?.close();
+      attempt = 0;
+      failures = 0;
+      void connect();
+    };
+    reconnectRef.current = reconnect;
 
     void connect();
 
@@ -183,5 +245,5 @@ export function useLivePreview(): LivePreviewState {
     };
   }, []);
 
-  return state;
+  return { ...state, reconnect: () => reconnectRef.current() };
 }

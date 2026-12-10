@@ -60,6 +60,10 @@ env:
   RECOGNITION_CPU: ${{ vars.RECOGNITION_CPU || '2' }}
   RECOGNITION_MEMORY: ${{ vars.RECOGNITION_MEMORY || '4Gi' }}
   RECOGNITION_TIMEOUT_SECONDS: ${{ vars.RECOGNITION_TIMEOUT_SECONDS || '3600' }}
+  # ライブ表示の調整（#339）。空なら認識アプリの既定（fps 5・視聴者 4）を使い、
+  # 認識サービスの env から外す。値は Validate recognition settings で検証する。
+  PREVIEW_MAX_FPS: ${{ vars.PREVIEW_MAX_FPS }}
+  PREVIEW_MAX_VIEWERS: ${{ vars.PREVIEW_MAX_VIEWERS }}
   BACKEND_MIN_INSTANCES: ${{ vars.BACKEND_MIN_INSTANCES || '0' }}
   BACKEND_MAX_INSTANCES: ${{ vars.BACKEND_MAX_INSTANCES || '3' }}
   IR_RELAY_MODE: ${{ vars.IR_RELAY_MODE || 'true' }}
@@ -127,6 +131,19 @@ jobs:
           if (( 10#${RECOGNITION_TIMEOUT_SECONDS} < 1 || 10#${RECOGNITION_TIMEOUT_SECONDS} > 3600 )); then
             echo "::error::RECOGNITION_TIMEOUT_SECONDS must be between 1 and 3600"
             exit 1
+          fi
+          # ライブ表示の調整値（#339）。空はアプリ既定（5・4）に任せる。
+          if [ -n "${PREVIEW_MAX_FPS}" ]; then
+            if ! [[ "${PREVIEW_MAX_FPS}" =~ ^[0-9]{1,2}$ ]] || (( 10#${PREVIEW_MAX_FPS} < 1 || 10#${PREVIEW_MAX_FPS} > 10 )); then
+              echo "::error::PREVIEW_MAX_FPS must be an integer between 1 and 10"
+              exit 1
+            fi
+          fi
+          if [ -n "${PREVIEW_MAX_VIEWERS}" ]; then
+            if ! [[ "${PREVIEW_MAX_VIEWERS}" =~ ^[0-9]{1,2}$ ]] || (( 10#${PREVIEW_MAX_VIEWERS} < 1 || 10#${PREVIEW_MAX_VIEWERS} > 16 )); then
+              echo "::error::PREVIEW_MAX_VIEWERS must be an integer between 1 and 16"
+              exit 1
+            fi
           fi
 
       - name: Authenticate to Google Cloud (Workload Identity Federation)
@@ -346,6 +363,23 @@ jobs:
             preview_enabled=true
           fi
           env_vars="${env_vars},PREVIEW_ENABLED=${preview_enabled}"
+          # ライブ表示の fps・視聴上限（#339）。未設定なら認識の env から外し、
+          # アプリ既定（fps 5・視聴者 4）に戻す（PREVIEW_WS_URL と同じ考え方）。
+          remove_env_vars=""
+          if [ -n "${PREVIEW_MAX_FPS}" ]; then
+            env_vars="${env_vars},PREVIEW_MAX_FPS=${PREVIEW_MAX_FPS}"
+          else
+            remove_env_vars="PREVIEW_MAX_FPS"
+          fi
+          if [ -n "${PREVIEW_MAX_VIEWERS}" ]; then
+            env_vars="${env_vars},PREVIEW_MAX_VIEWERS=${PREVIEW_MAX_VIEWERS}"
+          else
+            remove_env_vars="${remove_env_vars:+${remove_env_vars},}PREVIEW_MAX_VIEWERS"
+          fi
+          remove_env_args=()
+          if [ -n "${remove_env_vars}" ]; then
+            remove_env_args=(--remove-env-vars "${remove_env_vars}")
+          fi
           secret_vars="GO_API_KEY=internal-api-key:latest"
           remove_secret_args=()
           if [ "${RECOGNITION_ALLOW_LEGACY_KEY}" = "true" ]; then
@@ -371,6 +405,7 @@ jobs:
             --update-secrets "${secret_vars}" \
             "${remove_secret_args[@]}" \
             --update-env-vars "${env_vars}" \
+            "${remove_env_args[@]}" \
             --timeout "${RECOGNITION_TIMEOUT_SECONDS}" \
             --concurrency 6 \
             --min-instances 0 \
