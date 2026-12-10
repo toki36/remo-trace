@@ -131,6 +131,7 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | `GET` | `/healthz` | ヘルスチェック |
 | `GET` | `/api/healthz` | 画面用のヘルスチェック（認証不要、front のプロキシ経由） |
 | `POST` | `/internal/detections` | Pythonから認識イベントを受信 |
+| `GET` | `/internal/motions` | 認識用のモーション有効設定（`X-API-Key`） |
 | `GET` | `/api/cameras` | カメラ一覧 |
 | `GET` | `/api/motions` | モーション一覧 |
 | `GET` / `POST` | `/api/appliances` | 家電一覧・追加 |
@@ -152,6 +153,11 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | `POST` | `/api/auth/login` | 画面ログイン（パスワード） |
 | `POST` | `/api/auth/logout` | ログアウト |
 | `GET` | `/api/auth/me` | ログイン状態 |
+| `POST` | `/api/relay/ir/commands/claim` | 中継役が赤外線コマンドを取得（`X-Relay-Token`） |
+| `POST` | `/api/relay/ir/commands/:id/start` | 中継役が送信開始を通知 |
+| `POST` | `/api/relay/ir/commands/:id/result` | 中継役が実行結果を報告 |
+
+`backend/openapi.yaml` が API 仕様の正で、認証・中継 API も含みます。
 
 リストAPIのレスポンスはフロントの既存型に合わせて `{ "cameras": [...] }` のような包み形式です。作成APIは作成したオブジェクトを直接返します。`Appliance.controlProvider` と `Action.providerType` は `"TUYA" | "ESP32_IR"`。既存のprovider未指定デバイス作成は後方互換のためTuyaとして扱います。
 
@@ -163,7 +169,8 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 |---|---|
 | `/healthz`・`/api/healthz` | 認証なし（監視・起動プローブ用） |
 | `/internal/detections`・`/internal/motions` | `INTERNAL_API_KEY` を設定した場合だけ `X-API-Key` ヘッダーを要求 |
-| `/api/*`（`/api/auth/*` を除く） | ログイン済みのセッション Cookie を要求。無ければ 401 |
+| `/api/*`（`/api/auth/*`・`/api/relay/*` を除く） | ログイン済みのセッション Cookie を要求。無ければ 401 |
+| `/api/relay/ir/commands/*` | `RELAY_TOKEN` を `X-Relay-Token` で要求。未設定なら 503、不一致は 401 |
 | `POST /api/auth/login` | `{"password": "..."}` を受け付け、HMAC 署名付き Cookie を発行 |
 | `POST /api/auth/logout` | Cookie を削除 |
 | `GET /api/auth/me` | `{"authenticated": bool, "authEnabled": bool}` |

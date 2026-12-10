@@ -10,10 +10,11 @@
 
 ## 1. 概要
 
-このバックエンドは、以下の2種類のAPIを提供する。
+このバックエンドは、以下の3種類のAPIを提供する。
 
-- `/api/*`: フロントエンドが家電、アクション、モーションとの紐付け、操作ログを管理するREST API
-- `/internal/*`: Python認識サービスからモーション認識結果を受け取る内部API
+- `/api/*`: フロントエンドが家電、アクション、モーションとの紐付け、操作ログを管理するREST API（認証を有効にした場合はセッション Cookie）
+- `/internal/*`: Python認識サービスからモーション認識結果を受け取り、有効なモーションを返す内部API（`X-API-Key`）
+- `/api/relay/*`: 家の中継役が赤外線コマンドを取得・報告するAPI（`X-Relay-Token`）
 
 ESP32赤外線連携の詳細は、利用者別の次の文書を正とする。
 
@@ -114,7 +115,20 @@ http://localhost:5173
 
 ### 3.4 認証
 
-現在は認証なし。同一LAN内でのデモ運用を前提とする。
+認証は環境変数で有効になる。ローカル開発では既定で無効（`ADMIN_PASSWORD` 未設定）。
+
+| 対象 | 方式 | 送るもの | 認証が有効なときの失敗 |
+|---|---|---|---|
+| `/api/*`（`/api/auth/*`、`/api/healthz`、`/api/relay/*` を除く） | セッション Cookie | `remo_session`（`HttpOnly`、`SameSite=Lax`、HTTPS では `Secure`） | `401 login required` |
+| `/internal/detections`、`/internal/motions` | 共有鍵 | `X-API-Key: <INTERNAL_API_KEY>` | `401 invalid API key` |
+| `/api/relay/ir/commands/*` | 中継トークン | `X-Relay-Token: <RELAY_TOKEN>` | 未設定は `503`、不一致は `401 invalid relay token` |
+
+- `ADMIN_PASSWORD` を設定すると画面ログインが必要になる。`POST /api/auth/login` にパスワードを送り、成功時に `Set-Cookie` でセッションを発行する。有効期間は `SESSION_TTL_HOURS`（既定12時間、1〜168）。
+- ログインの失敗が同じクライアントで5分間に5回、または全体で50回に達すると、`429 Too Many Requests` と `Retry-After`（秒）を返す。
+- `POST /api/auth/logout` は Cookie を消す。`GET /api/auth/me` は `authenticated` と `authEnabled` を返す。
+- 認証が無効な環境では `/api/*` は誰でも呼べ、`/api/auth/login` と `/api/auth/me` は `authenticated: true`、`authEnabled: false` を返す。
+- `RELAY_TOKEN` が空の場合、中継 API は誤公開を避けるため常に `503` で無効になる。
+- セッション Cookie はブラウザだけが使い、`X-API-Key` / `X-Relay-Token` は家側の認識・中継役だけが使う。秘密の値は文書・リポジトリに書かない。
 
 ### 3.5 エラーレスポンス
 
@@ -143,7 +157,14 @@ http://localhost:5173
 | Method | Path | 用途 | 主な利用者 |
 |---|---|---|---|
 | `GET` | `/healthz` | ヘルスチェック | 全コンポーネント |
+| `GET` | `/api/healthz` | 画面用ヘルスチェック（認証不要） | フロント |
+| `POST` | `/api/auth/login` | 画面ログイン | フロント |
+| `POST` | `/api/auth/logout` | ログアウト | フロント |
+| `GET` | `/api/auth/me` | ログイン状態 | フロント |
 | `POST` | `/internal/detections` | モーション認識結果の受信 | Python |
+| `POST` | `/api/relay/ir/commands/claim` | 赤外線コマンドの取得（中継役） | home-relay |
+| `POST` | `/api/relay/ir/commands/:id/start` | 送信開始の通知（中継役） | home-relay |
+| `POST` | `/api/relay/ir/commands/:id/result` | 実行結果の報告（中継役） | home-relay |
 | `GET` | `/api/cameras` | カメラ一覧 | フロント |
 | `GET` | `/internal/motions` | 認識用のモーション有効設定 | Python |
 | `GET` | `/api/motions` | モーション一覧 | フロント |
@@ -790,6 +811,60 @@ data: {"id":"log-...","status":"SUCCESS", ...}
 切断時はクライアントが再接続し、`GET /api/logs` で状態を再同期する。バックエンドを
 複数プロセスで運用する場合は、プロセス間ブローカーまたは PostgreSQL の通知機構が必要。
 
+### 5.14 認証API
+
+#### ログイン
+
+```http
+POST /api/auth/login
+Content-Type: application/json
+```
+
+```json
+{
+  "password": "画面のパスワード"
+}
+```
+
+成功時は `200 OK` と `Set-Cookie: remo_session=...`（`HttpOnly`、`SameSite=Lax`）を返す。
+
+```json
+{
+  "authenticated": true,
+  "authEnabled": true
+}
+```
+
+| Status | 意味 |
+|---|---|
+| `200` | ログイン成功。認証が無効な環境では Cookie を発行せず `authenticated: true`、`authEnabled: false` |
+| `400` | 本文が不正 |
+| `401` | パスワードが違う |
+| `429` | 失敗が多すぎる。`Retry-After` 秒だけ待つ |
+
+#### ログアウト
+
+```http
+POST /api/auth/logout
+```
+
+Cookie を削除し、`200 OK` で `{"authenticated": false}` を返す。本文は不要。
+
+#### ログイン状態
+
+```http
+GET /api/auth/me
+```
+
+```json
+{
+  "authenticated": true,
+  "authEnabled": true
+}
+```
+
+セッションが無い、または期限切れなら `authenticated: false` を返す（`401` にはしない）。
+
 ## 6. Python認識サービス向けAPI
 
 フロントエンドから通常使用する必要はない。
@@ -872,6 +947,91 @@ ACTION_COOLDOWN_SECONDS=5
 
 クールダウンはモーション紐付け単位で管理される。
 
+### 6.4 家の中継役向けAPI
+
+`/api/relay/ir/commands/*` は家の中継役（home-relay）だけが使う。backend と中継役で同じ `RELAY_TOKEN` を設定し、各リクエストに `X-Relay-Token` を付ける。`RELAY_TOKEN` が未設定なら `503`、値が違えば `401` になる。本文は JSON で、`Content-Type: application/json` が必要。
+
+#### コマンド取得
+
+```http
+POST /api/relay/ir/commands/claim
+X-Relay-Token: <RELAY_TOKEN>
+Content-Type: application/json
+```
+
+```json
+{
+  "controllerId": "main-ir",
+  "limit": 5,
+  "waitSeconds": 20
+}
+```
+
+| Field | 条件 |
+|---|---|
+| `controllerId` | 必須。赤外線コントローラーの ID |
+| `limit` | 1〜20。省略時は 5 |
+| `waitSeconds` | 0〜25。省略時は 0（即返す）。1以上なら命令が来るまで、または期限まで保留する |
+
+レスポンス `200 OK`。取得した命令には 60 秒のリースが付き、`attempts` が世代になる。期限までに命令が無ければ `{"commands": []}` を返す。
+
+```json
+{
+  "commands": [
+    {
+      "id": "ir-command-...",
+      "type": "send",
+      "controllerId": "main-ir",
+      "actionId": "action-light-on",
+      "actionName": "ライト オン",
+      "params": { "protocol": "NEC", "bits": 32, "code": "..." },
+      "status": "IN_PROGRESS",
+      "attempts": 1,
+      "leaseExpiresAt": "2026-08-05T12:01:00Z",
+      "createdAt": "2026-08-05T12:00:00Z",
+      "updatedAt": "2026-08-05T12:00:00Z"
+    }
+  ]
+}
+```
+
+`type` は `send`（赤外線送信）、`learn_start` / `learn_status` / `learn_stop`（赤外線学習）。既存の命令は `send` として扱う。
+
+#### 送信開始の通知
+
+```http
+POST /api/relay/ir/commands/{id}/start
+X-Relay-Token: <RELAY_TOKEN>
+Content-Type: application/json
+```
+
+```json
+{ "attempt": 1 }
+```
+
+送信直前に呼ぶ。`200 OK` で `{"ok": true}`。`attempt` が古い、または状態が進んでいる場合は `409`、命令が無ければ `404`。
+
+#### 実行結果の報告
+
+```http
+POST /api/relay/ir/commands/{id}/result
+X-Relay-Token: <RELAY_TOKEN>
+Content-Type: application/json
+```
+
+```json
+{
+  "attempt": 1,
+  "success": true,
+  "error": "",
+  "result": { "ok": true, "state": "captured" }
+}
+```
+
+`200 OK` で `{"ok": true}`。`success` は必須、`result` は JSON なら任意（学習コマンドの結果など）。古い世代の結果や再送は `409`、命令が無ければ `404`。
+
+結果を返せないままリースが切れた命令は、送信前（`start` 未通知）なら再取得でき、送信後なら結果不明として閉じて再送しない。中継役は同じ命令を二重に送らない。
+
 ## 7. ヘルスチェック
 
 ```http
@@ -912,9 +1072,8 @@ GET /healthz
 - アクションの編集・削除
 - ログのページネーション、期間・ステータス絞り込み
 - 複数バックエンドプロセス間のリアルタイム通知連携
-- API認証・認可
 
-フロント側では、これらの操作ボタンを現時点で表示しないか、未実装として扱う。
+フロント側では、これらの操作ボタンを現時点で表示しないか、未実装として扱う。API の認証（画面セッション、`X-API-Key`、`X-Relay-Token`）は実装済みで、§3.4 を参照する。
 
 ## 10. 実装上の注意
 

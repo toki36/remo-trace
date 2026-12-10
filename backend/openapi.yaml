@@ -10,10 +10,72 @@ paths:
       responses:
         "200":
           description: Healthy
+  /api/healthz:
+    get:
+      summary: Health check for the frontend proxy
+      description: Does not require a session.
+      responses:
+        "200":
+          description: Healthy
+        "503":
+          description: Storage is unavailable
+  /api/auth/login:
+    post:
+      summary: Start a browser session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Login accepted. When authentication is disabled no cookie is set and authEnabled is false.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionState" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: Too many failed attempts. Wait for Retry-After seconds.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /api/auth/logout:
+    post:
+      summary: Clear the browser session
+      responses:
+        "200":
+          description: The session cookie was cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authenticated]
+                properties:
+                  authenticated: { type: boolean, enum: [false] }
+  /api/auth/me:
+    get:
+      summary: Read the current session state
+      responses:
+        "200":
+          description: Session state. authenticated is false when the cookie is missing or expired.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionState" }
   /internal/detections:
     post:
       summary: Receive a motion detection event
-      description: camera_id identifies the recognition source/room and never implies a target device. The backend executes only an explicitly configured binding.
+      description: camera_id identifies the recognition source/room and never implies a target device. The backend executes only an explicitly configured binding. Requires X-API-Key when INTERNAL_API_KEY is set.
+      security:
+        - internalAPIKey: []
       requestBody:
         required: true
         content:
@@ -29,6 +91,8 @@ paths:
     get:
       summary: List motions for the recognition worker
       description: Requires the shared internal key in X-API-Key when INTERNAL_API_KEY is set. Returns every motion and whether recognition should judge it.
+      security:
+        - internalAPIKey: []
       responses:
         "200":
           description: Motion settings
@@ -387,7 +451,114 @@ paths:
             text/event-stream:
               schema:
                 type: string
+  /api/relay/ir/commands/claim:
+    post:
+      summary: Claim infrared commands for the home relay
+      description: Requires RELAY_TOKEN in X-Relay-Token. A claimed command gets a 60 second lease and an attempt generation.
+      security:
+        - relayToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClaimIRCommands" }
+      responses:
+        "200":
+          description: Claimed commands. Empty when the optional wait expires.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [commands]
+                properties:
+                  commands:
+                    type: array
+                    items: { $ref: "#/components/schemas/IRCommand" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/RelayUnavailable"
+  /api/relay/ir/commands/{id}/start:
+    post:
+      summary: Tell the backend that the relay is about to send a command
+      security:
+        - relayToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StartIRCommand" }
+      responses:
+        "200":
+          description: Start recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RelayOK" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayConflict"
+        "503":
+          $ref: "#/components/responses/RelayUnavailable"
+  /api/relay/ir/commands/{id}/result:
+    post:
+      summary: Report the result of a claimed command
+      security:
+        - relayToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompleteIRCommand" }
+      responses:
+        "200":
+          description: Result recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RelayOK" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayConflict"
+        "503":
+          $ref: "#/components/responses/RelayUnavailable"
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: remo_session
+      description: Browser session cookie issued by POST /api/auth/login.
+    internalAPIKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Shared key for /internal/* when INTERNAL_API_KEY is set.
+    relayToken:
+      type: apiKey
+      in: header
+      name: X-Relay-Token
+      description: Shared token for /api/relay/*. The relay API returns 503 when RELAY_TOKEN is not configured.
   parameters:
     ApplianceId:
       in: path
@@ -420,6 +591,21 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     ServiceUnavailable:
       description: Infrared controller is not configured or is unavailable
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RelayConflict:
+      description: The command attempt is stale or the command is already finished
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RelayUnavailable:
+      description: RELAY_TOKEN is not configured, so the relay API is disabled
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -673,3 +859,65 @@ components:
           description: Optional registered camera ID retained for future use.
         motionId: { type: string }
         actionId: { type: string }
+    SessionState:
+      type: object
+      required: [authenticated, authEnabled]
+      properties:
+        authenticated: { type: boolean }
+        authEnabled: { type: boolean }
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password: { type: string, minLength: 1 }
+    ClaimIRCommands:
+      type: object
+      additionalProperties: false
+      required: [controllerId]
+      properties:
+        controllerId: { type: string }
+        limit: { type: integer, minimum: 1, maximum: 20, default: 5 }
+        waitSeconds: { type: integer, minimum: 0, maximum: 25, default: 0 }
+    StartIRCommand:
+      type: object
+      additionalProperties: false
+      required: [attempt]
+      properties:
+        attempt: { type: integer, minimum: 1 }
+    CompleteIRCommand:
+      type: object
+      additionalProperties: false
+      required: [attempt, success]
+      properties:
+        attempt: { type: integer, minimum: 1 }
+        success: { type: boolean }
+        error: { type: string }
+        result:
+          description: Optional JSON result for learning commands.
+    IRCommand:
+      type: object
+      required: [id, type, controllerId, status, attempts, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [send, learn_start, learn_status, learn_stop] }
+        controllerId: { type: string }
+        actionId: { type: string }
+        actionName: { type: string }
+        params:
+          description: Command parameters (JSON)
+        detectedAt: { type: string, format: date-time }
+        result:
+          description: Learning result (JSON)
+        status: { type: string, enum: [PENDING, IN_PROGRESS, DONE] }
+        attempts: { type: integer, minimum: 1 }
+        leaseExpiresAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time }
+        error: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    RelayOK:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, enum: [true] }
