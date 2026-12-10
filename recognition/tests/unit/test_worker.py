@@ -414,11 +414,13 @@ class FakePreviewState:
         self.landmarks = []
         self.detections = []
 
-    def update_landmarks(self, frame: LandmarkFrame) -> None:
-        self.landmarks.append(frame)
+    def update_landmarks(self, frame: LandmarkFrame, *, sequence=None) -> None:
+        self.landmarks.append((frame, sequence))
 
-    def update_detection(self, motion_code, confidence, detected_at) -> None:
-        self.detections.append((motion_code, confidence, detected_at))
+    def update_detection(
+        self, motion_code, confidence, detected_at, *, sequence=None
+    ) -> None:
+        self.detections.append((motion_code, confidence, detected_at, sequence))
 
 
 class FakePreview:

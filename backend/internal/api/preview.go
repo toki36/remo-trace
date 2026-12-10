@@ -21,6 +21,11 @@ func (h *Handler) previewToken(c echo.Context) error {
 	if h.auth.PreviewURL == "" || h.auth.InternalAPIKey == "" {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "live preview is not configured")
 	}
+	// 視聴トークンはログイン済みの利用者にだけ発行する。認証が無効な構成
+	// （ADMIN_PASSWORD が空）では requireSession が通過するため、ここで止める。
+	if !h.auth.Enabled() {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "live preview requires login")
+	}
 	token, expires := mintPreviewToken(h.auth.InternalAPIKey, time.Now(), previewTokenTTL)
 	return c.JSON(http.StatusOK, map[string]any{
 		"token":      token,

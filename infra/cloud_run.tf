@@ -159,7 +159,11 @@ resource "google_cloud_run_v2_service" "backend" {
       # recognition の URL は backend より後に決まるため、ここでは tfvars の値だけを
       # 渡す。deploy workflow は認識の配備後に同じ env を更新する。
       dynamic "env" {
-        for_each = trimspace(var.preview_ws_url) != "" ? [trimspace(var.preview_ws_url)] : []
+        for_each = (
+          trimspace(var.preview_ws_url) != "" && var.recognition_allow_unauthenticated
+          ? [trimspace(var.preview_ws_url)]
+          : []
+        )
         content {
           name  = "PREVIEW_WS_URL"
           value = env.value
@@ -286,8 +290,11 @@ resource "google_cloud_run_v2_service" "recognition" {
       max_instance_count = 1
     }
 
-    # 1 インスタンス 1 接続。2 本目はアプリ側でも 429 にする（#189）。
-    max_instance_request_concurrency = 1
+    # WebSocket は接続中もリクエスト枠を 1 つ占有する。カメラ中継の
+    # /ws/frames（1 本）とライブプレビューの /preview（最大 4 人）が同じ
+    # インスタンスで動けるよう 6 にする（#311）。取り込みの 1 本制限は
+    # アプリ側で維持し、2 本目は 429 にする（#189）。
+    max_instance_request_concurrency = 6
 
     # HMAC トークンの kid 一覧（JSON）。秘密はファイルとしてマウントし、
     # アプリが起動中に読み直せるようにする（security §2.1）。
@@ -370,7 +377,7 @@ resource "google_cloud_run_v2_service" "recognition" {
       # 再配信する。鍵は backend と同じ internal-api-key（GO_API_KEY）で検証する。
       env {
         name  = "PREVIEW_ENABLED"
-        value = "true"
+        value = var.recognition_allow_unauthenticated ? "true" : "false"
       }
 
       env {

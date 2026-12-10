@@ -88,9 +88,12 @@ class PreviewState:
     def __init__(self) -> None:
         self._lock = Lock()
         self._hands: list[dict[str, Any]] = []
+        self._hands_sequence: int | None = None
         self._motion: dict[str, Any] | None = None
 
-    def update_landmarks(self, frame: LandmarkFrame) -> None:
+    def update_landmarks(
+        self, frame: LandmarkFrame, *, sequence: int | None = None
+    ) -> None:
         hands = [
             {
                 "handedness": hand.handedness,
@@ -103,12 +106,15 @@ class PreviewState:
         ]
         with self._lock:
             self._hands = hands
+            self._hands_sequence = sequence
 
     def update_detection(
         self,
         motion_code: str,
         confidence: float,
         detected_at: datetime | None = None,
+        *,
+        sequence: int | None = None,
     ) -> None:
         timestamp = detected_at or datetime.now(timezone.utc)
         with self._lock:
@@ -116,11 +122,25 @@ class PreviewState:
                 "code": motion_code,
                 "confidence": round(confidence, 3),
                 "detectedAt": timestamp.astimezone(timezone.utc).isoformat(),
+                "seq": sequence,
             }
 
-    def snapshot(self) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    def snapshot(
+        self, sequence: int | None = None
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Return landmarks only for ``sequence``.
+
+        認識が取り込みに遅れているとき、古いフレームの骨格を新しい映像に
+        重ねないよう、番号が一致しない骨格は空にする。判定名は直近の結果を
+        表示し続ける（検出は毎フレーム出るものではない）。
+        """
         with self._lock:
-            return list(self._hands), None if self._motion is None else dict(self._motion)
+            hands = (
+                list(self._hands)
+                if sequence is None or self._hands_sequence == sequence
+                else []
+            )
+            return hands, None if self._motion is None else dict(self._motion)
 
 
 class PreviewHub:
@@ -263,7 +283,7 @@ class PreviewHub:
         except Exception as exc:  # noqa: BLE001 - 1 枚の失敗で配信を止めない
             logger.warning("preview frame could not be encoded error=%s", exc)
             return
-        hands, motion = self.state.snapshot()
+        hands, motion = self.state.snapshot(frame.sequence)
         meta = json.dumps(
             {
                 "type": "meta",

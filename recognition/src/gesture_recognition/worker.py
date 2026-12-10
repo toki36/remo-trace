@@ -148,7 +148,9 @@ class RecognitionWorker:
                     continue
 
                 if self._preview is not None:
-                    self._preview.state.update_landmarks(landmarks)
+                    self._preview.state.update_landmarks(
+                        landmarks, sequence=frame.sequence
+                    )
 
                 for detection in self._engine.update(landmarks):
                     if detection.confidence < self._detection_min_confidence:
@@ -168,6 +170,7 @@ class RecognitionWorker:
                             detection.motion_code,
                             detection.confidence,
                             landmarks.captured_at,
+                            sequence=frame.sequence,
                         )
                     event = DetectionEvent.create(
                         camera_id=self.camera_id,

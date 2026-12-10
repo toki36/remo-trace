@@ -1063,14 +1063,15 @@ backend も同様。
 
 **Deploy app が行うこと**（追加の変数は不要）:
 
-1. 認識サービスに `PREVIEW_ENABLED=true` を渡す。
-2. 認識の配備後、backend に `PREVIEW_WS_URL=wss://<認識の URL>/preview` を設定する。
-3. `RECOGNITION_ENABLED=false` にしたときは、backend から `PREVIEW_WS_URL` を外す（`/live` は「利用できません」）。
+1. 認識サービスに `PREVIEW_ENABLED` を渡す（公開のときだけ `true`）。Cloud Run の同時リクエストは 6 にする（WebSocket の取り込み 1 本 + 視聴 4 人 + 予備）。
+2. 認識が公開（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）のときだけ、配備後に backend へ `PREVIEW_WS_URL=wss://<認識の URL>/preview` を設定する。
+3. 認識を無効にしたとき、または非公開に戻したときは、backend から `PREVIEW_WS_URL` を外す（`/live` は「利用できません」、トークン要求は 503）。
 
 **使うための条件**:
 
 - `RECOGNITION_ENABLED=true` と `RECOGNITION_ALLOW_UNAUTHENTICATED=true`。ブラウザが認識サービスへ直接つなぐため、認識が公開されている必要がある。守りはアプリ層の 60 秒トークン（セッション必須）で行う。
 - 鍵は新しい Secret を増やさない。backend が `INTERNAL_API_KEY`、認識が `GO_API_KEY`（同じ値）で HMAC を検証する。
+- backend は `ADMIN_PASSWORD` が空だと、`PREVIEW_WS_URL` を設定しても起動しない（セッションなしで視聴トークンを発行しないため）。
 
 **Terraform だけで apply する場合**: backend の Cloud Run URL を先に作る必要があり、backend → recognition の参照は循環する。`infra/terraform.tfvars` の `preview_ws_url` に `wss://<認識の URL>/preview` を入れて apply するか、Deploy app を1回実行して設定する（tfvars が空のまま Terraform を apply すると、Deploy app が入れた値は消える）。
 
@@ -1085,7 +1086,7 @@ backend も同様。
 
 | 症状 | 確認すること |
 |---|---|
-| `/live` が「利用できません」 | backend の `PREVIEW_WS_URL` が設定されているか（`gcloud run services describe <backend> --format='value(spec.template.spec.containers[0].env)'`）。`RECOGNITION_ENABLED=true` で Deploy app を実行したか |
+| `/live` が「利用できません」 | backend の `PREVIEW_WS_URL` が設定されているか（`gcloud run services describe <backend> --format='value(spec.template.spec.containers[0].env)'`）。`RECOGNITION_ENABLED=true` と `RECOGNITION_ALLOW_UNAUTHENTICATED=true` で Deploy app を実行したか |
 | 「接続中」のまま、または 401 | 認識の URL が `wss://` か、ブラウザから認識サービスへ到達できるか（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）。PC の時計が大きくずれていないか |
 | 映像は出るが骨格が出ない | カメラに手が写っているか。`/live` の判定表示は、しきい値を超えて実際に送信した判定だけを出す |
 | 映像待ちが続く | 家のカメラ中継が認識へ接続しているか（設計 §3.3 の切り分け） |

@@ -37,12 +37,33 @@ func TestPreviewTokenIsDisabledWithoutConfiguration(t *testing.T) {
 	}
 }
 
-func TestPreviewTokenIsIssuedWhenConfigured(t *testing.T) {
+func TestPreviewTokenIsDisabledWhenLoginIsDisabled(t *testing.T) {
+	// 認証を無効にしたままプレビューを公開すると、誰でも視聴できる。
+	// requireSession は通過するため、ハンドラで 503 にする。
 	server := newAuthTestServer(t, AuthOptions{
 		InternalAPIKey: "shared-key",
 		PreviewURL:     testPreviewURL,
 	})
 	response := doRequest(t, server.Client(), http.MethodPost, server.URL+"/api/preview/token", "", nil)
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", response.StatusCode)
+	}
+	if body := readBody(t, response); !strings.Contains(body, "live preview requires login") {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestPreviewTokenIsIssuedWhenConfigured(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{
+		Password:       "correct horse",
+		SessionSecret:  "0123456789abcdef",
+		SessionTTL:     time.Hour,
+		InternalAPIKey: "shared-key",
+		PreviewURL:     testPreviewURL,
+	})
+	client := server.Client()
+	cookies := loginForPreviewTest(t, client, server.URL)
+	response := doRequest(t, client, http.MethodPost, server.URL+"/api/preview/token", "", cookies)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.StatusCode, readBody(t, response))
 	}
@@ -110,4 +131,20 @@ func TestMintPreviewTokenRejectsTampering(t *testing.T) {
 	if previewSignature("another-key", payload) == parts[2] {
 		t.Fatal("another key produced the same signature")
 	}
+}
+
+// loginForPreviewTest は画面ログインを行い、セッション Cookie をヘッダーで返す。
+func loginForPreviewTest(t *testing.T, client *http.Client, baseURL string) map[string]string {
+	t.Helper()
+	response := doRequest(t, client, http.MethodPost, baseURL+"/api/auth/login", `{"password":"correct horse"}`, nil)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d", response.StatusCode)
+	}
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == sessionCookieName {
+			return map[string]string{"Cookie": cookie.Name + "=" + cookie.Value}
+		}
+	}
+	t.Fatal("session cookie was not set")
+	return nil
 }

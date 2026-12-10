@@ -184,6 +184,11 @@ func Load() (Config, error) {
 		if cfg.Auth.InternalAPIKey == "" {
 			return Config{}, errors.New("INTERNAL_API_KEY is required when PREVIEW_WS_URL is set")
 		}
+		// ライブプレビューはセッション必須。認証を無効にしたまま公開すると、
+		// 誰でも視聴トークンを取れてしまうため起動しない。
+		if cfg.Auth.Password == "" {
+			return Config{}, errors.New("ADMIN_PASSWORD is required when PREVIEW_WS_URL is set")
+		}
 	}
 
 	if !cfg.Tuya.DryRun && (cfg.Tuya.AccessID == "" || cfg.Tuya.SecretKey == "") {

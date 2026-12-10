@@ -197,6 +197,8 @@ export interface PreviewMotion {
   code: string;
   confidence: number;
   detectedAt: string;
+  /** 判定の元になったフレーム番号（古い骨格を重ねないための目印）。 */
+  seq?: number;
 }
 
 /** 1 フレーム分の骨格と判定（画像の直前に届く）。 */

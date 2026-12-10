@@ -122,9 +122,10 @@ def test_preview_streams_frame_and_landmarks(preview_source) -> None:
                     landmarks=tuple(Landmark(0.1, 0.2) for _ in range(21)),
                 ),
             ),
-        )
+        ),
+        sequence=1,
     )
-    hub.state.update_detection("POSE_RIGHT_HAND_UP", 0.93)
+    hub.state.update_detection("POSE_RIGHT_HAND_UP", 0.93, sequence=1)
 
     with connect(
         f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
@@ -176,3 +177,126 @@ def test_encode_preview_jpeg_resizes_to_max_width() -> None:
     assert data.startswith(b"\xff\xd8")
     assert width == 640
     assert height == 240
+
+
+def test_preview_hides_landmarks_from_another_frame() -> None:
+    from gesture_recognition.preview import PreviewState
+
+    state = PreviewState()
+    frame = LandmarkFrame(
+        captured_at=datetime.now(timezone.utc),
+        pose={},
+        hands=(
+            HandObservation(
+                handedness="Right",
+                landmarks=tuple(Landmark(0.1, 0.2) for _ in range(21)),
+            ),
+        ),
+    )
+    state.update_landmarks(frame, sequence=1)
+    state.update_detection("POSE_RIGHT_HAND_UP", 0.93, sequence=1)
+
+    stale_hands, motion = state.snapshot(2)
+    assert stale_hands == [], "別フレームの骨格を新しい映像に重ねない"
+    assert motion is not None and motion["seq"] == 1
+
+    fresh_hands, _ = state.snapshot(1)
+    assert len(fresh_hands) == 1
+
+
+def test_preview_does_not_reuse_old_landmarks_when_recognition_lags(
+    preview_source,
+) -> None:
+    source, hub, _ = preview_source
+    hub.state.update_landmarks(
+        LandmarkFrame(
+            captured_at=datetime.now(timezone.utc),
+            pose={},
+            hands=(
+                HandObservation(
+                    handedness="Left",
+                    landmarks=tuple(Landmark(0.3, 0.4) for _ in range(21)),
+                ),
+            ),
+        ),
+        sequence=1,
+    )
+
+    with connect(
+        f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
+    ) as ingest:
+        # 骨格はフレーム1のもの。認識が遅れて、配信はフレーム2を指す。
+        ingest.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+        ingest.send(JPEG)
+        assert _wait_until(
+            lambda: source.read_latest() is not None
+            and source.read_latest().sequence == 2
+        )
+
+        with connect(
+            f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}",
+            subprotocols=[PREVIEW_SUBPROTOCOL, _token()],
+            open_timeout=3,
+        ) as viewer:
+            message = json.loads(viewer.recv(timeout=5))
+            assert message["type"] == "meta"
+            assert message["seq"] == 2
+            assert message["hands"] == [], "古いフレームの骨格を重ねない"
+            viewer.recv(timeout=5)  # 画像
+
+            # 認識が追いついたら、そのフレームの骨格を付ける。
+            hub.state.update_landmarks(
+                LandmarkFrame(
+                    captured_at=datetime.now(timezone.utc),
+                    pose={},
+                    hands=(
+                        HandObservation(
+                            handedness="Left",
+                            landmarks=tuple(Landmark(0.3, 0.4) for _ in range(21)),
+                        ),
+                    ),
+                ),
+                sequence=3,
+            )
+            ingest.send(JPEG)
+            while True:
+                message = json.loads(viewer.recv(timeout=5))
+                if message["type"] != "meta":
+                    continue
+                if message["seq"] == 3:
+                    break
+                viewer.recv(timeout=5)
+            assert len(message["hands"]) == 1
+
+
+def test_ingest_and_preview_stay_open_at_the_same_time(preview_source) -> None:
+    source, hub, calls = preview_source
+    with connect(
+        f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
+    ) as ingest:
+        ingest.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+
+        with connect(
+            f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}",
+            subprotocols=[PREVIEW_SUBPROTOCOL, _token()],
+            open_timeout=3,
+        ) as viewer:
+            meta = json.loads(viewer.recv(timeout=5))
+            assert meta["type"] == "meta"
+            viewer.recv(timeout=5)
+
+            # 視聴中も取り込みは開いたまま。新しいフレームが届く。
+            ingest.send(JPEG)
+            assert _wait_until(lambda: source.read_latest().sequence == 2)
+            message = json.loads(viewer.recv(timeout=5))
+            while message["type"] != "meta":
+                message = json.loads(viewer.recv(timeout=5))
+            assert message["seq"] == 2
+            viewer.recv(timeout=5)
+
+        # 視聴が終わっても取り込みは続く。
+        ingest.send(JPEG)
+        assert _wait_until(lambda: source.read_latest().sequence == 3)
+    assert calls, "同時接続中にフレームを配信していない"
