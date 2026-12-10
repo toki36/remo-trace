@@ -448,3 +448,131 @@ def test_preview_broadcast_drops_stale_motion_but_keeps_frame(preview_source) ->
                 viewer.recv(timeout=5)
             assert message["motion"] is not None
             assert message["motion"]["code"] == "POSE_LEFT_HAND_UP"
+
+
+def test_preview_rejects_viewers_over_the_limit_and_frees_a_slot(
+    preview_source,
+) -> None:
+    from contextlib import ExitStack
+
+    source, hub, _ = preview_source
+    url = f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}"
+    with ExitStack() as stack:
+        viewers = [
+            stack.enter_context(
+                connect(url, subprotocols=[PREVIEW_SUBPROTOCOL, _token()], open_timeout=3)
+            )
+            for _ in range(4)
+        ]
+        assert hub.viewer_count == 4
+
+        # 5人目は HTTP 429 で拒否する。
+        with pytest.raises(InvalidStatus) as over_limit:
+            with connect(
+                url, subprotocols=[PREVIEW_SUBPROTOCOL, _token()], open_timeout=3
+            ):
+                pass
+        assert over_limit.value.response.status_code == 429
+
+        # 1人切断すると、次の視聴者は接続できる。
+        viewers.pop().close()
+        assert _wait_until(lambda: hub.viewer_count == 3)
+        with connect(
+            url, subprotocols=[PREVIEW_SUBPROTOCOL, _token()], open_timeout=3
+        ) as replacement:
+            assert replacement is not None
+            assert hub.viewer_count == 4
+
+
+def test_preview_invalid_tokens_do_not_encode_a_recognized_frame(
+    preview_source,
+) -> None:
+    source, hub, calls = preview_source
+    with connect(
+        f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
+    ) as ingest:
+        ingest.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+        # 配信できる認識済みフレームを用意しておく。
+        _recognize_latest(hub, source, hands=1)
+
+    url = f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}"
+    rejected = [
+        [PREVIEW_SUBPROTOCOL],
+        [PREVIEW_SUBPROTOCOL, _token(ttl=-60)],
+        [PREVIEW_SUBPROTOCOL, _token(secret="another-secret")],
+    ]
+    for protocols in rejected:
+        with pytest.raises(InvalidStatus) as error:
+            with connect(url, subprotocols=protocols, open_timeout=3):
+                pass
+        assert error.value.response.status_code == 401
+
+    # 認証に失敗しただけでは符号化しない。正しいトークンなら同じ状態で符号化する。
+    assert calls == [], "認証前にフレームを符号化した"
+    with connect(
+        url, subprotocols=[PREVIEW_SUBPROTOCOL, _token()], open_timeout=3
+    ) as viewer:
+        meta = json.loads(viewer.recv(timeout=5))
+        assert meta["type"] == "meta"
+        assert len(meta["hands"]) == 1
+        viewer.recv(timeout=5)
+    assert calls, "正しいトークンでも符号化しなかった"
+
+
+def test_second_ingest_is_rejected_without_viewers(preview_source) -> None:
+    source, hub, _ = preview_source
+    frames_url = f"ws://127.0.0.1:{source.port}/ws/frames"
+    with connect(frames_url, open_timeout=3) as first:
+        # 視聴者 0 人でも PreviewHub 有効時は取り込みを 1 本に限る。
+        with pytest.raises(InvalidStatus) as second:
+            with connect(frames_url, open_timeout=3):
+                pass
+        assert second.value.response.status_code == 429
+
+        # 1 本目の取り込みは続く。
+        first.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+        assert source.read_latest().sequence == 1
+
+
+def test_second_ingest_is_rejected_while_a_viewer_is_connected(
+    preview_source,
+) -> None:
+    source, hub, _ = preview_source
+    frames_url = f"ws://127.0.0.1:{source.port}/ws/frames"
+    with connect(frames_url, open_timeout=3) as ingest:
+        ingest.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+        _recognize_latest(hub, source)
+
+        with connect(
+            f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}",
+            subprotocols=[PREVIEW_SUBPROTOCOL, _token()],
+            open_timeout=3,
+        ) as viewer:
+            meta = json.loads(viewer.recv(timeout=5))
+            assert meta["type"] == "meta"
+            viewer.recv(timeout=5)  # 画像
+
+            # 視聴中でも取り込みの 2 本目は 429。
+            with pytest.raises(InvalidStatus) as second:
+                with connect(frames_url, open_timeout=3):
+                    pass
+            assert second.value.response.status_code == 429
+
+            # 1 本目の取り込みと視聴は続く。
+            ingest.send(JPEG)
+            assert _wait_until(
+                lambda: source.read_latest() is not None
+                and source.read_latest().sequence == 2
+            )
+            _recognize_latest(hub, source)
+            while True:
+                message = json.loads(viewer.recv(timeout=5))
+                if message["type"] != "meta":
+                    continue
+                if message["seq"] == 2:
+                    break
+                viewer.recv(timeout=5)
+            assert message["seq"] == 2
