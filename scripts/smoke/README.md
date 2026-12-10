@@ -13,6 +13,7 @@
 | 未ログインの管理 API 401 | front 経由でセッションなしの `/api/cameras` が 401 |
 | 検出イベントの送信（操作なし） | 未登録のカメラ・モーション（`smoke-test-camera` / `SMOKE_TEST_UNBOUND`）で送り、`rejected` を確認。実在する紐付けを動かさない |
 | 操作ログへの記録（front 経由） | 送った event_id が front 経由の `/api/logs` に FAILED で残り、actionId が無い |
+| ライブ表示の視聴トークン | `--require-preview` を付けたときだけ。ログイン済みで `POST /api/preview/token` が 200、`url` が `wss://` で始まり、`ttlSeconds` が正の値。503（未設定・設定漏れ）は NG。未ログインでは 401（既存の管理 API 401 と同じ扱い） |
 | 停止→起動後の復帰 | `--stop-start` を付けたときだけ。Cloud SQL を停止・起動して healthz が戻る |
 
 ログイン・管理 API・操作ログは**ブラウザと同じ front 経由**で確認します。front の proxy が壊れていると NG になります。認証が有効なのに `SMOKE_ADMIN_PASSWORD` が無い場合も NG です（確認を省いて成功に見せないため）。
@@ -28,6 +29,8 @@ docker compose -p remo-trace-smoke down -v
 ```
 
 ローカルの既定 compose は認証が無効です。意図したローカル検証として `--allow-auth-disabled` を付けた場合だけ、認証まわりを「未確認」にします。付けない場合は NG です。
+
+認証が無効な構成では視聴トークンが発行されないため、`--require-preview` を付けても「未確認」になります。視聴トークンの確認は、認証ありで配備した環境（Cloud Run）で行います。
 
 ## Cloud Run に対して実行
 
@@ -45,8 +48,11 @@ export SMOKE_ADMIN_PASSWORD   # 値を代入する。履歴に残さない
 export SMOKE_INTERNAL_API_KEY
 python3 scripts/smoke/smoke_test.py \
   --front-url http://127.0.0.1:8081 \
-  --backend-url http://127.0.0.1:8082
+  --backend-url http://127.0.0.1:8082 \
+  --require-preview
 ```
+
+`--require-preview` は、ライブ表示の入口である `POST /api/preview/token` を確認します。backend の `PREVIEW_WS_URL` や認識の公開（`RECOGNITION_ALLOW_UNAUTHENTICATED`）が漏れていると 503 になり、NG になります（配備手順は `docs/DEPLOY.md` §6.13）。トークンを発行するだけで、認識サービスへの接続・映像の取得・操作は行いません。トークンの値は表示しません。付けない場合は「未確認（任意）」になり、既存の合格条件は変わりません。
 
 - 外部の URL を使う場合は HTTPS のみ受け付けます（localhost / 127.0.0.1 だけ HTTP 可）。
 - `--id-token` / `SMOKE_ID_TOKEN` を渡す場合、ID トークンは front にだけ付け、backend には転送しません。backend も IAM で保護されている場合は proxy 経由にしてください。
