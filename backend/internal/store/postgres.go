@@ -310,6 +310,12 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// 保存側（EnqueueIRCommand）と同じロックを取る。リース回復・置き換え・取得の
+	// 間に新しい命令の保存が割り込むと、期限切れで戻した古い命令と新しい命令が
+	// 同じ claim で返り、古い命令も送られてしまう。
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, controllerID); err != nil {
+		return nil, err
+	}
 	// Expired before the relay announced the send: not sent, so queue it again.
 	if _, err := tx.Exec(ctx, `
 		UPDATE ir_commands

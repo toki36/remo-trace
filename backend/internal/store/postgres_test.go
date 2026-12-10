@@ -784,3 +784,109 @@ func TestPostgresConcurrentSendEnqueueKeepsOnlyLatest(t *testing.T) {
 		t.Fatalf("claimed = %+v, want the single latest send", claimed)
 	}
 }
+
+func TestPostgresClaimWaitsForControllerLock(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-a",
+		ControllerID: "main-ir",
+		Params:       []byte(`{}`),
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+
+	// 保存側と同じロックを別の接続で保持する。
+	conn, err := repository.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1)::bigint)`, "main-ir"); err != nil {
+		t.Fatalf("lock controller: %v", err)
+	}
+
+	// claim はロックが離れるまで待つ（保存と交錯しない）。
+	waitCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if _, err := repository.ClaimIRCommands(waitCtx, "main-ir", 5, time.Minute, now.Add(time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ClaimIRCommands() error = %v, want context.DeadlineExceeded while the lock is held", err)
+	}
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(hashtext($1)::bigint)`, "main-ir"); err != nil {
+		t.Fatalf("unlock controller: %v", err)
+	}
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "ir-a" {
+		t.Fatalf("claimed = %+v, want ir-a", claimed)
+	}
+}
+
+func TestPostgresConcurrentClaimAndEnqueueReturnAtMostOneSend(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	// 期限切れで未送信の旧命令を用意する（claim でリース回復の対象になる）。
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-old",
+		ControllerID: "main-ir",
+		Params:       []byte(`{}`),
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand(ir-old) error = %v", err)
+	}
+	if _, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 50*time.Millisecond, now.Add(time.Second)); err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan []domain.IRCommand, 40)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 20; i++ {
+			items, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 200*time.Millisecond, time.Now().UTC())
+			if err != nil {
+				results <- nil
+				return
+			}
+			results <- items
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 20; i++ {
+			if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+				ID:           fmt.Sprintf("ir-new-%02d", i),
+				ControllerID: "main-ir",
+				Params:       []byte(`{}`),
+			}); err != nil {
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
+	close(results)
+
+	// 1回の claim が send を2件以上返してはいけない（古い命令が混ざらない）。
+	for items := range results {
+		sends := 0
+		for _, item := range items {
+			if item.Type == domain.IRCommandSend {
+				sends++
+			}
+		}
+		if sends > 1 {
+			t.Fatalf("claim returned %d sends: %+v", sends, items)
+		}
+	}
+}

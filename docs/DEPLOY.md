@@ -983,7 +983,7 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 続けてボタンを押すと、以前は押した順に1件ずつ直列で送っていた。古い指示が残ると、送信が終わるまで待たされ、意図と違う動作にもなる。そこで、まだ送っていない `send` は新しい命令で置き換える（最新優先）。
 
 - `send` をキューへ保存するとき、同じ `controllerId` の `PENDING` な `send` をすべて `DONE` にし、`error='superseded by newer command'` を付ける（保存と同時のトランザクション）。キューに残るのは新しい1件だけ。
-- 同じコントローラーへの並行保存は、PostgreSQL のトランザクション内ロック（`pg_advisory_xact_lock`）で直列化する。ロックを取ってから保存時刻を決めるので、同時に押しても保存順と時刻の順が一致し、未送信で残るのは1件だけ。
+- 同じコントローラーの**保存と claim は、同じトランザクション内ロック（`pg_advisory_xact_lock`）で直列化**する。ロックを取ってから保存時刻を決めるので、同時に押しても保存順と時刻の順が一致する。claim 側も同じロックを取るため、期限切れの命令を戻す処理と新しい命令の保存が交錯せず、1回の claim が新旧2件を返すことはない。
 - 実際に送信を始めた `IN_PROGRESS` の1件は取り消さない。`learn_start` / `learn_status` / `learn_stop` は対象外で、学習の順序は変えない。
 - claim するときも、新しい `send` がある未送信の `send` は `DONE` にする。送信中だった命令のリースが切れて未送信のまま戻ってきた場合も、新しい指示に置き換えられたものとして配信しない（理由が残る）。後続の `send` が無いときは従来どおり再配信する。
 - `limit` は学習命令のために従来どおり使う。`send` は残る1件だけが返る。
@@ -998,18 +998,22 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 
    `（保存時刻 − 最後の押下時刻）＋ queueWaitMs ＋ claimToStartMs ＋ 通信時間`
 
-   保存時刻はその命令の `createdAt`、最後の押下時刻は画面を見て記録した時刻。最新の命令は押した瞬間に保存されるので、ふつう最初の項はほぼ0秒。**通信時間（backend が claim してから中継役が応答を受け取るまで）は上の2つの計測値に含まれない近似**で、通常会場の回線では数十ms程度。正確に測るには backend の `claimedAt` と home-relay の受信時刻を突き合わせる。目標は通常時1秒以内（検出→送信完了の式は6.12 のとおり）。
+   保存時刻はその命令の `createdAt`（UTC）、最後の押下時刻は画面を見て記録した時刻。最新の命令は押した瞬間に保存されるので、ふつう最初の項はほぼ0秒。目標は通常時1秒以内（検出→送信完了の式は6.12 のとおり）。
+
+   ただし**通信時間（backend が claim してから中継役が応答を受け取るまで）は、今のログでは測れない**。home-relay の `command timing` は claim 応答を受けてからの経過（`claimToStartMs`）だけで、受信時刻そのものを出していない。既存ログで比べる値は、通信時間を除いた `（保存時刻 − 最後の押下時刻）＋ queueWaitMs ＋ claimToStartMs` になる（通常会場の回線なら数十msの過小評価）。通信時間まで含めて測るには home-relay に受信時刻（wall clock）を出す変更が別途必要で、この手順では対象外。
 5. `queueWaitMs` / `claimToStartMs` が大きいままなら、home-relay の稼働と `CLAIM_WAIT_SECONDS`、`sendMs` が大きいなら ESP32 の応答を見る（実機の送信時間は軍曹の確認。ソフト側の値とは分けて扱う）。
-6. 置き換えが効いたかは、**DB の命令レコード**で見る（`superseded` はアプリログには出ない）。Cloud SQL へ接続して、次の件数を数える。
+6. 置き換えが効いたかは、**DB の命令レコード**で見る（`superseded` はアプリログには出ない）。Cloud SQL へ接続し、試したコントローラーと測定区間（3回押した前後）に絞って、状態と理由ごとに数える。
 
    ```sql
-   SELECT error, count(*)
+   SELECT status, error, count(*)
    FROM ir_commands
-   WHERE type = 'send' AND created_at >= now() - interval '10 minutes'
-   GROUP BY error;
+   WHERE type = 'send'
+     AND controller_id = '<IR の controllerId（既定 main-ir）>'
+     AND created_at >= '<測定開始のUTC>' AND created_at < '<測定終了のUTC>'
+   GROUP BY status, error;
    ```
 
-   3回押したとき、`superseded by newer command` が2件、`DONE` の成功（`error` が空）が1件なら期待どおり。`error` が空の `send` が3件残っている場合は、変更前のリビジョンが動いているか、押した間隔が claim より長い。
+   3回押したとき、`DONE` かつ `error` が空が1件、`DONE` かつ `superseded by newer command` が2件なら期待どおり。`status` を条件に入れるのは、`error` が空の `PENDING` や `IN_PROGRESS` を成功と数えないため。`controller_id` で絞らないと、他のコントローラーや別の操作の送信が混ざる。`error` が空の `send` が3件残っている場合は、変更前のリビジョンが動いているか、押した間隔が claim より長い（claim の方が先に動くと置き換えは起きない）。
 
 #### Cloud Run への影響
 
