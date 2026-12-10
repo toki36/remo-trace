@@ -650,6 +650,64 @@ func TestRelayIRClaimLogsLatencySegments(t *testing.T) {
 	}
 }
 
+// saveDuringClaimStore は、claim の呼び出しが始まった後に保存が完了する状況を作る。
+// 保存側はロック保持中に createdAt を決めるため、claim 開始時の時刻を使うと
+// queueWaitMs が負になる。
+type saveDuringClaimStore struct {
+	store.Store
+	delay time.Duration
+}
+
+func (s *saveDuringClaimStore) ClaimIRCommands(ctx context.Context, controllerID string, limit int, lease time.Duration, now time.Time) ([]domain.IRCommand, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if _, err := s.Store.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-during-claim",
+		ControllerID: controllerID,
+		Params:       []byte(`{"controllerId":"main-ir"}`),
+	}); err != nil {
+		return nil, err
+	}
+	return s.Store.ClaimIRCommands(ctx, controllerID, limit, lease, now)
+}
+
+func TestRelayIRClaimQueueWaitIsNotNegativeWhenSaveFinishesDuringClaim(t *testing.T) {
+	repository := store.NewMemory(store.DefaultSeed(time.Now()))
+	var logs bytes.Buffer
+	server := relayClaimServer(t, &saveDuringClaimStore{Store: repository, delay: 50 * time.Millisecond}, slog.New(slog.NewJSONHandler(&logs, nil)))
+
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, relayClaimRequest(`{"controllerId":"main-ir"}`))
+	if response.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var entry struct {
+			Msg         string `json:"msg"`
+			CommandID   string `json:"commandId"`
+			QueueWaitMs int64  `json:"queueWaitMs"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry.Msg != "ir command claimed" {
+			continue
+		}
+		found = true
+		if entry.QueueWaitMs < 0 {
+			t.Fatalf("queueWaitMs = %d for %s, want >= 0", entry.QueueWaitMs, entry.CommandID)
+		}
+	}
+	if !found {
+		t.Fatalf("claim log = %s, want an ir command claimed entry", logs.String())
+	}
+}
+
 type slowClaimStore struct {
 	store.Store
 	delay time.Duration

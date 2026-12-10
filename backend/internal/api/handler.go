@@ -478,12 +478,13 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 
 	ctx := c.Request().Context()
 	if input.WaitSeconds == 0 {
-		claimedAt := time.Now().UTC()
-		items, err := h.store.ClaimIRCommands(ctx, input.ControllerID, input.Limit, irCommandLease, claimedAt)
+		items, err := h.store.ClaimIRCommands(ctx, input.ControllerID, input.Limit, irCommandLease, time.Now().UTC())
 		if err != nil {
 			return err
 		}
-		h.logClaimedIRCommands(items, claimedAt)
+		// 計測の claimedAt は、保存と claim が同じロックを取り合っても負にならない
+		// よう、取得対象が確定した後（呼び出しが戻った後）の時刻を使う。
+		h.logClaimedIRCommands(items, time.Now().UTC())
 		return c.JSON(http.StatusOK, map[string]any{"commands": items})
 	}
 
@@ -493,8 +494,7 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(input.WaitSeconds)*time.Second)
 	defer cancel()
 	for {
-		claimedAt := time.Now().UTC()
-		items, err := h.store.ClaimIRCommands(waitCtx, input.ControllerID, input.Limit, irCommandLease, claimedAt)
+		items, err := h.store.ClaimIRCommands(waitCtx, input.ControllerID, input.Limit, irCommandLease, time.Now().UTC())
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				// 待機の期限切れは空の結果として返す。
@@ -503,7 +503,7 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 			return err
 		}
 		if len(items) > 0 {
-			h.logClaimedIRCommands(items, claimedAt)
+			h.logClaimedIRCommands(items, time.Now().UTC())
 			return c.JSON(http.StatusOK, map[string]any{"commands": items})
 		}
 		remaining := time.Until(deadline)
@@ -527,6 +527,9 @@ func (h *Handler) claimIRCommands(c echo.Context) error {
 }
 
 // logClaimedIRCommands は遅延計測用に、検出〜保存〜claim の時刻を残す。
+// claimedAt は、取得対象が確定した時刻（ストアの呼び出しが戻った後）を渡す。
+// 保存と claim がコントローラー単位のロックを取り合うと、呼び出し前の時刻では
+// queueWaitMs が負になり得るため。
 func (h *Handler) logClaimedIRCommands(items []domain.IRCommand, claimedAt time.Time) {
 	if h.logger == nil {
 		return

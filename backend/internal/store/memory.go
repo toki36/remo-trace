@@ -181,6 +181,22 @@ func (m *Memory) EnqueueIRCommand(_ context.Context, input domain.IRCommand) (do
 		input.CreatedAt = now
 	}
 	input.UpdatedAt = input.CreatedAt
+	// 最新優先: 同じ controller の未送信の send はこの新しい命令で置き換える。
+	// 送信を始めた IN_PROGRESS は取り消さない。学習命令は順序を守るため対象外。
+	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
+		for id, item := range m.irCommands {
+			if item.ControllerID != input.ControllerID || item.Type != domain.IRCommandSend {
+				continue
+			}
+			if item.Status != domain.IRCommandPending {
+				continue
+			}
+			item.Status = domain.IRCommandDone
+			item.Error = irSupersededMessage
+			item.UpdatedAt = now
+			m.irCommands[id] = item
+		}
+	}
 	m.irCommands[input.ID] = input
 	return input, nil
 }
@@ -211,6 +227,22 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 			item.Status = domain.IRCommandDone
 			item.Error = "relay lease expired after sending; send result unknown"
 		}
+		item.UpdatedAt = now
+		m.irCommands[id] = item
+	}
+	// 最新優先: 新しい send がある未送信の send は、もう送らない。リースが切れて
+	// 戻ってきた古い命令も、新しい指示に置き換えられたものとして閉じる。
+	// 送信開始済みの処理、後続がない場合のリース回復、学習命令は従来どおり。
+	for id, item := range m.irCommands {
+		if item.ControllerID != controllerID || item.Type != domain.IRCommandSend ||
+			item.Status != domain.IRCommandPending {
+			continue
+		}
+		if !m.hasNewerSend(item) {
+			continue
+		}
+		item.Status = domain.IRCommandDone
+		item.Error = irSupersededMessage
 		item.UpdatedAt = now
 		m.irCommands[id] = item
 	}

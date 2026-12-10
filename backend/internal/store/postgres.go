@@ -270,17 +270,49 @@ func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand)
 		input.Status = domain.IRCommandPending
 	}
 	now := time.Now().UTC()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return domain.IRCommand{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// 最新優先: 同じ controller の未送信の send は、この新しい命令で置き換える。
+	// 連続操作で古い指示が順に送られるのを防ぐ。送信を始めた IN_PROGRESS は
+	// 取り消さない（実際に送信中の1件は完了させる）。学習命令は順序を守るため
+	// 対象外にする。
+	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
+		// 同じ controller への保存を直列化する。UPDATE と INSERT の間に別の保存が
+		// 割り込むと、両方が PENDING のまま残り、古い命令が配信され得る。
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, input.ControllerID); err != nil {
+			return domain.IRCommand{}, mapPostgresError(err)
+		}
+		// 保存時刻はロックを取ってから決める。並行保存でも保存順と時系列が一致し、
+		// どれが「最新」かがぶれない。
+		now = time.Now().UTC()
+	}
 	if input.CreatedAt.IsZero() {
 		input.CreatedAt = now
 	}
 	input.UpdatedAt = input.CreatedAt
-	_, err := p.pool.Exec(ctx, `
+	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
+		if _, err := tx.Exec(ctx, `
+			UPDATE ir_commands
+			SET status = 'DONE', error = $2, updated_at = $3
+			WHERE controller_id = $1
+			  AND type = 'send'
+			  AND status = 'PENDING'`,
+			input.ControllerID, irSupersededMessage, now); err != nil {
+			return domain.IRCommand{}, mapPostgresError(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO ir_commands (id, type, controller_id, action_id, action_name, params, detected_at, result, status, attempts, lease_expires_at, error, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		input.ID, input.Type, input.ControllerID, input.ActionID, input.ActionName, input.Params,
-		input.DetectedAt, input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
-	if err != nil {
+		input.DetectedAt, input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt); err != nil {
 		return domain.IRCommand{}, mapPostgresError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.IRCommand{}, err
 	}
 	return input, nil
 }
@@ -294,6 +326,12 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// 保存側（EnqueueIRCommand）と同じロックを取る。リース回復・置き換え・取得の
+	// 間に新しい命令の保存が割り込むと、期限切れで戻した古い命令と新しい命令が
+	// 同じ claim で返り、古い命令も送られてしまう。
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, controllerID); err != nil {
+		return nil, err
+	}
 	// Expired before the relay announced the send: not sent, so queue it again.
 	if _, err := tx.Exec(ctx, `
 		UPDATE ir_commands
@@ -315,6 +353,25 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		  AND status = 'IN_PROGRESS'
 		  AND started_at IS NOT NULL
 		  AND (lease_expires_at IS NULL OR lease_expires_at <= $2)`, controllerID, now); err != nil {
+		return nil, err
+	}
+	// 最新優先: 新しい send がある未送信の send は、もう送らない。リースが切れて
+	// 戻ってきた古い命令も、新しい指示に置き換えられたものとして閉じる。
+	// 送信開始済みの処理、後続がない場合のリース回復、学習命令は従来どおり。
+	if _, err := tx.Exec(ctx, `
+		UPDATE ir_commands
+		SET status = 'DONE', error = $2, updated_at = $3
+		WHERE controller_id = $1
+		  AND type = 'send'
+		  AND status = 'PENDING'
+		  AND EXISTS (
+		    SELECT 1 FROM ir_commands newer
+		    WHERE newer.controller_id = $1
+		      AND newer.type = 'send'
+		      AND newer.error IS DISTINCT FROM $4
+		      AND (newer.created_at > ir_commands.created_at
+		        OR (newer.created_at = ir_commands.created_at AND newer.id > ir_commands.id))
+		  )`, controllerID, irSupersededMessage, now, irSupersededMessage); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `
