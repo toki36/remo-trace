@@ -21,6 +21,7 @@ from websockets.datastructures import Headers
 from websockets.http11 import Response
 
 from ..domain.models import CapturedFrame
+from ..preview import PREVIEW_PATH, PREVIEW_SUBPROTOCOL, PreviewHub
 from .latest import LatestFrameStore
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,14 @@ def _http_response(status: int, reason: str, body: bytes = b"") -> Response:
     )
 
 
+def _select_subprotocol(connection: Any, offered: Any) -> str | None:
+    """Return the preview subprotocol only when the client offered it."""
+    for protocol in offered:
+        if protocol == PREVIEW_SUBPROTOCOL:
+            return PREVIEW_SUBPROTOCOL
+    return None
+
+
 class WebSocketFrameSource:
     """Receive JPEG frames over WebSocket and keep only the newest one.
 
@@ -118,6 +127,7 @@ class WebSocketFrameSource:
         session_seconds: float = DEFAULT_SESSION_SECONDS,
         stale_after_seconds: float = 3.0,
         handshake_timeout_seconds: float = _DEFAULT_HANDSHAKE_TIMEOUT_SECONDS,
+        preview: PreviewHub | None = None,
     ) -> None:
         if not host:
             raise ValueError("host must not be empty")
@@ -153,6 +163,8 @@ class WebSocketFrameSource:
         self._session_seconds = session_seconds
         self._stale_after_seconds = stale_after_seconds
         self._handshake_timeout_seconds = handshake_timeout_seconds
+        self._preview = preview
+        self._preview_slots: dict[int, None] = {}
         self._store = LatestFrameStore()
         self._ready = Event()
         self._stop = Event()
@@ -257,6 +269,12 @@ class WebSocketFrameSource:
                 max_queue=4,
                 ping_interval=20,
                 ping_timeout=20,
+                # プレビューはこのサブプロトコルだけを返す。トークンはクライアントが
+                # 2 番目に提示するが、サーバーは選ばない（URL に鍵を置かない）。
+                # 中継の /ws/frames はサブプロトコルを提示しないので、その場合は
+                # 何も選ばない（サーバー側の「missing subprotocol」を避ける）。
+                subprotocols=[PREVIEW_SUBPROTOCOL],
+                select_subprotocol=_select_subprotocol,
             ) as server:
                 sockets = getattr(server, "sockets", None) or []
                 if sockets:
@@ -270,11 +288,21 @@ class WebSocketFrameSource:
                 self._holder = None
                 self._holder_connected = False
                 self._handshake_slots.clear()
+                self._preview_slots.clear()
 
     def _process_request(self, connection: Any, request: Any) -> Response | None:
         path = request.path.split("?", 1)[0]
         if path == HEALTH_PATH:
             return _http_response(200, "OK", b"ok")
+        if path == PREVIEW_PATH:
+            if self._preview is None:
+                return _http_response(404, "Not Found", b"preview is disabled")
+            status, reason = self._preview.authorize(connection, request)
+            if status != 200:
+                label = "Unauthorized" if status == 401 else "Too Many Requests"
+                return _http_response(status, label, reason.encode("utf-8"))
+            self._preview_slots[id(connection)] = None
+            return None
         if path != FRAMES_PATH:
             return _http_response(404, "Not Found", b"not found")
 
@@ -307,6 +335,13 @@ class WebSocketFrameSource:
         return None
 
     async def _handle_connection(self, websocket: Any) -> None:
+        missing = object()
+        if (
+            self._preview is not None
+            and self._preview_slots.pop(id(websocket), missing) is not missing
+        ):
+            await self._preview.handle(websocket)
+            return
         peer = getattr(websocket, "remote_address", None)
         with self._conn_lock:
             token = self._handshake_slots.pop(id(websocket), None)

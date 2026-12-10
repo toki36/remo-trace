@@ -110,6 +110,12 @@ variable "recognition_camera_id" {
   description = "クラウド認識が検出イベントに付ける camera_id。"
 }
 
+variable "preview_ws_url" {
+  type        = string
+  default     = ""
+  description = "ライブプレビュー（#311）の認識サービス URL（wss://.../preview）。空なら無効。deploy workflow が設定する場合は空のままでよい（Terraform で apply すると空に戻る点に注意）。"
+}
+
 variable "front_service_name" {
   type        = string
   default     = "remo-trace-front"

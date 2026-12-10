@@ -21,7 +21,8 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - Cloud Run v2 では `PORT` を環境変数で指定しない（Cloud Run が注入する）。コンテナは `container_port = 8080` で待ち受ける。
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
 - recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・同時接続 1、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。認証は HMAC トークン（`v1.<kid>.<exp>.<sig>` の4項目、5分期限）を主とし、`GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。HMAC の kid 一覧 `recognition-ingest-keys` をファイルとしてマウントする（`RECOGNITION_INGEST_KEYS_FILE`）。旧 `WS_API_KEY`（`recognition-ingest-secret`）は `recognition_allow_legacy_key=true` の非公開移行中だけ参照する（初回配備では使わない。`docs/DEPLOY.md` §6.7（#231）のローテーション、§6.8（#232）の旧鍵撤去）。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
-- 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
+
+- ライブプレビュー（#311）は、recognition の `PREVIEW_ENABLED=true` と、backend の `PREVIEW_WS_URL`（`wss://<認識の URL>/preview`）で有効になる。視聴者がいるときだけ最新フレームを再配信し、鍵は `internal-api-key` を HMAC に使う（新しい秘密は増やさない）。backend → recognition の URL 参照は循環するため Terraform では `preview_ws_url` 変数（既定 空）で渡し、通常は deploy workflow が認識の配備後に設定する。- 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
   - `front_allow_unauthenticated`: `false`（非公開）が既定。確認は `gcloud run services proxy` で行い、一般公開するときだけ `true` にする（ログインは必須）。
   - `backend_allow_unauthenticated`: **`true`（必須）**。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵だけで backend を呼ぶ。公開したうえで、セッション・`X-API-Key`・`X-Relay-Token` で守る。
   - `recognition_allow_unauthenticated`: 家のカメラ中継から接続するときだけ `true`。`true` でも HMAC トークンを必須にする。旧 `WS_API_KEY` は、非公開かつ `recognition_allow_legacy_key=true` のときだけ使う。

@@ -407,3 +407,38 @@ def test_worker_rejects_non_positive_queue_size() -> None:
             NullDeliveryClient(),
             delivery_queue_size=0,
         )
+
+
+class FakePreviewState:
+    def __init__(self) -> None:
+        self.landmarks = []
+        self.detections = []
+
+    def update_landmarks(self, frame: LandmarkFrame) -> None:
+        self.landmarks.append(frame)
+
+    def update_detection(self, motion_code, confidence, detected_at) -> None:
+        self.detections.append((motion_code, confidence, detected_at))
+
+
+class FakePreview:
+    def __init__(self) -> None:
+        self.state = FakePreviewState()
+
+
+def test_worker_updates_preview_with_landmarks_and_accepted_detection() -> None:
+    stop = Event()
+    preview = FakePreview()
+    worker = RecognitionWorker(
+        camera_id="camera-1",
+        source=FakeSource(),
+        detector=FakeDetector(),
+        engine=ThresholdEngine(),
+        client=FakeClient(stop),
+        preview=preview,
+    )
+
+    worker.run(stop)
+
+    assert preview.state.landmarks, "landmarks were not published to the preview"
+    assert [item[0] for item in preview.state.detections] == ["ACCEPTED"]

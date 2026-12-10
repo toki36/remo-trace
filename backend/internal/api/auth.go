@@ -48,6 +48,9 @@ type AuthOptions struct {
 	InternalAPIKey string
 	// RelayToken が空なら中継役向け API は無効（503）。
 	RelayToken string
+	// PreviewURL が空ならライブプレビューは無効（503）。ws:// か wss:// の URL。
+	// 視聴トークンは InternalAPIKey を鍵に署名し、認識サービスが検証する。
+	PreviewURL string
 }
 
 // loginLimiter はログイン失敗をキー（クライアント IP など）ごとに数える。

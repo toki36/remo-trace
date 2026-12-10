@@ -17,6 +17,7 @@ import type {
   IRLearningSession,
   Motion,
   MotionBinding,
+  PreviewToken,
 } from "~/types/backendApi";
 
 import { getApiBaseUrl } from "~/lib/runtimeConfig";
@@ -254,4 +255,12 @@ export function logout(): Promise<{ authenticated: boolean }> {
 
 export function getSession(): Promise<SessionState> {
   return request<SessionState>("/api/auth/me");
+}
+
+/**
+ * ライブプレビューの短寿命トークンを取る。
+ * トークンと認識サービスの URL はセッションがあるときだけ返る（無効時は 503）。
+ */
+export function createPreviewToken(): Promise<PreviewToken> {
+  return request<PreviewToken>("/api/preview/token", { method: "POST" });
 }

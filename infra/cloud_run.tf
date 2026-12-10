@@ -155,6 +155,17 @@ resource "google_cloud_run_v2_service" "backend" {
         }
       }
 
+      # ライブプレビュー（#311）。ブラウザは認識サービスの /preview へ直接つなぐ。
+      # recognition の URL は backend より後に決まるため、ここでは tfvars の値だけを
+      # 渡す。deploy workflow は認識の配備後に同じ env を更新する。
+      dynamic "env" {
+        for_each = trimspace(var.preview_ws_url) != "" ? [trimspace(var.preview_ws_url)] : []
+        content {
+          name  = "PREVIEW_WS_URL"
+          value = env.value
+        }
+      }
+
       startup_probe {
         initial_delay_seconds = 3
         period_seconds        = 5
@@ -353,6 +364,13 @@ resource "google_cloud_run_v2_service" "recognition" {
       volume_mounts {
         name       = "recognition-ingest-keys"
         mount_path = "/etc/recognition-keys"
+      }
+
+      # ライブプレビュー（#311）。視聴者がいるときだけ /preview で最新フレームを
+      # 再配信する。鍵は backend と同じ internal-api-key（GO_API_KEY）で検証する。
+      env {
+        name  = "PREVIEW_ENABLED"
+        value = "true"
       }
 
       env {

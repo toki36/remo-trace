@@ -224,3 +224,43 @@ def test_settings_reject_unknown_input_mode() -> None:
 def test_settings_still_require_camera_source_in_camera_mode() -> None:
     with pytest.raises(ConfigurationError):
         Settings.from_env({"CAMERA_ID": "camera-1", "INPUT_MODE": "camera"})
+
+
+def test_settings_preview_is_disabled_by_default() -> None:
+    settings = Settings.from_env({"CAMERA_ID": "camera-1", "CAMERA_SOURCE": "http://camera/stream"})
+    assert settings.preview_enabled is False
+    assert settings.preview_max_fps == 5.0
+    assert settings.preview_max_width == 640
+    assert settings.preview_jpeg_quality == 65
+    assert settings.preview_max_viewers == 4
+
+
+def test_settings_preview_requires_websocket_input_and_key() -> None:
+    with pytest.raises(ConfigurationError, match="PREVIEW_ENABLED"):
+        Settings.from_env(
+            {"CAMERA_ID": "camera-1", "CAMERA_SOURCE": "http://camera/stream", "PREVIEW_ENABLED": "true"}
+        )
+    with pytest.raises(ConfigurationError, match="GO_API_KEY"):
+        Settings.from_env(
+            {"CAMERA_ID": "camera-1", "INPUT_MODE": "websocket", "PREVIEW_ENABLED": "true"}
+        )
+
+
+def test_settings_preview_values() -> None:
+    settings = Settings.from_env(
+        {
+            "CAMERA_ID": "camera-1",
+            "INPUT_MODE": "websocket",
+            "PREVIEW_ENABLED": "true",
+            "GO_API_KEY": "shared-preview-secret",
+            "PREVIEW_MAX_FPS": "4",
+            "PREVIEW_MAX_WIDTH": "480",
+            "PREVIEW_JPEG_QUALITY": "60",
+            "PREVIEW_MAX_VIEWERS": "2",
+        }
+    )
+    assert settings.preview_enabled is True
+    assert settings.preview_max_fps == 4.0
+    assert settings.preview_max_width == 480
+    assert settings.preview_jpeg_quality == 60
+    assert settings.preview_max_viewers == 2

@@ -28,6 +28,11 @@ class Settings:
     websocket_keys_file: str = ""
     websocket_allow_legacy_key: bool = False
     websocket_max_frame_bytes: int = 300 * 1024
+    preview_enabled: bool = False
+    preview_max_fps: float = 5.0
+    preview_max_width: int = 640
+    preview_jpeg_quality: int = 65
+    preview_max_viewers: int = 4
     camera_api_key: str = ""
     go_api_key: str = ""
     webcam_index: int | None = None
@@ -94,10 +99,31 @@ class Settings:
             minimum=1024,
             maximum=16 * 1024 * 1024,
         )
+        preview_enabled = _flag(values, "PREVIEW_ENABLED")
+        preview_max_fps = _positive_float(values, "PREVIEW_MAX_FPS", 5.0)
+        if preview_max_fps > 10:
+            raise ConfigurationError("PREVIEW_MAX_FPS must be 10 or less")
+        preview_max_width = _bounded_int(
+            values, "PREVIEW_MAX_WIDTH", 640, minimum=160, maximum=1920
+        )
+        preview_jpeg_quality = _bounded_int(
+            values, "PREVIEW_JPEG_QUALITY", 65, minimum=1, maximum=100
+        )
+        preview_max_viewers = _bounded_int(
+            values, "PREVIEW_MAX_VIEWERS", 4, minimum=1, maximum=16
+        )
         go_api_url = values.get(
             "GO_API_URL", "http://127.0.0.1:8080/internal/detections"
         )
         go_api_key = values.get("GO_API_KEY", "").strip()
+        if preview_enabled and not go_api_key:
+            raise ConfigurationError(
+                "GO_API_KEY is required when PREVIEW_ENABLED=true"
+            )
+        if preview_enabled and input_mode != "websocket":
+            raise ConfigurationError(
+                "PREVIEW_ENABLED=true requires INPUT_MODE=websocket"
+            )
         webcam_profile = values.get("CAMERA_WEBCAM_PROFILE", "micon").strip().lower()
         webcam_fps = _positive_float(values, "CAMERA_WEBCAM_FPS", 15.0)
         webcam_jpeg_quality = _bounded_int(
@@ -176,6 +202,11 @@ class Settings:
             websocket_keys_file=websocket_keys_file,
             websocket_allow_legacy_key=websocket_allow_legacy_key,
             websocket_max_frame_bytes=websocket_max_frame_bytes,
+            preview_enabled=preview_enabled,
+            preview_max_fps=preview_max_fps,
+            preview_max_width=preview_max_width,
+            preview_jpeg_quality=preview_jpeg_quality,
+            preview_max_viewers=preview_max_viewers,
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
             go_api_key=go_api_key,
