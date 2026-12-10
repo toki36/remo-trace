@@ -33,6 +33,59 @@ const motions: Motion[] = [
   },
 ];
 
+interface PendingPatch {
+  body: string;
+  resolve: (response: Response) => void;
+}
+
+function deferredFetch(
+  server: Map<string, boolean>,
+  pending: Map<string, PendingPatch>,
+) {
+  return (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "PATCH") {
+      const id = decodeURIComponent(url.split("/").pop() ?? "");
+      return new Promise<Response>((resolve) => {
+        pending.set(id, { body: String(init.body ?? ""), resolve });
+      });
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          motions: motions.map((motion) => ({
+            ...motion,
+            isEnabled: server.get(motion.id) ?? motion.isEnabled,
+          })),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  };
+}
+
+function resolvePatch(
+  pending: Map<string, PendingPatch>,
+  server: Map<string, boolean>,
+  id: string,
+  status = 200,
+) {
+  const request = pending.get(id);
+  assert.ok(request);
+  if (status === 200) {
+    server.set(id, Boolean(JSON.parse(request.body).isEnabled));
+  }
+  request.resolve(
+    new Response(
+      JSON.stringify({
+        ...motions.find((motion) => motion.id === id),
+        isEnabled: server.get(id) ?? false,
+      }),
+      { status, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+}
+
 function renderMotionsPage() {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -116,4 +169,78 @@ test("MotionsPage は切り替えに失敗したら表示を元に戻す", async
     );
   });
   await screen.findByRole("switch", { name: "拍手 の判定をオンにする" });
+});
+
+test("別々の行を続けて切り替えても両方が完了する", async () => {
+  const server = new Map<string, boolean>([
+    ["motion-clap", false],
+    ["motion-pose-right-hand-up", true],
+  ]);
+  const pending = new Map<string, PendingPatch>();
+  globalThis.fetch = deferredFetch(server, pending);
+  renderMotionsPage();
+
+  fireEvent.click(screen.getByRole("switch", { name: "拍手 の判定をオンにする" }));
+  fireEvent.click(screen.getByRole("switch", { name: "右手上げ の判定をオフにする" }));
+
+  await waitFor(() => assert.equal(pending.size, 2));
+  // 先に押した行も、後から押した行も保留中として無効になる。
+  assert.equal(
+    screen
+      .getByRole("switch", { name: "拍手 の判定をオフにする" })
+      .hasAttribute("disabled"),
+    true,
+  );
+  assert.equal(
+    screen
+      .getByRole("switch", { name: "右手上げ の判定をオンにする" })
+      .hasAttribute("disabled"),
+    true,
+  );
+
+  resolvePatch(pending, server, "motion-clap");
+  resolvePatch(pending, server, "motion-pose-right-hand-up");
+
+  await waitFor(() => {
+    const clap = screen.getByRole("switch", { name: "拍手 の判定をオフにする" });
+    const right = screen.getByRole("switch", { name: "右手上げ の判定をオンにする" });
+    assert.equal(clap.hasAttribute("disabled"), false);
+    assert.equal(right.hasAttribute("disabled"), false);
+  });
+});
+
+test("1行の失敗ロールバックは別の行の表示を巻き戻さない", async () => {
+  const server = new Map<string, boolean>([
+    ["motion-clap", false],
+    ["motion-pose-right-hand-up", true],
+  ]);
+  const pending = new Map<string, PendingPatch>();
+  globalThis.fetch = deferredFetch(server, pending);
+  renderMotionsPage();
+
+  fireEvent.click(screen.getByRole("switch", { name: "拍手 の判定をオンにする" }));
+  fireEvent.click(screen.getByRole("switch", { name: "右手上げ の判定をオフにする" }));
+
+  await waitFor(() => assert.equal(pending.size, 2));
+
+  // 拍手だけ失敗させる。右手上げはまだ保留中。
+  resolvePatch(pending, server, "motion-clap", 500);
+
+  await waitFor(() => {
+    const clap = screen.getByRole("switch", { name: "拍手 の判定をオンにする" });
+    assert.equal(clap.hasAttribute("disabled"), false);
+  });
+  const right = screen.getByRole("switch", { name: "右手上げ の判定をオンにする" });
+  assert.equal(right.getAttribute("aria-checked"), "false");
+  assert.equal(right.hasAttribute("disabled"), true);
+
+  resolvePatch(pending, server, "motion-pose-right-hand-up");
+  await waitFor(() => {
+    assert.equal(
+      screen
+        .getByRole("switch", { name: "右手上げ の判定をオンにする" })
+        .hasAttribute("disabled"),
+      false,
+    );
+  });
 });

@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 
 import pytest
 
@@ -15,6 +16,7 @@ from gesture_recognition.motion_settings import (
     MotionSettingsError,
     RefreshableMotionEngine,
     disabled_from_payload,
+    fetch_disabled_or_fallback,
 )
 
 
@@ -32,6 +34,16 @@ class FakeResponse:
 
     def __exit__(self, *_):
         return False
+
+
+class TruncatedResponse(FakeResponse):
+    """A 200 response whose body ends before the declared length."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+
+    def read(self) -> bytes:
+        raise IncompleteRead(b'{"motions": [')
 
 
 class FakeEngine:
@@ -132,6 +144,65 @@ def test_client_raises_when_transport_fails() -> None:
 
     with pytest.raises(MotionSettingsError):
         client.fetch_disabled()
+
+
+def test_truncated_response_is_a_settings_error() -> None:
+    def opener(request, timeout):
+        return TruncatedResponse()
+
+    client = MotionSettingsClient("http://go/internal/motions", opener=opener)
+
+    with pytest.raises(MotionSettingsError):
+        client.fetch_disabled()
+
+
+def test_startup_falls_back_when_the_response_is_truncated() -> None:
+    def opener(request, timeout):
+        return TruncatedResponse()
+
+    client = MotionSettingsClient("http://go/internal/motions", opener=opener)
+    fallback = frozenset({"MOTION_CLAP"})
+
+    assert fetch_disabled_or_fallback(client, fallback) == fallback
+
+
+def test_refresh_recovers_after_a_truncated_response() -> None:
+    calls = 0
+
+    def opener(request, timeout):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return TruncatedResponse()
+        return FakeResponse(_payload("POSE_RIGHT_HAND_UP"))
+
+    client = MotionSettingsClient("http://go/internal/motions", opener=opener)
+    built: list[FakeEngine] = []
+
+    def factory(disabled: frozenset[str]) -> FakeEngine:
+        engine = FakeEngine(disabled)
+        built.append(engine)
+        return engine
+
+    engine = RefreshableMotionEngine(
+        factory=factory,
+        disabled=frozenset(),
+        client=client,
+        refresh_seconds=30,
+    )
+
+    # 1周期目は読み取り中断で失敗し、設定は変わらない。
+    assert engine.refresh_once() is False
+    assert engine.disabled == frozenset()
+    assert len(built) == 1
+
+    # 2周期目は正常な応答で更新され、エンジンが差し替わる。
+    assert engine.refresh_once() is True
+    assert calls == 2
+    assert len(built) == 2
+    assert engine.disabled == disabled_from_payload(
+        _payload("POSE_RIGHT_HAND_UP")
+    )
 
 
 def test_refresh_swaps_engine_only_when_the_set_changes() -> None:

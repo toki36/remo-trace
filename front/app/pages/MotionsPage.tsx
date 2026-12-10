@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button, Modal, Space, Switch, Table, Typography, message } from "antd";
 import { PlayCircleOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
@@ -22,29 +22,29 @@ export function MotionsPage() {
   const updateMotion = useUpdateMotionEnabled();
   const [previewMotion, setPreviewMotion] = useState<Motion | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
+  // 同じ行の二重送信を同期的に止める。表示用の state とは別に持つ。
+  const pendingRef = useRef<Set<string>>(new Set());
 
   const previewClip = previewMotion ? getMotionClip(previewMotion.code) : undefined;
 
-  const toggleMotion = (motion: Motion, isEnabled: boolean) => {
-    if (pendingIds.has(motion.id)) return;
-    setPendingIds((current) => new Set(current).add(motion.id));
-    updateMotion.mutate(
-      { motionId: motion.id, isEnabled },
-      {
-        onError: (mutationError) => {
-          message.error(
-            `${motion.name} を切り替えられませんでした: ${mutationError.message}`,
-          );
-        },
-        onSettled: () => {
-          setPendingIds((current) => {
-            const next = new Set(current);
-            next.delete(motion.id);
-            return next;
-          });
-        },
-      },
-    );
+  const toggleMotion = async (motion: Motion, isEnabled: boolean) => {
+    if (pendingRef.current.has(motion.id)) return;
+    pendingRef.current.add(motion.id);
+    setPendingIds(new Set(pendingRef.current));
+    try {
+      await updateMotion.mutateAsync({ motionId: motion.id, isEnabled });
+    } catch (mutationError) {
+      message.error(
+        `${motion.name} を切り替えられませんでした: ${
+          mutationError instanceof Error
+            ? mutationError.message
+            : String(mutationError)
+        }`,
+      );
+    } finally {
+      pendingRef.current.delete(motion.id);
+      setPendingIds(new Set(pendingRef.current));
+    }
   };
 
   const columns: ColumnsType<Motion> = [
@@ -95,7 +95,7 @@ export function MotionsPage() {
           checked={motion.isEnabled}
           loading={pendingIds.has(motion.id)}
           disabled={pendingIds.has(motion.id)}
-          onChange={(checked) => toggleMotion(motion, checked)}
+          onChange={(checked) => void toggleMotion(motion, checked)}
           aria-label={`${motion.name} の判定を${motion.isEnabled ? "オフ" : "オン"}にする`}
         />
       ),

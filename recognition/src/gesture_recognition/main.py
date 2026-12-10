@@ -16,8 +16,8 @@ from .gestures.registry import default_engine
 from .inference.mediapipe_detector import MediaPipeDetector
 from .motion_settings import (
     MotionSettingsClient,
-    MotionSettingsError,
     RefreshableMotionEngine,
+    fetch_disabled_or_fallback,
 )
 from .observability.logging import configure_logging
 from .preview import PreviewHub
@@ -90,14 +90,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             timeout_seconds=settings.motion_settings_timeout_seconds,
             api_key=settings.go_api_key,
         )
-        disabled = NORMAL_STARTUP_DISABLED_MOTION_CODES
-        try:
-            disabled = client.fetch_disabled()
-        except MotionSettingsError as exc:
-            logging.getLogger(__name__).warning(
-                "motion settings unavailable, using the fixed allowlist error=%s",
-                exc,
-            )
+        disabled = fetch_disabled_or_fallback(
+            client, NORMAL_STARTUP_DISABLED_MOTION_CODES
+        )
         refresher = RefreshableMotionEngine(
             factory=engine_factory,
             disabled=disabled,
