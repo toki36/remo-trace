@@ -1061,6 +1061,15 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 
 - **Cloud SQL**: インスタンスは稼働時間で課金される。停止（`NEVER`）でインスタンス課金は止まるが、**ストレージとバックアップは残る**。夜間の自動処理は 23:00 JST の停止だけで、**朝の自動起動は無い**。次の起動は軍曹の手動 start（Start / Stop app）または Deploy app に依存する。停止時間は運用次第で、「半分になる」とは限らない。
 - **Cloud Run**: 最小インスタンス 0 なので待機中の課金はない。リクエスト数と実行時間で課金。
+- **操作ログの保持期間（`ACTION_LOG_RETENTION_DAYS`）**: 既定は `0` で、操作ログ（`action_logs`）は**自動では削除されない**。長く運用すると行が増え、Cloud SQL のストレージとバックアップを占める（停止中もストレージ課金は残る）。Deploy app はこの値をまだ渡していないため、設定するときは Cloud Run の backend に env を直接足す:
+
+  ```bash
+  # 例: 90日より古い操作ログを毎日削除する
+  gcloud run services update remo-trace-backend --region asia-northeast1 \
+    --update-env-vars ACTION_LOG_RETENTION_DAYS=90
+  ```
+
+  `1` 以上にすると、起動時に1回と、その後 24 時間ごとに、指定日数より古い操作ログを 1000 件ずつ削除する。負の値は起動エラー。`--update-env-vars` は他の env を消さず、Deploy app を再実行しても残る（Deploy app も同じ `--update-env-vars` を使う）。やめるときは `ACTION_LOG_RETENTION_DAYS=0` にするか `--remove-env-vars ACTION_LOG_RETENTION_DAYS` で外す。動いたかは backend のログ `action log retention applied`（`deleted` / `retention_days` / `cutoff`）で確認する。設定後の初回の削除で、期限を過ぎた既存の操作ログが消える点に注意する。
 - **Cloud Run（認識）**: WebSocket が開いている間はインスタンス課金（CPU・メモリ）。2 vCPU / 4 GiB で約 $0.16/時、無料枠（240,000 vCPU 秒・450,000 GiB 秒/月）を超えた分だけ。詳細は `docs/cloud-recognition.md` §4。
 - **パブリック IPv4 は付けない**（待機中の IPv4 課金を避ける）。
 - **Artifact Registry**: 0.5 GiB まで無料。直近 5 世代を保持し、30 日を超えた古い世代は削除する。
