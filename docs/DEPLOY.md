@@ -1045,8 +1045,9 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 
 1. 画面にログインし、左のメニューから **Live** を開く。
 2. 状態が「ライブ」になり、映像・骨格・判定名・信頼度・fps・最終更新が出ることを確認する。カメラ中継を止めると「映像待ち」になる。
-3. ログインせずに `POST /api/preview/token` を叩くと 401。`PREVIEW_WS_URL` が空なら 503。
-4. 帯域の実測は [cloud-recognition.md §10.3](./cloud-recognition.md#103-実測手順) の手順で行う。
+3. モーションを判定させたあと、判定名・信頼度が約3秒（`PREVIEW_MAX_MOTION_AGE_SECONDS`、既定 3 秒）で消え、映像と骨格は続くことを確認する。消えない、またはすぐ消える場合は認識の `PREVIEW_MAX_MOTION_AGE_SECONDS` を確認する（0 以下は起動エラー）。この体感は実機・実クラウドで未確認。
+4. ログインせずに `POST /api/preview/token` を叩くと 401。`PREVIEW_WS_URL` が空なら 503。
+5. 帯域の実測は [cloud-recognition.md §10.3](./cloud-recognition.md#103-実測手順) の手順で行う。
 
 **うまくいかないとき**:
 
