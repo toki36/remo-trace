@@ -48,6 +48,14 @@ export interface Appliance {
   createdAt: string;
 }
 
+export interface Motion {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  isEnabled: boolean;
+}
+
 export interface MotionBinding {
   id: string;
   cameraId?: string;
@@ -137,7 +145,9 @@ http://localhost:5173
 | `GET` | `/healthz` | ヘルスチェック | 全コンポーネント |
 | `POST` | `/internal/detections` | モーション認識結果の受信 | Python |
 | `GET` | `/api/cameras` | カメラ一覧 | フロント |
+| `GET` | `/internal/motions` | 認識用のモーション有効設定 | Python |
 | `GET` | `/api/motions` | モーション一覧 | フロント |
+| `PATCH` | `/api/motions/:id` | モーションの判定オン・オフ | フロント |
 | `GET` | `/api/appliances` | 家電一覧 | フロント |
 | `POST` | `/api/appliances` | 家電作成 | フロント |
 | `GET` | `/api/appliances/:id/state` | 家電状態取得 | フロント |
@@ -191,7 +201,7 @@ GET /api/cameras
 GET /api/motions
 ```
 
-レスポンス `200 OK`:
+レスポンス `200 OK`（`isEnabled` は認識がそのモーションを判定するかどうか）:
 
 ```json
 {
@@ -200,61 +210,125 @@ GET /api/motions
       "id": "motion-pose-right-hand-up",
       "code": "POSE_RIGHT_HAND_UP",
       "name": "右手上げ",
-      "description": "右手首を右肩より上で0.6秒保持"
+      "description": "右手首を右肩より上で0.6秒保持",
+      "isEnabled": true
     },
     {
       "id": "motion-swipe-right",
       "code": "MOTION_SWIPE_RIGHT",
       "name": "右スワイプ",
-      "description": "右手を右方向へスワイプ"
+      "description": "右手を右方向へスワイプ",
+      "isEnabled": true
+    },
+    {
+      "id": "motion-pose-left-hand-up",
+      "code": "POSE_LEFT_HAND_UP",
+      "name": "左手上げ",
+      "description": "左手首を左肩より上で0.45秒保持",
+      "isEnabled": true
+    },
+    {
+      "id": "motion-swipe-left",
+      "code": "MOTION_SWIPE_LEFT",
+      "name": "左スワイプ",
+      "description": "左手を左方向へスワイプ",
+      "isEnabled": true
     },
     {
       "id": "motion-finger-snap",
       "code": "MOTION_FINGER_SNAP",
       "name": "指パッチン",
-      "description": "右手を曲げた準備姿勢から人差し指を伸ばす"
+      "description": "右手を曲げた準備姿勢から人差し指を伸ばす",
+      "isEnabled": true
     },
     {
       "id": "motion-thumbs-up-move-up",
       "code": "MOTION_THUMBS_UP_MOVE_UP",
       "name": "Goodから上",
-      "description": "右手を親指上の状態にして上へ動かす"
+      "description": "右手を親指上の状態にして上へ動かす",
+      "isEnabled": true
     },
     {
       "id": "motion-thumbs-down-move-down",
       "code": "MOTION_THUMBS_DOWN_MOVE_DOWN",
       "name": "Badから下",
-      "description": "右手を親指下の状態にして下へ動かす"
+      "description": "右手を親指下の状態にして下へ動かす",
+      "isEnabled": true
     },
     {
       "id": "motion-clap",
       "code": "MOTION_CLAP",
       "name": "拍手",
-      "description": "左右の手を離した状態から近づけて叩く"
+      "description": "左右の手を離した状態から近づけて叩く",
+      "isEnabled": false
     },
     {
       "id": "motion-open-to-fist-down",
       "code": "MOTION_OPEN_TO_FIST_DOWN",
       "name": "パーからグーで下げる",
-      "description": "右手をパーからグーにしながら下へ動かす"
+      "description": "右手をパーからグーにしながら下へ動かす",
+      "isEnabled": false
     },
     {
       "id": "motion-hand-rotate-right",
       "code": "MOTION_HAND_ROTATE_RIGHT",
       "name": "右回し",
-      "description": "右手の手のひらを基準から時計回りに30度以上回す"
+      "description": "右手の手のひらを基準から時計回りに30度以上回す",
+      "isEnabled": false
     },
     {
       "id": "motion-hand-rotate-left",
       "code": "MOTION_HAND_ROTATE_LEFT",
       "name": "左回し",
-      "description": "左手の手のひらを基準から反時計回りに30度以上回す"
+      "description": "左手の手のひらを基準から反時計回りに30度以上回す",
+      "isEnabled": false
     }
   ]
 }
 ```
 
-モーションはPython認識サービスの実装と対応する固定データ。現在、作成・編集・削除APIはない。
+既定値は現在の本番挙動に合わせ、右手上げ・左手上げ・右スワイプ・左スワイプ・指パッチン・Goodから上・Badから下の7件が `true`、拍手・パーからグー・右回し・左回しの4件が `false`。
+
+### 5.2.1 モーションの判定オン・オフ
+
+```http
+PATCH /api/motions/:id
+```
+
+ログインが必要。リクエスト本文:
+
+```json
+{
+  "isEnabled": true
+}
+```
+
+- `200`: 更新後のモーション（`isEnabled` を含む）
+- `400`: 本文が不正、または `isEnabled` が無い
+- `404`: 指定した id が無い
+
+`isEnabled=false` にすると、認識（PC-A）はそのモーションを判定・送信せず、操作ログにも残らない。認識は起動時と30秒ごとに設定を取得するため、反映まで最大30秒ほどかかる。
+
+### 5.2.2 認識用のモーション設定取得
+
+```http
+GET /internal/motions
+```
+
+`INTERNAL_API_KEY` を設定した場合は `X-API-Key` が必須。
+
+レスポンス `200 OK`:
+
+```json
+{
+  "motions": [
+    { "code": "POSE_RIGHT_HAND_UP", "isEnabled": true },
+    { "code": "MOTION_CLAP", "isEnabled": false }
+  ]
+}
+```
+
+recognition は `GO_API_KEY` を `X-API-Key` に設定して取得する。取得に失敗した場合は現在の固定 allowlist（先頭7件）で動き続ける。
 
 ### 5.3 家電一覧取得
 

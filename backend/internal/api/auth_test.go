@@ -508,3 +508,20 @@ func TestInternalAPIKeyWithTrailingNewlineMatchesHeader(t *testing.T) {
 		t.Fatalf("valid key status = %d, want 200", response.StatusCode)
 	}
 }
+
+func TestInternalMotionsRequiresAPIKey(t *testing.T) {
+	server := newAuthTestServer(t, AuthOptions{InternalAPIKey: "shared-key"})
+	client := server.Client()
+
+	if response := doRequest(t, client, http.MethodGet, server.URL+"/internal/motions", "", nil); response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing key status = %d, want 401", response.StatusCode)
+	}
+	response := doRequest(t, client, http.MethodGet, server.URL+"/internal/motions", "", map[string]string{"X-API-Key": "shared-key"})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("valid key status = %d, body = %s", response.StatusCode, readBody(t, response))
+	}
+	body := readBody(t, response)
+	if !strings.Contains(body, `"code":"MOTION_CLAP"`) || !strings.Contains(body, `"isEnabled":false`) {
+		t.Fatalf("internal motions body = %s, want code and isEnabled", body)
+	}
+}

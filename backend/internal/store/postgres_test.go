@@ -550,3 +550,43 @@ func TestPostgresIRCommandKeepsDetectedAt(t *testing.T) {
 		t.Fatalf("claimed = %+v, want detectedAt %v", claimed, detectedAt)
 	}
 }
+
+func TestPostgresMotionEnabledDefaultsAndPersists(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+
+	motions, err := repository.ListMotions(ctx)
+	if err != nil {
+		t.Fatalf("ListMotions() error = %v", err)
+	}
+	enabled := map[string]bool{}
+	for _, motion := range motions {
+		enabled[motion.Code] = motion.IsEnabled
+	}
+	if !enabled["POSE_RIGHT_HAND_UP"] || enabled["MOTION_CLAP"] {
+		t.Fatalf("default isEnabled = %+v, want startup defaults", enabled)
+	}
+
+	updated, err := repository.UpdateMotionEnabled(ctx, "motion-clap", true)
+	if err != nil {
+		t.Fatalf("UpdateMotionEnabled() error = %v", err)
+	}
+	if !updated.IsEnabled {
+		t.Fatalf("updated = %+v, want enabled", updated)
+	}
+
+	// 別の取得でも DB に残っている。
+	again, err := repository.ListMotions(ctx)
+	if err != nil {
+		t.Fatalf("ListMotions() after update error = %v", err)
+	}
+	for _, motion := range again {
+		if motion.ID == "motion-clap" && !motion.IsEnabled {
+			t.Fatal("motion-clap did not persist across a read")
+		}
+	}
+
+	if _, err := repository.UpdateMotionEnabled(ctx, "missing", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing motion error = %v, want ErrNotFound", err)
+	}
+}
