@@ -7,6 +7,9 @@ export const LOGIN_PATH = "/login";
 
 /** API が 401 を返したときのエラー。呼び出し側で文言を変えられる。 */
 export class UnauthorizedError extends Error {
+  /** HTTP 401。文言に依存せず、呼び出し側が再接続などを止められるようにする。 */
+  readonly status = 401;
+
   constructor(message = "ログインが必要です") {
     super(message);
     this.name = "UnauthorizedError";

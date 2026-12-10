@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { LivePage } from "./LivePage";
+import { setLoginNavigator } from "~/lib/auth";
 
 const TOKEN = `v1.1765422000.${"a".repeat(64)}`;
 
@@ -101,6 +102,44 @@ test("LivePage はプレビュー無効（503）のときエラーを表示し�
     /利用できません/,
   );
   assert.equal(FakeWebSocket.instances.length, 0);
+});
+
+test("LivePage はトークン取得が401のときログインへ移動し、再接続しない", async () => {
+  let redirected = "";
+  setLoginNavigator((url) => {
+    redirected = url;
+  });
+  globals.WebSocket = FakeWebSocket;
+  let tokenRequests = 0;
+  globals.fetch = async (input: unknown) => {
+    if (String(input).endsWith("/api/preview/token")) {
+      tokenRequests += 1;
+      return reply({ error: "login required" }, 401);
+    }
+    return reply({ motions: [] });
+  };
+
+  try {
+    renderPage();
+
+    await waitFor(() => assert.equal(redirected, "/login?next=%2F"), {
+      timeout: 3000,
+    });
+    await screen.findByText("ライブ表示を開始できません", undefined, {
+      timeout: 3000,
+    });
+    assert.match(
+      screen.getByTestId("live-status").textContent ?? "",
+      /利用できません/,
+    );
+
+    // 再接続する実装なら 1 秒後にトークンを取り直す。ここでは増えないこと。
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal(tokenRequests, 1, "401 の後に視聴トークンを取り直した");
+    assert.equal(FakeWebSocket.instances.length, 0);
+  } finally {
+    setLoginNavigator(undefined);
+  }
 });
 
 function metaMessage(seq: number, code: string) {

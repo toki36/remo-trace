@@ -29,6 +29,7 @@ test("UnauthorizedError は 401 の目印になる", () => {
   const error = new UnauthorizedError();
   assert.equal(error.name, "UnauthorizedError");
   assert.equal(error.message, "ログインが必要です");
+  assert.equal(error.status, 401);
 });
 
 test("safeNextPath は内部パスだけを受け付ける", () => {
