@@ -52,7 +52,7 @@ const FPS_WINDOW_MS = 2_000;
 /** フレームを1枚も受け取れない接続の連続失敗。これを超えたら自動再接続を止める。 */
 const FAILURE_LIMIT = 3;
 const BLOCKED_MESSAGE =
-  "接続できませんでした。視聴枠（同時4人）が埋まっている可能性があります。他のタブや端末のライブ表示を閉じてから「再接続」を押してください。";
+  "接続できませんでした。視聴できる人数の上限に達した可能性があります。他のタブや端末のライブ表示を閉じてから「再接続」を押してください。";
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
