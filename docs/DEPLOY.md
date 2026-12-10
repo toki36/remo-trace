@@ -983,23 +983,38 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 続けてボタンを押すと、以前は押した順に1件ずつ直列で送っていた。古い指示が残ると、送信が終わるまで待たされ、意図と違う動作にもなる。そこで、まだ送っていない `send` は新しい命令で置き換える（最新優先）。
 
 - `send` をキューへ保存するとき、同じ `controllerId` の `PENDING` な `send` をすべて `DONE` にし、`error='superseded by newer command'` を付ける（保存と同時のトランザクション）。キューに残るのは新しい1件だけ。
+- 同じコントローラーへの並行保存は、PostgreSQL のトランザクション内ロック（`pg_advisory_xact_lock`）で直列化する。ロックを取ってから保存時刻を決めるので、同時に押しても保存順と時刻の順が一致し、未送信で残るのは1件だけ。
 - 実際に送信を始めた `IN_PROGRESS` の1件は取り消さない。`learn_start` / `learn_status` / `learn_stop` は対象外で、学習の順序は変えない。
-- claim でも `send` は各コントローラーの最新1件だけを返す。`limit` は学習命令のために従来どおり使う。
+- claim するときも、新しい `send` がある未送信の `send` は `DONE` にする。送信中だった命令のリースが切れて未送信のまま戻ってきた場合も、新しい指示に置き換えられたものとして配信しない（理由が残る）。後続の `send` が無いときは従来どおり再配信する。
+- `limit` は学習命令のために従来どおり使う。`send` は残る1件だけが返る。
 - 置き換えた古い命令は、キューの状態（`DONE` と理由）で分かる。操作ログ（ActionLog）は実行の記録なので書き換えない。古いボタン押下のログは、実際には送っていなくても残る。
-- 古い `send` は消さずに残す。送信中だった命令のリースが切れて未送信のまま戻った場合も、最新の1件を先に返し、最新の送信が終われば古い命令を配信する（指示を失わない）。
 
 変更の前後を比べるときの手順（実クラウド・実機は軍曹の作業）:
 
-1. 変更前のリビジョンで、同じボタンを素早く3回押す。続けて6.12 の `ir command claimed` と home-relay の `command timing` を `commandId` で並べ、各命令の `queueWaitMs` と `claimToStartMs` を記録する。変更前は3件とも `PENDING` から順に送られるため、2件目・3件目の待ちが大きくなる。
-2. 変更後のリビジョンで同じ操作をする。キューには1件だけ残り、`ir command claimed` は1件、`queueWaitMs` は保存から最初の claim まで（長いポーリング中なら約0.2秒以内）、`claimToStartMs` は claim 応答から送信開始までになる。
-3. 3回押し終わってから送信開始までの時間（最後の押下の時刻 − その命令の保存時刻 ＋ `queueWaitMs` ＋ `claimToStartMs`）を、変更前後で比べる。目標は通常時1秒以内（検出→送信完了の式は6.12 のとおり）。
-4. `queueWaitMs` / `claimToStartMs` が大きいままなら、home-relay の稼働と `CLAIM_WAIT_SECONDS`、`sendMs` が大きいなら ESP32 の応答を見る（実機の送信時間は軍曹の確認。ソフト側の値とは分けて扱う）。
-5. backend のログで `error=superseded by newer command` の件数も見る。押した回数と合っていれば、置き換えが効いている。`superseded` が0件で `PENDING` が複数残る場合は、変更前のリビジョンが動いている。
+1. **条件**: 中継役が claim する前に、同じボタンを素早く3回押す（3件とも最初の claim より前に保存される）。こうすると変更前は3件が `PENDING` で残り、変更後は2件が置き換わる。押す間隔が claim より長いと、置き換えは起きにくい。
+2. 変更前のリビジョンで同じ操作をし、6.12 の `ir command claimed` と home-relay の `command timing` を `commandId` で並べ、各命令の `queueWaitMs` と `claimToStartMs` を記録する。変更前は3件とも順に送られるため、2件目・3件目の待ちが大きくなる。
+3. 変更後のリビジョンで同じ操作をする。`ir command claimed` は1件だけになり、`queueWaitMs` は保存から claim まで（長いポーリング中なら約0.2秒以内）、`claimToStartMs` は claim 応答から送信開始までになる。
+4. **最後の押下から送信開始まで**は、次の式で見積もる。
+
+   `（保存時刻 − 最後の押下時刻）＋ queueWaitMs ＋ claimToStartMs ＋ 通信時間`
+
+   保存時刻はその命令の `createdAt`、最後の押下時刻は画面を見て記録した時刻。最新の命令は押した瞬間に保存されるので、ふつう最初の項はほぼ0秒。**通信時間（backend が claim してから中継役が応答を受け取るまで）は上の2つの計測値に含まれない近似**で、通常会場の回線では数十ms程度。正確に測るには backend の `claimedAt` と home-relay の受信時刻を突き合わせる。目標は通常時1秒以内（検出→送信完了の式は6.12 のとおり）。
+5. `queueWaitMs` / `claimToStartMs` が大きいままなら、home-relay の稼働と `CLAIM_WAIT_SECONDS`、`sendMs` が大きいなら ESP32 の応答を見る（実機の送信時間は軍曹の確認。ソフト側の値とは分けて扱う）。
+6. 置き換えが効いたかは、**DB の命令レコード**で見る（`superseded` はアプリログには出ない）。Cloud SQL へ接続して、次の件数を数える。
+
+   ```sql
+   SELECT error, count(*)
+   FROM ir_commands
+   WHERE type = 'send' AND created_at >= now() - interval '10 minutes'
+   GROUP BY error;
+   ```
+
+   3回押したとき、`superseded by newer command` が2件、`DONE` の成功（`error` が空）が1件なら期待どおり。`error` が空の `send` が3件残っている場合は、変更前のリビジョンが動いているか、押した間隔が claim より長い。
 
 #### Cloud Run への影響
 
 - backend は展示中 min1/max1 のまま。長いポーリングでもインスタンス数は増えない。
-- 待機中の claim は約20秒に1リクエスト（従来は5秒に1回）。保留中は 200ms ごとにキューの確認をする。1回の確認は、期限切れの再投入・送信済みの確定・取得の**3本の UPDATE 文を1トランザクション**で実行する（`store/postgres.go` の `ClaimIRCommands`）。空キューでも、中継役1台あたり待機中に概算 **5トランザクション・15本の UPDATE 文/秒**。実際に更新される行数はキュー次第で、Cloud SQL の負荷増加率は**未測定**。
+- 待機中の claim は約20秒に1リクエスト（従来は5秒に1回）。保留中は 200ms ごとにキューの確認をする。1回の確認は、期限切れの再投入・送信済みの確定・置き換え・取得の**4本の UPDATE 文を1トランザクション**で実行する（`store/postgres.go` の `ClaimIRCommands`）。空キューでも、中継役1台あたり待機中に概算 **5トランザクション・20本の UPDATE 文/秒**。実際に更新される行数はキュー次第で、Cloud SQL の負荷増加率は**未測定**。
 - **CPU 時間**: Cloud Run の既定（リクエスト処理中だけ CPU を割り当て）では、claim を保留している間もリクエスト時間として CPU が課金対象になる。1 vCPU / 512MiB を24時間保留し続けた場合の上限は約 $2.2/日（vCPU 約 $2.07、メモリ約 $0.11、東京のリスト価格の概算）。月間の無料枠（180,000 vCPU 秒・360,000 GiB 秒）で、1 vCPU 連続なら約2.1日分。展示が数日なら無料枠内か、超えても数ドル。**実請求額は未確認**。
 - 費用を優先するなら `CLAIM_WAIT_SECONDS=0` にする（待機中はリクエストがすぐ終わる）。その場合の取得間隔は `POLL_INTERVAL_SECONDS` で決まり、既定 0.2 秒なら遅延は小さいが、待機中のリクエスト数（5回/秒）が増える。
 - リクエストの実行時間は最大25秒。Cloud Run のタイムアウト（backend は3600秒）内で、home-relay 側も待ち時間の分だけ HTTP タイムアウトを延ばす。

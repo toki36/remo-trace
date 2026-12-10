@@ -6,14 +6,20 @@ import "github.com/NxTEND-THE-HACK/2026-Team-05/backend/internal/domain"
 // 付ける理由。ActionLog は実行時の記録なので変えず、キューの命令だけに残す。
 const irSupersededMessage = "superseded by newer command"
 
-// hasNewerPendingSend は、同じ controller に新しい未送信の send があるかを返す。
+// hasNewerSend は、同じ controller に新しい send（状態を問わない）があるかを返す。
+// 新しい指示に置き換えられた古い send は、もう配信しない。
 // 呼び出し側は m.mu を保持していること。
-func (m *Memory) hasNewerPendingSend(item domain.IRCommand, controllerID string) bool {
+func (m *Memory) hasNewerSend(item domain.IRCommand) bool {
 	for _, other := range m.irCommands {
-		if other.ID == item.ID || other.ControllerID != controllerID {
+		if other.ID == item.ID || other.ControllerID != item.ControllerID {
 			continue
 		}
-		if other.Type != domain.IRCommandSend || other.Status != domain.IRCommandPending {
+		if other.Type != domain.IRCommandSend {
+			continue
+		}
+		// 置き換え済みの命令は「新しい指示」として数えない。数えると、置き換えた
+		// 側まで連鎖して閉じてしまい、送る命令が無くなる。
+		if other.Error == irSupersededMessage {
 			continue
 		}
 		if other.CreatedAt.After(item.CreatedAt) ||

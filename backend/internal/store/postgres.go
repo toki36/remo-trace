@@ -254,10 +254,6 @@ func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand)
 		input.Status = domain.IRCommandPending
 	}
 	now := time.Now().UTC()
-	if input.CreatedAt.IsZero() {
-		input.CreatedAt = now
-	}
-	input.UpdatedAt = input.CreatedAt
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return domain.IRCommand{}, err
@@ -267,6 +263,20 @@ func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand)
 	// 連続操作で古い指示が順に送られるのを防ぐ。送信を始めた IN_PROGRESS は
 	// 取り消さない（実際に送信中の1件は完了させる）。学習命令は順序を守るため
 	// 対象外にする。
+	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
+		// 同じ controller への保存を直列化する。UPDATE と INSERT の間に別の保存が
+		// 割り込むと、両方が PENDING のまま残り、古い命令が配信され得る。
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, input.ControllerID); err != nil {
+			return domain.IRCommand{}, mapPostgresError(err)
+		}
+		// 保存時刻はロックを取ってから決める。並行保存でも保存順と時系列が一致し、
+		// どれが「最新」かがぶれない。
+		now = time.Now().UTC()
+	}
+	if input.CreatedAt.IsZero() {
+		input.CreatedAt = now
+	}
+	input.UpdatedAt = input.CreatedAt
 	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
 		if _, err := tx.Exec(ctx, `
 			UPDATE ir_commands
@@ -323,6 +333,25 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 		  AND (lease_expires_at IS NULL OR lease_expires_at <= $2)`, controllerID, now); err != nil {
 		return nil, err
 	}
+	// 最新優先: 新しい send がある未送信の send は、もう送らない。リースが切れて
+	// 戻ってきた古い命令も、新しい指示に置き換えられたものとして閉じる。
+	// 送信開始済みの処理、後続がない場合のリース回復、学習命令は従来どおり。
+	if _, err := tx.Exec(ctx, `
+		UPDATE ir_commands
+		SET status = 'DONE', error = $2, updated_at = $3
+		WHERE controller_id = $1
+		  AND type = 'send'
+		  AND status = 'PENDING'
+		  AND EXISTS (
+		    SELECT 1 FROM ir_commands newer
+		    WHERE newer.controller_id = $1
+		      AND newer.type = 'send'
+		      AND newer.error IS DISTINCT FROM $4
+		      AND (newer.created_at > ir_commands.created_at
+		        OR (newer.created_at = ir_commands.created_at AND newer.id > ir_commands.id))
+		  )`, controllerID, irSupersededMessage, now, irSupersededMessage); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `
 		UPDATE ir_commands
 		SET status = 'IN_PROGRESS',
@@ -342,19 +371,6 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 			      WHERE start.id = pending.action_id
 			        AND start.type = 'learn_start'
 			        AND start.status <> 'DONE'
-			    )
-			  )
-			  -- 最新優先: send は各 controller の最新1件だけを配信する。古い send を
-			  -- まとめて順に送らない（学習命令は従来どおり limit まで返す）。
-			  AND NOT (
-			    pending.type = 'send'
-			    AND EXISTS (
-			      SELECT 1 FROM ir_commands newer
-			      WHERE newer.controller_id = pending.controller_id
-			        AND newer.type = 'send'
-			        AND newer.status = 'PENDING'
-			        AND (newer.created_at > pending.created_at
-			          OR (newer.created_at = pending.created_at AND newer.id > pending.id))
 			    )
 			  )
 			ORDER BY pending.created_at, pending.id

@@ -218,14 +218,25 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 		item.UpdatedAt = now
 		m.irCommands[id] = item
 	}
+	// 最新優先: 新しい send がある未送信の send は、もう送らない。リースが切れて
+	// 戻ってきた古い命令も、新しい指示に置き換えられたものとして閉じる。
+	// 送信開始済みの処理、後続がない場合のリース回復、学習命令は従来どおり。
+	for id, item := range m.irCommands {
+		if item.ControllerID != controllerID || item.Type != domain.IRCommandSend ||
+			item.Status != domain.IRCommandPending {
+			continue
+		}
+		if !m.hasNewerSend(item) {
+			continue
+		}
+		item.Status = domain.IRCommandDone
+		item.Error = irSupersededMessage
+		item.UpdatedAt = now
+		m.irCommands[id] = item
+	}
 	items := make([]domain.IRCommand, 0, len(m.irCommands))
 	for _, item := range m.irCommands {
 		if item.ControllerID != controllerID || item.Status != domain.IRCommandPending {
-			continue
-		}
-		// 最新優先: send は各 controller の最新1件だけを配信する。古い send を
-		// まとめて順に送らない（学習命令は従来どおり limit まで返す）。
-		if item.Type == domain.IRCommandSend && m.hasNewerPendingSend(item, controllerID) {
 			continue
 		}
 		// 学習停止は、同じセッションの学習開始が実行完了するまで配信しない。

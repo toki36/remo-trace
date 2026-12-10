@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -659,8 +660,8 @@ func TestPostgresClaimReturnsOnlyLatestSend(t *testing.T) {
 		t.Fatalf("ir-old = %+v, want IN_PROGRESS untouched", sending)
 	}
 
-	// 送信中だった ir-old のリースが切れて未送信のまま戻っても、古い send を
-	// 配信せず、最新の1件だけを返す。
+	// 送信中だった ir-old のリースが切れても、新しい send に置き換えられた
+	// 古い命令は配信しない。理由を残して閉じる。
 	second, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("ClaimIRCommands() error = %v", err)
@@ -668,7 +669,6 @@ func TestPostgresClaimReturnsOnlyLatestSend(t *testing.T) {
 	if len(second) != 1 || second[0].ID != "ir-new" {
 		t.Fatalf("second claim = %+v, want only ir-new", second)
 	}
-	// 古い send は捨てずに残す。最新の送信が終われば配信できる。
 	if err := repository.CompleteIRCommand(ctx, "ir-new", 1, true, "", nil, now.Add(6*time.Second)); err != nil {
 		t.Fatalf("CompleteIRCommand(ir-new) error = %v", err)
 	}
@@ -676,7 +676,111 @@ func TestPostgresClaimReturnsOnlyLatestSend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClaimIRCommands() error = %v", err)
 	}
-	if len(third) != 1 || third[0].ID != "ir-old" || third[0].Attempts != 2 {
-		t.Fatalf("third claim = %+v, want ir-old retried", third)
+	if len(third) != 0 {
+		t.Fatalf("third claim = %+v, want nothing (ir-old was superseded)", third)
+	}
+	superseded, err := repository.IRCommandByID(ctx, "ir-old")
+	if err != nil {
+		t.Fatalf("IRCommandByID(ir-old) error = %v", err)
+	}
+	if superseded.Status != domain.IRCommandDone || superseded.Error != "superseded by newer command" {
+		t.Fatalf("ir-old = %+v, want DONE with superseded message", superseded)
+	}
+}
+
+func TestPostgresClaimRecoversLeaseWithoutNewerSend(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+		ID:           "ir-only",
+		ControllerID: "main-ir",
+		Params:       []byte(`{}`),
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", err)
+	}
+	if _, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 100*time.Millisecond, now.Add(time.Second)); err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	// 後続の send が無ければ、リース切れの未送信命令は従来どおり戻す。
+	reclaimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(reclaimed) != 1 || reclaimed[0].ID != "ir-only" || reclaimed[0].Attempts != 2 {
+		t.Fatalf("reclaimed = %+v, want ir-only retried", reclaimed)
+	}
+}
+
+func TestPostgresConcurrentSendEnqueueKeepsOnlyLatest(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	const workers = 10
+	start := make(chan struct{})
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, errs[i] = repository.EnqueueIRCommand(ctx, domain.IRCommand{
+				ID:           fmt.Sprintf("ir-%02d", i),
+				ControllerID: "main-ir",
+				Params:       []byte(`{}`),
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("EnqueueIRCommand() #%d error = %v", i, err)
+		}
+	}
+
+	// 並行に保存しても、未送信で残るのは1件だけ。
+	var pending int
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT count(*) FROM ir_commands
+		WHERE controller_id = 'main-ir' AND type = 'send' AND status = 'PENDING'`).Scan(&pending); err != nil {
+		t.Fatalf("count pending: %v", err)
+	}
+	if pending != 1 {
+		t.Fatalf("pending sends = %d, want 1", pending)
+	}
+	var superseded int
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT count(*) FROM ir_commands
+		WHERE controller_id = 'main-ir' AND type = 'send' AND error = $1`, irSupersededMessage).Scan(&superseded); err != nil {
+		t.Fatalf("count superseded: %v", err)
+	}
+	if superseded != workers-1 {
+		t.Fatalf("superseded sends = %d, want %d", superseded, workers-1)
+	}
+
+	// 残った1件は、保存順で最後（保存時刻が最新）の命令。
+	var pendingAt, latestAt time.Time
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT created_at FROM ir_commands
+		WHERE controller_id = 'main-ir' AND type = 'send' AND status = 'PENDING'`).Scan(&pendingAt); err != nil {
+		t.Fatalf("pending created_at: %v", err)
+	}
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT max(created_at) FROM ir_commands
+		WHERE controller_id = 'main-ir' AND type = 'send'`).Scan(&latestAt); err != nil {
+		t.Fatalf("max created_at: %v", err)
+	}
+	if !pendingAt.Equal(latestAt) {
+		t.Fatalf("pending createdAt = %v, want the latest %v", pendingAt, latestAt)
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].Error != "" {
+		t.Fatalf("claimed = %+v, want the single latest send", claimed)
 	}
 }
