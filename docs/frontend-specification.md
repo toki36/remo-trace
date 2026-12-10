@@ -5,8 +5,8 @@
 | 対象 | フロントエンド開発者・バックエンド連携担当 |
 | プロダクト名 | Remo-Trace |
 | 実装ディレクトリ | `front/` |
-| 最終更新日 | 2026-08-21 |
-| 実装ブランチ | `feature/implement-ui-screens` |
+| 最終更新日 | 2026-12-10 |
+| 実装ブランチ | `main` |
 | 関連仕様 | `docs/backend-api-specification.md`, `docs/frontend-ir-api-specification.md`, `docs/mvp-specification.md` |
 
 ---
@@ -86,6 +86,7 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 | 折りたたみ可 | 各ページ本体                                |
 |            |                                              |
 | · Dashboard|                                              |
+| · Live     |                                              |
 | · Devices  |                                              |
 |   └ <name> |  → /devices/:deviceId                        |
 +------------+---------------------------------------------+
@@ -102,6 +103,7 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 | 項目 | 遷移先 | データ源 |
 |---|---|---|
 | Dashboard | `/` | 固定 |
+| Live | `/live` | 固定（映像は `POST /api/preview/token` と認識サービスの WebSocket） |
 | Devices グループ配下の各家電名 | `/devices/:deviceId` | `GET /api/appliances` |
 
 ---
@@ -112,14 +114,16 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 
 | パス | ルートファイル | ページコンポーネント | 用途 |
 |---|---|---|---|
+| `/login` | `routes/login.tsx` | `LoginPage` | ログイン（`AppLayout` の外） |
 | `/` | `routes/dashboard.tsx` | `DashboardPage` | サマリー + 直近ログ |
-| `/motions` | `routes/motions.tsx` | `MotionsPage` | モーション一覧 |
+| `/live` | `routes/live.tsx` | `LivePage` | カメラ映像・骨格・判定のライブ表示 |
+| `/motions` | `routes/motions.tsx` | `MotionsPage` | モーション一覧・判定のオン/オフ |
 | `/devices` | `routes/devices.tsx` | `DevicesPage` | 家電一覧・登録 |
 | `/devices/:deviceId` | `routes/device-detail.tsx` | `DeviceDetailPage` | 家電詳細・手動制御 |
 | `/bindings` | `routes/bindings.tsx` | `BindingsPage` | バインディング管理 |
 | `/logs` | `routes/logs.tsx` | `LogsPage` | 実行ログ一覧 |
 
-全ルートは `components/layout/AppLayout.tsx` 配下。
+`/login` 以外の画面ルートは `components/layout/AppLayout.tsx` 配下。`AppLayout` は `GET /api/auth/me` を見て、未ログインなら `/login?next=<元のパス>` へ移動する。管理 API が 401 を返したときも同じログイン画面へ移動する（`front/app/lib/auth.ts`）。
 
 ---
 
@@ -141,9 +145,21 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 ### 6.2 Motions（`/motions`）
 
 - `GET /api/motions` の一覧テーブル
-- 列の目安: 名称、コード、説明 等
+- 列: Preview（3D プレビューの再生）、Name、Code、Description、判定（`Switch`）
 - 取得エラー時は `ApiErrorAlert`（再試行付き）を表示し、空の表にしない
 - `BackToDashboard`
+
+判定のオン・オフ:
+
+| 項目 | 仕様 |
+|---|---|
+| 操作 | 行ごとの `Switch`。押すと `PATCH /api/motions/:id` に `{ "isEnabled": true/false }` を送る（`updateMotionEnabled`） |
+| 表示 | 送信前にその行だけ楽観的に切り替える。失敗したらその行だけ元へ戻し、`message.error` で理由を表示する |
+| 同時操作 | 行ごとに処理中フラグを持ち、その行の `Switch` は loading / disabled にする。別の行は同時に切り替えられる |
+| 反映 | PC-A の認識は起動時と約 30 秒ごとに `GET /internal/motions` を取得する。変更は最大 30 秒ほどで反映される |
+| オフの扱い | オフのモーションは認識・操作・操作ログの対象外。画面上部にもその旨を表示する |
+
+3D プレビューは行の再生ボタンで `Modal` を開いて表示する（`getMotionClip` にあるモーションだけ）。
 
 ### 6.3 Devices（`/devices`）
 
@@ -213,7 +229,26 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 - `GET /healthz` を約 10 秒間隔でポーリング（`useApiHealth`）
 - 表示: 「オンライン」/「オフライン」の Badge と API ベース URL
 
-### 6.8 共通: キーボード操作とエラー表示
+### 6.8 Live（`/live`）
+
+カメラ映像に手の骨格と判定中のモーションを重ねて表示する。映像は保存しない。
+
+| 要素 | 仕様 |
+|---|---|
+| 接続 | 画面を開くと `POST /api/preview/token` で 60 秒の視聴トークンと認識サービスの WebSocket URL を取る。トークンは URL ではなく `Sec-WebSocket-Protocol`（`remo-preview.v1`）で渡す |
+| 状態 | 接続中 / ライブ / 映像待ち / 再接続中 / 利用できません（`Tag` で色分け） |
+| 映像 | 受け取った JPEG を canvas に描き、同じフレームの骨格を重ねる。骨格は左手が水色、右手がオレンジ |
+| 判定 | 判定中のモーション名と信頼度（%）を表示する。名前は `GET /api/motions` の一覧とコードで突き合わせる |
+| 計測 | fps（直近 2 秒のフレーム数）と最終更新時刻を表示する |
+| 映像待ち | 接続直後、または 3 秒以上新しいフレームが来ないときに「映像待ち」へ切り替える |
+| 再接続 | WebSocket が切れたら指数バックオフ（1 秒から最大 30 秒）で再接続する。最初のフレームが来たら待ち時間を戻す |
+| 利用できません | `POST /api/preview/token` が 401（未ログイン）または 503（ライブ表示が未設定、または画面ログインが無効な構成）を返したとき。自動再接続はしない |
+| 取得エラー | 401 はログイン画面へ移動する。503 は「ライブ表示を開始できません」と、API の `error` 文言を表示する |
+
+バックエンド側の設定（`PREVIEW_WS_URL`、`INTERNAL_API_KEY`、認識サービスの公開）と配備手順は
+`docs/DEPLOY.md` §6.12 を参照する。
+
+### 6.9 共通: キーボード操作とエラー表示
 
 - クリックで遷移する要素は、キーボードでも同じ操作ができる。
   - サマリーカード（`SummaryCard`）: `role="button"`、Tab でフォーカス、Enter / Space で遷移。フォーカス時は outline を表示する。読み込み中も `aria-label="<タイトル> を開く"` を付ける。
@@ -246,16 +281,29 @@ front/app/
 │       ├── DeviceBindingPanel.tsx
 │       └── NewMotionModal.tsx
 ├── pages/
+│   ├── LoginPage.tsx
 │   ├── DashboardPage.tsx
+│   ├── LivePage.tsx
 │   ├── MotionsPage.tsx
 │   ├── DevicesPage.tsx
 │   ├── DeviceDetailPage.tsx
 │   ├── BindingsPage.tsx
 │   └── LogsPage.tsx
 ├── routes/                  # RR ルートエントリ（meta 等）
+│   ├── login.tsx
+│   ├── dashboard.tsx
+│   ├── live.tsx
+│   ├── motions.tsx
+│   ├── devices.tsx
+│   ├── device-detail.tsx
+│   ├── bindings.tsx
+│   └── logs.tsx
 ├── hooks/
 │   ├── queryKeys.ts
 │   ├── useApiHealth.ts
+│   ├── useApplianceState.ts
+│   ├── useIRController.ts
+│   ├── useLivePreview.ts
 │   ├── useMotions.ts
 │   ├── useAppliances.ts
 │   ├── useActions.ts
@@ -263,7 +311,9 @@ front/app/
 │   ├── useLogs.ts
 │   └── useExecuteAction.ts
 ├── lib/
+│   ├── auth.ts              # ログイン画面への誘導・戻り先
 │   ├── apiError.ts          # API エラーの文言整形
+│   ├── livePreview.ts       # 視聴トークン・再接続・骨格の描画
 │   └── logs.ts              # ログのマージ・追加読み込み判定
 ├── services/
 │   └── backendApiClient.ts
@@ -287,6 +337,7 @@ front/app/
 | キー | 用途 |
 |---|---|
 | `["health"]` | `/healthz` |
+| `["session"]` | ログイン状態（`GET /api/auth/me`） |
 | `["cameras"]` | カメラ一覧（クライアントに用意） |
 | `["motions"]` | モーション |
 | `["appliances"]` | 家電 |
@@ -301,6 +352,7 @@ front/app/
 | バインディング作成 | `bindings`（必要なら関連一覧） |
 | アクション手動実行 | `logs` |
 | 家電作成 | `appliances` |
+| モーションの判定オン・オフ | `motions` |
 | バインディングの有効・無効 | `bindings` |
 | バインディング削除 | `bindings` |
 
@@ -308,9 +360,12 @@ front/app/
 
 | 関数 | 説明 |
 |---|---|
-| `request<T>(path, init?)` | 共通 `fetch`。JSON、エラー時は `error` フィールドまたは HTTP 文言 |
+| `request<T>(path, init?)` | 共通 `fetch`。`credentials: "include"` でセッション Cookie を送り、401 はログイン画面へ誘導する |
 | `getApiBaseUrl()` | 表示・デバッグ用 |
 | `getSnapshot()` | cameras/motions/appliances/actions/bindings/logs を並列取得 |
+| `updateMotionEnabled(motionId, isEnabled)` | `PATCH /api/motions/:id`（判定のオン・オフ） |
+| `login(password)` / `logout()` / `getSession()` | `/api/auth/login` / `logout` / `me` |
+| `createPreviewToken()` | `POST /api/preview/token`（Live の視聴トークン） |
 | `saveBinding(input)` | `POST /api/bindings` |
 | `updateBinding(bindingId, isEnabled)` | `PATCH /api/bindings/:id`（有効・無効） |
 | `deleteBinding(bindingId)` | `DELETE /api/bindings/:id` |
@@ -328,7 +383,7 @@ front/app/
 | 型 | 要点 |
 |---|---|
 | `Camera` | id, name, streamUrl, location, isEnabled, createdAt |
-| `Motion` | id, code, name, description |
+| `Motion` | id, code, name, description, isEnabled（判定するか） |
 | `Appliance` | id, name, category, controlProvider, controllerId?, createdAt |
 | `Action` | `providerType` を判別キーにした `TuyaAction | IRAction` |
 | `Action.params` | TuyaパラメータまたはESP32_IRのcontrollerId/signal/repeat |
@@ -337,6 +392,8 @@ front/app/
 | `CreateBindingRequest` | cameraId?, motionId, actionId |
 | `ExecuteActionResponse` | success, message? |
 | `BackendSnapshot` | 上記コレクションの一括 |
+| `SessionState` | authenticated, authEnabled? |
+| `PreviewToken` | token, url, expiresAt, ttlSeconds |
 
 詳細なリクエスト/レスポンス契約は `docs/backend-api-specification.md` および `backend/openapi.yaml` を正とする。
 
@@ -349,8 +406,13 @@ front/app/
 | Method | Path | 画面・機能 |
 |---|---|---|
 | GET | `/healthz` | ApiStatusBadge |
+| POST | `/api/auth/login` | ログイン |
+| POST | `/api/auth/logout` | ヘッダーのログアウト |
+| GET | `/api/auth/me` | 起動時のログイン確認・ヘッダー |
 | GET | `/api/cameras` | snapshot 等 |
-| GET | `/api/motions` | Motions, フォーム, 表示 join |
+| GET | `/api/motions` | Motions, Live の判定名, フォーム, 表示 join |
+| PATCH | `/api/motions/:id` | Motions の判定オン・オフ |
+| POST | `/api/preview/token` | Live の視聴トークン |
 | GET | `/api/appliances` | Devices, Sidebar, Detail |
 | POST | `/api/appliances` | Devices 登録 |
 | GET | `/api/actions` | フォーム, Manual Control, join |
@@ -368,7 +430,9 @@ front/app/
 | DELETE | `/api/bindings/:id` | Bindings / バインディング削除 |
 | GET | `/api/logs?limit=&before=` | Dashboard, Logs（`before` で追加読み込み） |
 
-認証: 現行フロントは API キー/トークンを付与しない（バックエンドがローカル前提の場合に合わせる）。
+認証: 共通の `request` は `credentials: "include"` を付け、ブラウザのセッション Cookie（`remo_session`）を backend へ送る。
+`ADMIN_PASSWORD` を設定した環境ではログインが必要で、`POST /api/auth/login` 以外で 401 が返ったら `/login?next=<元のパス>` へ移動する。
+`ADMIN_PASSWORD` が空のローカル開発ではログイン不要。フロントは `X-API-Key` / `X-Relay-Token` を扱わない（家側の認識・中継役だけが使う）。
 
 ---
 
@@ -381,7 +445,10 @@ front/app/
 | ログ confidence / 詳細エラー | フィールドがあれば表示拡張可。現状は API 応答範囲 | BE |
 | カメラ死活の高精度表示 | 専用 API なし。既存フィールド頼み | BE / micon |
 | リアルタイム更新 | `/api/logs/stream` のSSEをログ表示中だけ購読。切断時は30秒間隔のQuery再取得で補完 | BE |
-| モーションマスタ新規作成 | UI は binding 作成が中心 | 仕様 |
+| モーションマスタ新規作成 | 新規作成・編集・削除は未対応。判定のオン・オフだけ画面から変更できる | 仕様 |
+| 判定オン・オフの反映 | PC-A の認識は約30秒ごとに設定を取得するため、変更が届くまで最大30秒ほどかかる | recognition |
+| ライブ表示（`/live`） | 認識サービスの `/preview` が公開され、backend に `PREVIEW_WS_URL` が設定されている場合だけ使える。未設定は「利用できません」 | BE / DEPLOY §6.12 |
+| 画面ログイン | `ADMIN_PASSWORD` が空のローカル開発ではログイン不要。本番相当ではログイン必須 | 運用 |
 | camera 単位のアクション選択 | BE は motion→action 中心。cameraId は optional メタ | `backend-api-specification.md` §1 |
 | 仮デモ UI | 専用ルート・welcome・旧 mock は削除済み（`5a89fb4`） | — |
 
@@ -447,3 +514,4 @@ npm run dev
 | 日付 | 内容 |
 |---|---|
 | 2026-08-06 | 初版。実装済み UI（多ページ・ダーク・手動制御）を仕様として固定 |
+| 2026-12-10 | ログイン（セッション Cookie）、Live（`/live`）、モーションの判定オン・オフを実装に合わせて追記。API 一覧と認証の記述を更新 |
