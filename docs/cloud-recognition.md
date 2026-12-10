@@ -40,7 +40,7 @@ flowchart LR
 | front / DB | 変更なし | 事実 |
 
 - クラウドから家へは接続しない（家 → クラウドの外向きのみ）。
-- 1 セッション = 1 WebSocket 接続。**取り込み（`/ws/frames`）は同時 1**（アプリ側の 1 接続ガードで担保。2 本目は 429）。Cloud Run は max instances 1・concurrency 6（取り込み 1 + 視聴 4 + 予備 1、§10.1）。concurrency はプラットフォームの枠で、取り込みの 1 本制限の代わりにはならない。ライブ表示（`/preview`）は §10。
+- 1 セッション = 1 WebSocket 接続。**取り込み（`/ws/frames`）は同時 1**（アプリ側の 1 接続ガードで担保。2 本目は 429）。Cloud Run は max instances 1・concurrency 6（既定の配分は取り込み 1 + 視聴 4 + 予備 1。視聴は `PREVIEW_MAX_VIEWERS` で 1〜5 に変更可、§10.1・§10.4）。concurrency はプラットフォームの枠で、取り込みの 1 本制限の代わりにはならない。ライブ表示（`/preview`）は §10。
 - 現在の recognition は「家のカメラを自分で読む」実装（`recognition/src/gesture_recognition/stream/`）。クラウド版は入力だけを WebSocket に差し替え、認識・送信のロジックは共通にする（#2）。
 
 ## 2. データの流れと見積もり
