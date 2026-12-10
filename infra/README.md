@@ -22,7 +22,8 @@ v2（クラウド準備）の GCP 資源を再現するための Terraform。担
 - backend は SSE を切らないよう、Cloud Run のリクエスト上限を `3600s` にしている。
 - recognition は `recognition_enabled`（既定 `false`）が `true` のときだけ作る。秘密の版とイメージが揃い、#196（WebSocket 入力）・#200（GL ライブラリ）が入ってから有効にする。WebSocket で家のカメラ中継から JPEG を受ける。min 0・max 1・Cloud Run の同時リクエスト 6（取り込み 1 + 視聴 4 + 予備 1。取り込みの 1 本制限はアプリ側、`docs/cloud-recognition.md` §10.4）、リクエスト上限 `recognition_timeout_seconds`（既定 3600 秒）、CPU / メモリは `recognition_cpu` / `recognition_memory`（既定 2 / 4Gi）。認証は HMAC トークン（`v1.<kid>.<exp>.<sig>` の4項目、5分期限）を主とし、`GO_API_KEY`（`internal-api-key`）を Secret Manager から読む。HMAC の kid 一覧 `recognition-ingest-keys` をファイルとしてマウントする（`RECOGNITION_INGEST_KEYS_FILE`）。旧 `WS_API_KEY`（`recognition-ingest-secret`）は `recognition_allow_legacy_key=true` の非公開移行中だけ参照する（初回配備では使わない。`docs/DEPLOY.md` §6.7（#231）のローテーション、§6.8（#232）の旧鍵撤去）。`recognition_camera_id` は検出イベントの camera_id（既定 `cloud-camera`）。
 
-- ライブプレビュー（#311）は、recognition の `PREVIEW_ENABLED=true` と、backend の `PREVIEW_WS_URL`（`wss://<認識の URL>/preview`）で有効になる。Terraform は `recognition_enabled=true` かつ `recognition_allow_unauthenticated=true` かつ `preview_ws_url` が空でないときだけ backend に渡す（認識サービスが無効なら URL も残さない）。視聴者がいるときだけ、認識が終わった最新フレームを骨格と組で再配信し、鍵は `internal-api-key` を HMAC に使う（新しい秘密は増やさない）。backend → recognition の URL 参照は循環するため Terraform では `preview_ws_url` 変数（既定 空）で渡し、通常は deploy workflow が認識の配備後に設定する。- 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
+- ライブプレビュー（#311）は、recognition の `PREVIEW_ENABLED=true` と、backend の `PREVIEW_WS_URL`（`wss://<認識の URL>/preview`）で有効になる。Terraform は `recognition_enabled=true` かつ `recognition_allow_unauthenticated=true` かつ `preview_ws_url` が空でないときだけ backend に渡す（認識サービスが無効なら URL も残さない）。視聴者がいるときだけ、認識が終わった最新フレームを骨格と組で再配信し、鍵は `internal-api-key` を HMAC に使う（新しい秘密は増やさない）。backend → recognition の URL 参照は循環するため Terraform では `preview_ws_url` 変数（既定 空）で渡し、通常は deploy workflow が認識の配備後に設定する。
+- 公開設定は front / backend / recognition で別の変数に分かれ、**サービスごとに独立**している。
   - `front_allow_unauthenticated`: `false`（非公開）が既定。確認は `gcloud run services proxy` で行い、一般公開するときだけ `true` にする（ログインは必須）。
   - `backend_allow_unauthenticated`: **`true`（必須）**。家の recognition・中継役は Cloud Run の IAM トークンを持たず、アプリの鍵だけで backend を呼ぶ。公開したうえで、セッション・`X-API-Key`・`X-Relay-Token` で守る。
   - `recognition_allow_unauthenticated`: 家のカメラ中継から接続するときだけ `true`。`true` でも HMAC トークンを必須にする。旧 `WS_API_KEY` は、非公開かつ `recognition_allow_legacy_key=true` のときだけ使う。
@@ -49,7 +50,7 @@ Secret Manager の秘密名と、各サービスが読む環境変数の対応�
 | Secret Manager の秘密名 | 環境変数名 | 使うサービス | 備考 |
 |---|---|---|---|
 | `database-url` | `DATABASE_URL` | backend | Cloud SQL への接続文字列（プライベート IP、`sslmode=require`） |
-| `internal-api-key` | `INTERNAL_API_KEY`（backend・front） / `GO_API_KEY`（recognition） | backend・front・recognition | 検出イベントの共有鍵。front は中継する実クライアント IP が front 由来であることを示す署名にも同じ値を使う。recognition は家側で同じ値を `GO_API_KEY` に設定する |
+| `internal-api-key` | `INTERNAL_API_KEY`（backend・front） / `GO_API_KEY`（recognition） | backend・front・recognition | 検出イベントの共有鍵。front は中継する実クライアント IP が front 由来であることを示す署名にも同じ値を使う。ライブ表示（#311）の視聴トークンの署名（backend）と検証（recognition）にも使う（取り込み `/ws/frames` は別の鍵 `recognition-ingest-keys`）。recognition は家側で同じ値を `GO_API_KEY` に設定する |
 | `relay-token` | `RELAY_TOKEN` | backend・home-relay | 中継 API の共有トークン。home-relay は家側で同じ値を設定する |
 | `admin-session-secret` | `SESSION_SECRET` | backend | 画面セッション Cookie の署名鍵 |
 | `recognition-ingest-secret` | `WS_API_KEY` | recognition（家のカメラ中継と共有） | 旧方式の静的 `X-API-Key`。`recognition_allow_legacy_key=true` の非公開移行中だけ参照する。初回配備では登録・参照しない（撤去は `docs/DEPLOY.md` §6.8（#232）） |
