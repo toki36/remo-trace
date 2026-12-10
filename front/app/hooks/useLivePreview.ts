@@ -14,11 +14,16 @@ import { nextReconnectDelay, parsePreviewMessage, previewProtocols } from "~/lib
 
 export type LiveStatus = "connecting" | "live" | "waiting" | "retrying" | "error";
 
+/** JPEG とそのフレームの骨格メタデータの組。画像を描いた時点で骨格も描く。 */
+export interface LiveFrame {
+  url: string;
+  meta: PreviewMetaMessage | null;
+}
+
 export interface LivePreviewState {
   status: LiveStatus;
   message: string | null;
-  meta: PreviewMetaMessage | null;
-  frameUrl: string | null;
+  frame: LiveFrame | null;
   fps: number;
   lastFrameAt: number | null;
 }
@@ -26,8 +31,7 @@ export interface LivePreviewState {
 const INITIAL: LivePreviewState = {
   status: "connecting",
   message: null,
-  meta: null,
-  frameUrl: null,
+  frame: null,
   fps: 0,
   lastFrameAt: null,
 };
@@ -57,6 +61,7 @@ export function useLivePreview(): LivePreviewState {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     let objectUrl: string | null = null;
+    let pendingMeta: PreviewMetaMessage | null = null;
     let lastFrameAt = 0;
     let frameTimes: number[] = [];
 
@@ -78,7 +83,8 @@ export function useLivePreview(): LivePreviewState {
       const message = parsePreviewMessage(raw);
       if (message === null) return;
       if (message.type === "meta") {
-        update({ meta: message });
+        // 画像が届くまで骨格は描かない。直後のバイナリと組にして state へ入れる。
+        pendingMeta = message;
       } else if (message.state === "waiting") {
         update({ status: "waiting", message: "映像待ち" });
       }
@@ -91,10 +97,13 @@ export function useLivePreview(): LivePreviewState {
       frameTimes.push(now);
       const previous = objectUrl;
       objectUrl = URL.createObjectURL(blob);
+      // この JPEG に対応するメタデータだけを組にする（後続のメタデータとは混ぜない）。
+      const meta = pendingMeta;
+      pendingMeta = null;
       update({
         status: "live",
         message: null,
-        frameUrl: objectUrl,
+        frame: { url: objectUrl, meta },
         fps: Math.round((frameTimes.length / (FPS_WINDOW_MS / 1_000)) * 10) / 10,
         lastFrameAt: now,
       });

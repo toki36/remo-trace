@@ -30,7 +30,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any, Callable
 
-from .domain.models import LandmarkFrame
+from .domain.models import CapturedFrame, LandmarkFrame
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +90,14 @@ class PreviewState:
         self._hands: list[dict[str, Any]] = []
         self._hands_sequence: int | None = None
         self._motion: dict[str, Any] | None = None
+        self._video: CapturedFrame | None = None
 
     def update_landmarks(
-        self, frame: LandmarkFrame, *, sequence: int | None = None
+        self,
+        frame: LandmarkFrame,
+        *,
+        sequence: int | None = None,
+        video_frame: CapturedFrame | None = None,
     ) -> None:
         hands = [
             {
@@ -107,6 +112,9 @@ class PreviewState:
         with self._lock:
             self._hands = hands
             self._hands_sequence = sequence
+            # 骨格と組で配信する JPEG。認識が終わったフレームだけを残す。
+            if video_frame is not None:
+                self._video = video_frame
 
     def update_detection(
         self,
@@ -125,22 +133,25 @@ class PreviewState:
                 "seq": sequence,
             }
 
-    def snapshot(
-        self, sequence: int | None = None
-    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-        """Return landmarks only for ``sequence``.
+    def recognized_frame(
+        self, after_sequence: int
+    ) -> tuple[CapturedFrame, list[dict[str, Any]], dict[str, Any] | None] | None:
+        """Return the newest recognized JPEG together with its own landmarks.
 
-        認識が取り込みに遅れているとき、古いフレームの骨格を新しい映像に
-        重ねないよう、番号が一致しない骨格は空にする。判定名は直近の結果を
-        表示し続ける（検出は毎フレーム出るものではない）。
+        認識が取り込みに1枚遅れ続けても骨格を表示できるよう、配信は最新の
+        受信フレームではなく、認識が終わったフレームを骨格と組で使う。
+        認識済みのフレームが無い、または既に配信済みなら ``None``。
         """
         with self._lock:
+            frame = self._video
+            if frame is None or frame.sequence <= after_sequence:
+                return None
             hands = (
                 list(self._hands)
-                if sequence is None or self._hands_sequence == sequence
+                if self._hands_sequence == frame.sequence
                 else []
             )
-            return hands, None if self._motion is None else dict(self._motion)
+            return frame, hands, None if self._motion is None else dict(self._motion)
 
 
 class PreviewHub:
@@ -271,10 +282,11 @@ class PreviewHub:
             self._broadcast = None
 
     async def _broadcast_once(self) -> None:
-        frame = self._source.read_latest(after_sequence=self._last_sequence)
-        if frame is None:
+        recognized = self.state.recognized_frame(self._last_sequence)
+        if recognized is None:
             await self._send_waiting_if_stale()
             return
+        frame, hands, motion = recognized
         self._last_sequence = frame.sequence
         try:
             data, width, height = await asyncio.to_thread(
@@ -283,7 +295,6 @@ class PreviewHub:
         except Exception as exc:  # noqa: BLE001 - 1 枚の失敗で配信を止めない
             logger.warning("preview frame could not be encoded error=%s", exc)
             return
-        hands, motion = self.state.snapshot(frame.sequence)
         meta = json.dumps(
             {
                 "type": "meta",
