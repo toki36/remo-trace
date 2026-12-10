@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Alert, Card, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { VideoCameraOutlined } from "@ant-design/icons";
 
 import { useLivePreview, type LiveStatus } from "~/hooks/useLivePreview";
@@ -15,6 +15,7 @@ const STATUS_LABEL: Record<LiveStatus, { text: string; color: string }> = {
   waiting: { text: "映像待ち", color: "warning" },
   retrying: { text: "再接続中", color: "warning" },
   error: { text: "利用できません", color: "error" },
+  blocked: { text: "接続できません", color: "warning" },
 };
 
 function formatTime(value: number | null): string {
@@ -27,7 +28,8 @@ function percent(confidence: number): string {
 }
 
 export function LivePage() {
-  const { status, message, frame, fps, lastFrameAt } = useLivePreview();
+  const { status, message, frame, fps, lastFrameAt, reconnect } =
+    useLivePreview();
   const { data: motions = [] } = useMotions();
   const imageRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -78,6 +80,20 @@ export function LivePage() {
           description={
             message ??
             "サーバー側でライブ表示が有効になっていない可能性があります。"
+          }
+        />
+      )}
+
+      {status === "blocked" && (
+        <Alert
+          type="warning"
+          showIcon
+          message="ライブ表示に接続できません"
+          description={message}
+          action={
+            <Button size="small" onClick={reconnect}>
+              再接続
+            </Button>
           }
         />
       )}
@@ -137,7 +153,7 @@ export function LivePage() {
               pointerEvents: "none",
             }}
           />
-          {!frame && status !== "error" && (
+          {!frame && status !== "error" && status !== "blocked" && (
             <div
               style={{
                 position: "absolute",
@@ -153,7 +169,7 @@ export function LivePage() {
             </div>
           )}
         </div>
-        {message && status !== "error" && (
+        {message && status !== "error" && status !== "blocked" && (
           <Text type="secondary" style={{ display: "block", marginTop: 12 }}>
             {message}
           </Text>
