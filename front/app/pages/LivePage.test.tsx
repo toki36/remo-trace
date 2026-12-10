@@ -179,7 +179,10 @@ test("LivePage はフレーム無しの接続失敗が続くと自動再接続�
     screen.getByTestId("live-status").textContent ?? "",
     /接続できません/,
   );
-  assert.match(screen.getByText(/視聴枠/).textContent ?? "", /他のタブ/);
+  const blockedMessage = screen.getByText(/視聴できる人数の上限/).textContent ?? "";
+  assert.match(blockedMessage, /他のタブ/);
+  // 上限は PREVIEW_MAX_VIEWERS で変えられるため、固定の人数を出さない。
+  assert.doesNotMatch(blockedMessage, /同時\d+人/);
 
   // 止めたあとは自動で再接続しない。
   await new Promise((resolve) => setTimeout(resolve, 1200));
