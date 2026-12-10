@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { LivePage } from "./LivePage";
@@ -139,6 +139,122 @@ test("LivePage はトークン取得が401のときログインへ移動し、�
     assert.equal(FakeWebSocket.instances.length, 0);
   } finally {
     setLoginNavigator(undefined);
+  }
+});
+
+test("LivePage はフレーム無しの接続失敗が続くと自動再接続を止め、理由と再接続ボタンを出す", async () => {
+  globals.WebSocket = FakeWebSocket;
+  globals.fetch = async (input: unknown) => {
+    if (String(input).endsWith("/api/preview/token")) {
+      return reply({
+        token: TOKEN,
+        url: "wss://recognition.example/preview",
+        expiresAt: "2026-12-10T03:01:00Z",
+        ttlSeconds: 60,
+      });
+    }
+    return reply({ motions: [] });
+  };
+
+  renderPage();
+  await waitFor(() => assert.equal(FakeWebSocket.instances.length, 1), {
+    timeout: 3000,
+  });
+
+  // 5 人目がはじかれるときのように、開いてもフレームが来ずに切れる。
+  FakeWebSocket.instances.at(-1)?.close();
+  await waitFor(() => assert.equal(FakeWebSocket.instances.length, 2), {
+    timeout: 3000,
+  });
+  FakeWebSocket.instances.at(-1)?.close();
+  await waitFor(() => assert.equal(FakeWebSocket.instances.length, 3), {
+    timeout: 5000,
+  });
+  FakeWebSocket.instances.at(-1)?.close();
+
+  await screen.findByText("ライブ表示に接続できません", undefined, {
+    timeout: 3000,
+  });
+  assert.match(
+    screen.getByTestId("live-status").textContent ?? "",
+    /接続できません/,
+  );
+  assert.match(screen.getByText(/視聴枠/).textContent ?? "", /他のタブ/);
+
+  // 止めたあとは自動で再接続しない。
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal(FakeWebSocket.instances.length, 3, "止めた後も再接続した");
+
+  // 画面のボタンで手動の再接続ができる。
+  fireEvent.click(screen.getByRole("button", { name: "再接続" }));
+  await waitFor(() => assert.equal(FakeWebSocket.instances.length, 4), {
+    timeout: 3000,
+  });
+  await waitFor(
+    () =>
+      assert.match(
+        screen.getByTestId("live-status").textContent ?? "",
+        /映像待ち/,
+      ),
+    { timeout: 3000 },
+  );
+});
+
+test("LivePage はフレームを受け取った後の切断で連続失敗の回数を戻す", async () => {
+  globals.WebSocket = FakeWebSocket;
+  globals.fetch = async (input: unknown) => {
+    if (String(input).endsWith("/api/preview/token")) {
+      return reply({
+        token: TOKEN,
+        url: "wss://recognition.example/preview",
+        expiresAt: "2026-12-10T03:01:00Z",
+        ttlSeconds: 60,
+      });
+    }
+    return reply({ motions: [] });
+  };
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = () => "blob:preview";
+  URL.revokeObjectURL = () => {};
+
+  try {
+    renderPage();
+    await waitFor(() => assert.equal(FakeWebSocket.instances.length, 1), {
+      timeout: 3000,
+    });
+
+    // 1 枚受信してから切れる。受信済みなので連続失敗には数えない。
+    FakeWebSocket.instances[0]?.onmessage?.({ data: new Blob(["frame"]) });
+    await waitFor(
+      () =>
+        assert.match(
+          screen.getByTestId("live-status").textContent ?? "",
+          /ライブ/,
+        ),
+      { timeout: 3000 },
+    );
+    FakeWebSocket.instances[0]?.close();
+
+    await waitFor(() => assert.equal(FakeWebSocket.instances.length, 2), {
+      timeout: 3000,
+    });
+    FakeWebSocket.instances.at(-1)?.close();
+    await waitFor(() => assert.equal(FakeWebSocket.instances.length, 3), {
+      timeout: 4000,
+    });
+    FakeWebSocket.instances.at(-1)?.close();
+
+    // フレーム無しの失敗は 2 回目なので、まだ止めない（受信後に戻っている）。
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.match(
+      screen.getByTestId("live-status").textContent ?? "",
+      /再接続中/,
+    );
+    assert.equal(screen.queryByText("ライブ表示に接続できません"), null);
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
   }
 });
 
