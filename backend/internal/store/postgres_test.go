@@ -830,45 +830,60 @@ func TestPostgresClaimWaitsForControllerLock(t *testing.T) {
 func TestPostgresConcurrentClaimAndEnqueueReturnAtMostOneSend(t *testing.T) {
 	repository := newPostgresTestStore(t)
 	ctx := context.Background()
-	now := time.Now().UTC()
+	startedAt := time.Now().UTC()
 	// 期限切れで未送信の旧命令を用意する（claim でリース回復の対象になる）。
 	if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
 		ID:           "ir-old",
 		ControllerID: "main-ir",
 		Params:       []byte(`{}`),
-		CreatedAt:    now,
+		CreatedAt:    startedAt,
 	}); err != nil {
 		t.Fatalf("EnqueueIRCommand(ir-old) error = %v", err)
 	}
-	if _, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 50*time.Millisecond, now.Add(time.Second)); err != nil {
+	if _, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 50*time.Millisecond, startedAt); err != nil {
 		t.Fatalf("ClaimIRCommands() error = %v", err)
 	}
+	// 実時刻でもリースが切れてから並行処理を始める。並行 claim は実時刻を使うため。
+	time.Sleep(70 * time.Millisecond)
+	var expiresAt *time.Time
+	if err := repository.pool.QueryRow(ctx, `SELECT lease_expires_at FROM ir_commands WHERE id = 'ir-old'`).Scan(&expiresAt); err != nil {
+		t.Fatalf("query lease: %v", err)
+	}
+	if expiresAt == nil || expiresAt.After(time.Now().UTC()) {
+		t.Fatalf("lease expires at %v, want it already expired", expiresAt)
+	}
 
+	const iterations = 20
+	type claimResult struct {
+		items []domain.IRCommand
+		err   error
+	}
+	results := make(chan claimResult, iterations)
 	start := make(chan struct{})
-	results := make(chan []domain.IRCommand, 40)
 	var wg sync.WaitGroup
+	var enqueueErr error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		<-start
-		for i := 0; i < 20; i++ {
+		for i := 0; i < iterations; i++ {
 			items, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 200*time.Millisecond, time.Now().UTC())
+			results <- claimResult{items: items, err: err}
 			if err != nil {
-				results <- nil
 				return
 			}
-			results <- items
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		<-start
-		for i := 0; i < 20; i++ {
+		for i := 0; i < iterations; i++ {
 			if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
 				ID:           fmt.Sprintf("ir-new-%02d", i),
 				ControllerID: "main-ir",
 				Params:       []byte(`{}`),
 			}); err != nil {
+				enqueueErr = err
 				return
 			}
 		}
@@ -877,16 +892,36 @@ func TestPostgresConcurrentClaimAndEnqueueReturnAtMostOneSend(t *testing.T) {
 	wg.Wait()
 	close(results)
 
-	// 1回の claim が send を2件以上返してはいけない（古い命令が混ざらない）。
-	for items := range results {
+	if enqueueErr != nil {
+		t.Fatalf("EnqueueIRCommand() error = %v", enqueueErr)
+	}
+	claims := 0
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("ClaimIRCommands() error = %v", result.err)
+		}
+		claims++
+		// 1回の claim が send を2件以上返してはいけない（古い命令が混ざらない）。
 		sends := 0
-		for _, item := range items {
+		for _, item := range result.items {
 			if item.Type == domain.IRCommandSend {
 				sends++
 			}
 		}
 		if sends > 1 {
-			t.Fatalf("claim returned %d sends: %+v", sends, items)
+			t.Fatalf("claim returned %d sends: %+v", sends, result.items)
 		}
+	}
+	if claims != iterations {
+		t.Fatalf("claims = %d, want %d", claims, iterations)
+	}
+	var pending int
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT count(*) FROM ir_commands
+		WHERE controller_id = 'main-ir' AND type = 'send' AND status = 'PENDING'`).Scan(&pending); err != nil {
+		t.Fatalf("count pending: %v", err)
+	}
+	if pending > 1 {
+		t.Fatalf("pending sends = %d after the parallel phase, want at most 1", pending)
 	}
 }

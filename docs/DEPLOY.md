@@ -938,7 +938,7 @@ home-camera
 **評価に使う区間（issue #308 の「通常時平均1秒以内」）は、検出→端末の送信完了**:
 `detectToQueueMs + queueWaitMs + claimToStartMs + sendMs`。`reportMs` と backend の `reportDelayMs` は含めない（結果報告の遅れ・再送は操作の遅れではない）。
 
-`claimToStartMs` は home-relay が claim の応答を受けてから測る。backend の `queueWaitMs` は backend が取得した時刻までなので、**取得してから応答が家に届くまでの通信時間はこの式に含めない近似**になる（通常会場の回線で数十ms程度。正確に測るには backend の `claimedAt` と home-relay の受信時刻を突き合わせる）。
+`claimToStartMs` は home-relay が claim の応答を受けてから測る。backend の `queueWaitMs` は backend が取得した時刻までなので、**取得してから応答が家に届くまでの通信時間はこの式に含めない近似**になる（通常会場の回線で数十ms程度。正確に測るには backend の `claimedAt` と home-relay の受信時刻を突き合わせる）。#312 以降、`claimedAt` は「取得対象が確定した後」（ストアの呼び出しが戻った後）の時刻で、DB の往復時間を含む。保存と claim がコントローラー単位のロックを取り合っても `queueWaitMs` は負にならない。
 
 backend の構造化ログ（Cloud Logging では JSON）に、命令 ID ごとに次を出す。
 
