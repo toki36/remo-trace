@@ -1027,11 +1027,28 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 
 会場でカメラ映像に手の骨格・判定モーション・信頼度を重ねる画面。元のカメラ中継 → 認識の経路は変えず、認識が終わった最新フレームを、そのフレームの骨格と組にして、視聴者がいるときだけ `/preview` で再配信する（認識が1枚遅れても骨格が消えない）。映像は保存しない。
 
-**Deploy app が行うこと**（追加の変数は不要）:
+**Deploy app が行うこと**（fps・視聴上限は任意の変数で変更できる）:
 
 1. 認識サービスに `PREVIEW_ENABLED` を渡す（公開のときだけ `true`）。Cloud Run の同時リクエストは 6 にする（WebSocket の取り込み 1 本 + 視聴 4 人 + 予備）。
-2. 認識が公開（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）のときだけ、配備後に backend へ `PREVIEW_WS_URL=wss://<認識の URL>/preview` を設定する。
-3. 認識を無効にしたとき、または非公開に戻したときは、backend から `PREVIEW_WS_URL` を外す（`/live` は「利用できません」、トークン要求は 503）。
+2. `PREVIEW_MAX_FPS` / `PREVIEW_MAX_VIEWERS` が設定されていれば、認識サービスの env に渡す。未設定なら env から外し、アプリ既定（fps 5・視聴者 4）にする。
+3. 認識が公開（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）のときだけ、配備後に backend へ `PREVIEW_WS_URL=wss://<認識の URL>/preview` を設定する。
+4. 認識を無効にしたとき、または非公開に戻したときは、backend から `PREVIEW_WS_URL` を外す（`/live` は「利用できません」、トークン要求は 503）。
+
+**展示中に fps・視聴上限を変える（#339）**:
+
+会場の回線が細いときなどに、`gcloud` を手打ちせず Deploy app のリポジトリ変数（Settings → Secrets and variables → Actions → Variables）で調整できる。未設定なら認識アプリの既定（fps 5・視聴者 4）を使う。
+
+| 変数 | 既定 | 範囲 | 効果 |
+|---|---|---|---|
+| `PREVIEW_MAX_FPS` | 5 | 1〜10 | `/preview` の配信フレーム数。回線が細いときは 2 などに下げる（`cloud-recognition.md` §10.2）。 |
+| `PREVIEW_MAX_VIEWERS` | 4 | 1〜16 | 同時に `/live` を見られる人数。超えた接続は 429。 |
+
+1. 変数を変えて Deploy app（workflow_dispatch）を実行する。認識サービスだけが新しい値で更新される。
+2. `/live` を開き直し、表示の fps と同時視聴で確認する。反映は認識サービスの新しいリビジョンへの切り替え後。
+3. 戻すときは変数を空にして Deploy app を実行する。`PREVIEW_MAX_FPS` / `PREVIEW_MAX_VIEWERS` が認識の env から外れ、アプリ既定（5・4）に戻る。
+4. `gcloud` で直接 env を変えた場合も、次の Deploy app で上書きされる（未設定なら外れる）。恒久的な値は vars に置く。
+
+範囲外（例: fps 11、視聴者 0）は Deploy app の「Validate recognition settings」で失敗し、配備しない。
 
 **使うための条件**:
 
