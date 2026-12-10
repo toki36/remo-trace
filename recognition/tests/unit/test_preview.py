@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from websockets.exceptions import InvalidStatus
@@ -345,3 +345,106 @@ def test_ingest_and_preview_stay_open_at_the_same_time(preview_source) -> None:
         assert _wait_until(lambda: source.read_latest().sequence == 3)
         _recognize_latest(hub, source)
     assert calls, "同時接続中にフレームを配信していない"
+
+
+def _landmark_frame() -> LandmarkFrame:
+    return LandmarkFrame(
+        captured_at=datetime.now(timezone.utc),
+        pose={},
+        hands=(
+            HandObservation(
+                handedness="Right",
+                landmarks=tuple(Landmark(0.1, 0.2) for _ in range(21)),
+            ),
+        ),
+    )
+
+
+def test_preview_state_hides_motion_after_max_age() -> None:
+    from gesture_recognition.domain.models import CapturedFrame
+    from gesture_recognition.preview import PreviewState
+
+    state = PreviewState(max_motion_age_seconds=3.0)
+    now = datetime.now(timezone.utc)
+    video = CapturedFrame(JPEG, now, 1)
+    state.update_landmarks(_landmark_frame(), sequence=1, video_frame=video)
+
+    # 3秒以内の判定は返す。
+    state.update_detection(
+        "POSE_RIGHT_HAND_UP", 0.93, now - timedelta(seconds=1), sequence=1
+    )
+    paired = state.recognized_frame(0)
+    assert paired is not None
+    assert paired[2] is not None and paired[2]["code"] == "POSE_RIGHT_HAND_UP"
+
+    # 3秒を過ぎた判定は消す。映像と骨格は配信し続ける。
+    state.update_detection(
+        "POSE_RIGHT_HAND_UP", 0.93, now - timedelta(seconds=3.5), sequence=1
+    )
+    stale = state.recognized_frame(0)
+    assert stale is not None
+    assert stale[2] is None, "古い判定が残っている"
+    assert len(stale[1]) == 1, "判定が古いだけで骨格まで消した"
+
+    # 新しい判定は待たずに返す。
+    state.update_detection(
+        "POSE_LEFT_HAND_UP", 0.8, now, sequence=2
+    )
+    fresh = state.recognized_frame(0)
+    assert fresh is not None
+    assert fresh[2] is not None and fresh[2]["code"] == "POSE_LEFT_HAND_UP"
+
+
+def test_preview_broadcast_drops_stale_motion_but_keeps_frame(preview_source) -> None:
+    source, hub, _ = preview_source
+    with connect(
+        f"ws://127.0.0.1:{source.port}/ws/frames", open_timeout=3
+    ) as ingest:
+        ingest.send(JPEG)
+        assert _wait_until(lambda: source.read_latest() is not None)
+        first = source.read_latest()
+        assert first is not None
+        # 10秒前の判定として入れる（既に保持時間を過ぎている）。
+        hub.state.update_detection(
+            "POSE_RIGHT_HAND_UP",
+            0.93,
+            datetime.now(timezone.utc) - timedelta(seconds=10),
+            sequence=first.sequence,
+        )
+        hub.state.update_landmarks(
+            _landmark_frame(), sequence=first.sequence, video_frame=first
+        )
+
+        with connect(
+            f"ws://127.0.0.1:{source.port}{PREVIEW_PATH}",
+            subprotocols=[PREVIEW_SUBPROTOCOL, _token()],
+            open_timeout=3,
+        ) as viewer:
+            meta = json.loads(viewer.recv(timeout=5))
+            assert meta["type"] == "meta"
+            assert meta["seq"] == first.sequence
+            assert meta["motion"] is None, "古い判定を配信した"
+            assert len(meta["hands"]) == 1, "判定が古いだけで骨格まで消した"
+            viewer.recv(timeout=5)  # 画像
+
+            # 新しい判定は、次の認識済みフレームで待たずに出る。
+            ingest.send(JPEG)
+            assert _wait_until(lambda: source.read_latest().sequence == 2)
+            second = source.read_latest()
+            assert second is not None
+            hub.state.update_detection(
+                "POSE_LEFT_HAND_UP", 0.8, datetime.now(timezone.utc), sequence=second.sequence
+            )
+            hub.state.update_landmarks(
+                _landmark_frame(), sequence=second.sequence, video_frame=second
+            )
+            while True:
+                message = json.loads(viewer.recv(timeout=5))
+                if message["type"] != "meta":
+                    continue
+                if message["seq"] == second.sequence:
+                    break
+                assert message["motion"] is None
+                viewer.recv(timeout=5)
+            assert message["motion"] is not None
+            assert message["motion"]["code"] == "POSE_LEFT_HAND_UP"
