@@ -262,6 +262,12 @@ jobs:
           if [ "${BACKEND_ALLOW_UNAUTHENTICATED}" = "true" ]; then
             auth_flag="--allow-unauthenticated"
           fi
+          # ライブプレビュー（#311）を無効にしたときは、前回の認識 URL を残さない。
+          # 有効なときの URL は、認識の配備後に次のステップで設定する。
+          preview_args=()
+          if [ "${RECOGNITION_ENABLED}" != "true" ] || [ "${RECOGNITION_ALLOW_UNAUTHENTICATED}" != "true" ]; then
+            preview_args=(--remove-env-vars "PREVIEW_WS_URL")
+          fi
           echo "deploying ${BACKEND_SERVICE} (${image}) public=${BACKEND_ALLOW_UNAUTHENTICATED}"
           gcloud run deploy "${BACKEND_SERVICE}" \
             --image "${image}" \
@@ -274,6 +280,7 @@ jobs:
             --update-secrets "${secret_vars}" \
             "${remove_secret_args[@]}" \
             --update-env-vars "${env_vars}" \
+            "${preview_args[@]}" \
             "${auth_flag}" \
             --quiet
 
@@ -332,6 +339,13 @@ jobs:
           env_vars="${env_vars},GO_API_URL=${BACKEND_URL}/internal/detections"
           env_vars="${env_vars},RECOGNITION_INGEST_KEYS_FILE=/etc/recognition-keys/keys.json"
           env_vars="${env_vars},RECOGNITION_ALLOW_LEGACY_KEY=${RECOGNITION_ALLOW_LEGACY_KEY}"
+          # ライブプレビュー（#311）。ブラウザが直接つなぐため、認識が公開の
+          # ときだけ有効にする。非公開なら backend の URL も外す（後続ステップ）。
+          preview_enabled=false
+          if [ "${RECOGNITION_ALLOW_UNAUTHENTICATED}" = "true" ]; then
+            preview_enabled=true
+          fi
+          env_vars="${env_vars},PREVIEW_ENABLED=${preview_enabled}"
           secret_vars="GO_API_KEY=internal-api-key:latest"
           remove_secret_args=()
           if [ "${RECOGNITION_ALLOW_LEGACY_KEY}" = "true" ]; then
@@ -358,11 +372,27 @@ jobs:
             "${remove_secret_args[@]}" \
             --update-env-vars "${env_vars}" \
             --timeout "${RECOGNITION_TIMEOUT_SECONDS}" \
-            --concurrency 1 \
+            --concurrency 6 \
             --min-instances 0 \
             --max-instances 1 \
             "${auth_flag}" \
             --quiet
+
+      - name: Point backend at the recognition preview
+        # ブラウザが認識へ直接つなぐのは、認識が公開のときだけ。
+        if: env.RECOGNITION_ENABLED == 'true' && env.RECOGNITION_ALLOW_UNAUTHENTICATED == 'true'
+        run: |
+          set -euo pipefail
+          # ブラウザは backend から受け取った URL で認識の /preview を直接開く。
+          # Terraform だけでは backend → recognition の参照が循環するため、ここで設定する。
+          recognition_url="$(gcloud run services describe "${RECOGNITION_SERVICE}" \
+            --region "${REGION}" --format='value(status.url)')"
+          preview_ws="${recognition_url/https:/wss:}/preview"
+          gcloud run services update "${BACKEND_SERVICE}" \
+            --region "${REGION}" \
+            --update-env-vars "PREVIEW_WS_URL=${preview_ws}" \
+            --quiet
+          echo "PREVIEW_WS_URL=${preview_ws}"
 
       - name: Summary
         run: |

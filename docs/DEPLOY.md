@@ -1093,3 +1093,37 @@ backend も同様。
 - **backend の一般公開到達性**（スモークは proxy 経由）と **`X-Relay-Token`（中継 API）**、Tuya の実動作。
 - 予算通知の到達、東京リージョンの実費用。
 - 認識のクラウド化（§6）の実配備・WebSocket 接続・家のカメラ中継との通し・処理速度。実クラウドでは未実行。
+
+### 6.12 ライブ表示（/live、#311）
+
+会場でカメラ映像に手の骨格・判定モーション・信頼度を重ねる画面。元のカメラ中継 → 認識の経路は変えず、認識が終わった最新フレームを、そのフレームの骨格と組にして、視聴者がいるときだけ `/preview` で再配信する（認識が1枚遅れても骨格が消えない）。映像は保存しない。
+
+**Deploy app が行うこと**（追加の変数は不要）:
+
+1. 認識サービスに `PREVIEW_ENABLED` を渡す（公開のときだけ `true`）。Cloud Run の同時リクエストは 6 にする（WebSocket の取り込み 1 本 + 視聴 4 人 + 予備）。
+2. 認識が公開（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）のときだけ、配備後に backend へ `PREVIEW_WS_URL=wss://<認識の URL>/preview` を設定する。
+3. 認識を無効にしたとき、または非公開に戻したときは、backend から `PREVIEW_WS_URL` を外す（`/live` は「利用できません」、トークン要求は 503）。
+
+**使うための条件**:
+
+- `RECOGNITION_ENABLED=true` と `RECOGNITION_ALLOW_UNAUTHENTICATED=true`。ブラウザが認識サービスへ直接つなぐため、認識が公開されている必要がある。守りはアプリ層の 60 秒トークン（セッション必須）で行う。
+- 鍵は新しい Secret を増やさない。backend が `INTERNAL_API_KEY`、認識が `GO_API_KEY`（同じ値）で HMAC を検証する。
+- backend は `ADMIN_PASSWORD` が空だと、`PREVIEW_WS_URL` を設定しても起動しない（セッションなしで視聴トークンを発行しないため）。
+
+**Terraform だけで apply する場合**: backend の Cloud Run URL を先に作る必要があり、backend → recognition の参照は循環する。`infra/terraform.tfvars` の `preview_ws_url` に `wss://<認識の URL>/preview` を入れて apply するか、Deploy app を1回実行して設定する（tfvars が空のまま Terraform を apply すると、Deploy app が入れた値は消える）。
+
+**確認方法**:
+
+1. 画面にログインし、左のメニューから **Live** を開く。
+2. 状態が「ライブ」になり、映像・骨格・判定名・信頼度・fps・最終更新が出ることを確認する。カメラ中継を止めると「映像待ち」になる。
+3. ログインせずに `POST /api/preview/token` を叩くと 401。`PREVIEW_WS_URL` が空なら 503。
+4. 帯域の実測は [cloud-recognition.md §10.3](./cloud-recognition.md#103-実測手順) の手順で行う。
+
+**うまくいかないとき**:
+
+| 症状 | 確認すること |
+|---|---|
+| `/live` が「利用できません」 | backend の `PREVIEW_WS_URL` が設定されているか（`gcloud run services describe <backend> --format='value(spec.template.spec.containers[0].env)'`）。`RECOGNITION_ENABLED=true` と `RECOGNITION_ALLOW_UNAUTHENTICATED=true` で Deploy app を実行したか |
+| 「接続中」のまま、または 401 | 認識の URL が `wss://` か、ブラウザから認識サービスへ到達できるか（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）。PC の時計が大きくずれていないか |
+| 映像は出るが骨格が出ない | カメラに手が写っているか。`/live` の判定表示は、しきい値を超えて実際に送信した判定だけを出す |
+| 映像待ちが続く | 家のカメラ中継が認識へ接続しているか（設計 §3.3 の切り分け） |

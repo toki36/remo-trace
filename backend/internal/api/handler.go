@@ -93,6 +93,7 @@ func NewWithAuth(repository store.Store, appService *service.Service, logger *sl
 	secured.DELETE("/bindings/:id", h.deleteBinding)
 	secured.GET("/logs", h.logs)
 	secured.GET("/logs/stream", h.logStream)
+	secured.POST("/preview/token", h.previewToken)
 
 	// 家の中継役（outbound ポーリング）。画面セッションではなく専用トークンで認証する。
 	relay := api.Group("/relay", h.requireRelayToken)

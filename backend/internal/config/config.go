@@ -35,7 +35,10 @@ type AuthConfig struct {
 	InternalAPIKey string
 	// RelayToken が空なら中継役向け API は無効。
 	RelayToken string
-	Required   bool
+	// PreviewWSURL は認識サービスのライブプレビュー（/preview）URL。
+	// 空ならライブプレビューは無効。wss:// の URL を deploy が設定する。
+	PreviewWSURL string
+	Required     bool
 }
 
 type TuyaConfig struct {
@@ -160,6 +163,7 @@ func Load() (Config, error) {
 			SessionTTL:     time.Duration(sessionTTLHours) * time.Hour,
 			InternalAPIKey: strings.TrimSpace(os.Getenv("INTERNAL_API_KEY")),
 			RelayToken:     strings.TrimSpace(os.Getenv("RELAY_TOKEN")),
+			PreviewWSURL:   strings.TrimSpace(os.Getenv("PREVIEW_WS_URL")),
 			Required:       authRequired,
 		},
 	}
@@ -171,6 +175,20 @@ func Load() (Config, error) {
 	}
 	if cfg.Auth.Password != "" && len(cfg.Auth.SessionSecret) < 16 {
 		return Config{}, errors.New("SESSION_SECRET must be at least 16 characters when ADMIN_PASSWORD is set")
+	}
+	if cfg.Auth.PreviewWSURL != "" {
+		parsed, err := url.Parse(cfg.Auth.PreviewWSURL)
+		if err != nil || (parsed.Scheme != "ws" && parsed.Scheme != "wss") || parsed.Host == "" || parsed.User != nil {
+			return Config{}, errors.New("PREVIEW_WS_URL must be an absolute ws or wss URL without user information")
+		}
+		if cfg.Auth.InternalAPIKey == "" {
+			return Config{}, errors.New("INTERNAL_API_KEY is required when PREVIEW_WS_URL is set")
+		}
+		// ライブプレビューはセッション必須。認証を無効にしたまま公開すると、
+		// 誰でも視聴トークンを取れてしまうため起動しない。
+		if cfg.Auth.Password == "" {
+			return Config{}, errors.New("ADMIN_PASSWORD is required when PREVIEW_WS_URL is set")
+		}
 	}
 
 	if !cfg.Tuya.DryRun && (cfg.Tuya.AccessID == "" || cfg.Tuya.SecretKey == "") {

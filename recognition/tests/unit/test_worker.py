@@ -407,3 +407,45 @@ def test_worker_rejects_non_positive_queue_size() -> None:
             NullDeliveryClient(),
             delivery_queue_size=0,
         )
+
+
+class FakePreviewState:
+    def __init__(self) -> None:
+        self.landmarks = []
+        self.detections = []
+
+    def update_landmarks(
+        self, frame: LandmarkFrame, *, sequence=None, video_frame=None
+    ) -> None:
+        self.landmarks.append((frame, sequence, video_frame))
+
+    def update_detection(
+        self, motion_code, confidence, detected_at, *, sequence=None
+    ) -> None:
+        self.detections.append((motion_code, confidence, detected_at, sequence))
+
+
+class FakePreview:
+    def __init__(self) -> None:
+        self.state = FakePreviewState()
+
+
+def test_worker_updates_preview_with_landmarks_and_accepted_detection() -> None:
+    stop = Event()
+    preview = FakePreview()
+    worker = RecognitionWorker(
+        camera_id="camera-1",
+        source=FakeSource(),
+        detector=FakeDetector(),
+        engine=ThresholdEngine(),
+        client=FakeClient(stop),
+        preview=preview,
+    )
+
+    worker.run(stop)
+
+    assert preview.state.landmarks, "landmarks were not published to the preview"
+    published = preview.state.landmarks[0]
+    assert published[2] is not None, "the recognized JPEG was not paired with landmarks"
+    assert published[2].sequence == published[1], "the pair must be from the same frame"
+    assert [item[0] for item in preview.state.detections] == ["ACCEPTED"]

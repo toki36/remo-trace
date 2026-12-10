@@ -4,6 +4,7 @@ import { Menu } from "antd";
 import {
   DashboardOutlined,
   BulbOutlined,
+  VideoCameraOutlined,
 } from "@ant-design/icons";
 import { useNavigate, useLocation } from "react-router";
 import { useAppliances } from "~/hooks/useAppliances";
@@ -21,6 +22,11 @@ export function Sidebar() {
         key: "/",
         icon: <DashboardOutlined />,
         label: "Dashboard",
+      },
+      {
+        key: "/live",
+        icon: <VideoCameraOutlined />,
+        label: "Live",
       },
       {
         type: "divider",

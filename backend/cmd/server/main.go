@@ -95,6 +95,7 @@ func run(logger *slog.Logger) error {
 		SessionTTL:     cfg.Auth.SessionTTL,
 		InternalAPIKey: cfg.Auth.InternalAPIKey,
 		RelayToken:     cfg.Auth.RelayToken,
+		PreviewURL:     cfg.Auth.PreviewWSURL,
 	})
 
 	server := newHTTPServer(":"+cfg.Port, e)

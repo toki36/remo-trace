@@ -172,3 +172,50 @@ export interface BackendSnapshot {
   bindings: MotionBinding[];
   logs: ActionLog[];
 }
+
+/** ライブプレビュー（/live）の視聴トークン。 */
+export interface PreviewToken {
+  token: string;
+  /** 認識サービスの /preview WebSocket URL（ws:// または wss://）。 */
+  url: string;
+  expiresAt: string;
+  ttlSeconds: number;
+}
+
+export interface PreviewLandmark {
+  /** 画像の幅・高さに対する 0〜1 の正規化座標。 */
+  x: number;
+  y: number;
+}
+
+export interface PreviewHand {
+  handedness: string;
+  landmarks: PreviewLandmark[];
+}
+
+export interface PreviewMotion {
+  code: string;
+  confidence: number;
+  detectedAt: string;
+  /** 判定の元になったフレーム番号（古い骨格を重ねないための目印）。 */
+  seq?: number;
+}
+
+/** 1 フレーム分の骨格と判定（画像の直前に届く）。 */
+export interface PreviewMetaMessage {
+  type: "meta";
+  seq: number;
+  capturedAt: string;
+  width: number;
+  height: number;
+  motion: PreviewMotion | null;
+  hands: PreviewHand[];
+}
+
+/** カメラ未接続など、映像以外の状態通知。 */
+export interface PreviewStatusMessage {
+  type: "status";
+  state: "waiting" | "live" | string;
+}
+
+export type PreviewMessage = PreviewMetaMessage | PreviewStatusMessage;

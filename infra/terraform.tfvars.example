@@ -54,3 +54,7 @@ budget_currency_code  = "USD"
 # クラウドでは ESP32 IR を home-relay 経由で送る（既定 true）。
 # ローカルで IR_CONTROLLER_URL へ直接送る構成だけ false にする。
 # ir_relay_mode = true
+
+# ライブ表示（#311）の backend 用 URL。通常は Deploy app が設定するので空でよい。
+# Terraform だけで apply する場合だけ wss://<認識の URL>/preview を入れる。
+# preview_ws_url = "wss://remo-trace-recognition-xxxxx.a.run.app/preview"

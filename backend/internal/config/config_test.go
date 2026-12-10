@@ -308,3 +308,56 @@ func TestLoadRejectsNegativeActionLogRetentionDays(t *testing.T) {
 		t.Fatalf("Load() error = %v, want negative retention error", err)
 	}
 }
+
+func TestLoadPreviewWebSocketURL(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("INTERNAL_API_KEY", "shared-key")
+	t.Setenv("ADMIN_PASSWORD", "correct horse")
+	t.Setenv("SESSION_SECRET", "0123456789abcdef")
+	t.Setenv("PREVIEW_WS_URL", "wss://recognition.example/preview")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Auth.PreviewWSURL != "wss://recognition.example/preview" {
+		t.Fatalf("PreviewWSURL = %q", cfg.Auth.PreviewWSURL)
+	}
+}
+
+func TestLoadRejectsInvalidPreviewWebSocketURL(t *testing.T) {
+	for _, value := range []string{"https://recognition.example/preview", "wss://", "not-a-url"} {
+		t.Run(value, func(t *testing.T) {
+			clearEnvironment(t)
+			t.Setenv("TUYA_DRY_RUN", "true")
+			t.Setenv("INTERNAL_API_KEY", "shared-key")
+			t.Setenv("PREVIEW_WS_URL", value)
+
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "PREVIEW_WS_URL") {
+				t.Fatalf("Load() error = %v, want PREVIEW_WS_URL error", err)
+			}
+		})
+	}
+}
+
+func TestLoadRequiresInternalAPIKeyForPreview(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("PREVIEW_WS_URL", "wss://recognition.example/preview")
+
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "INTERNAL_API_KEY") {
+		t.Fatalf("Load() error = %v, want INTERNAL_API_KEY error", err)
+	}
+}
+
+func TestLoadRequiresLoginForPreview(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("TUYA_DRY_RUN", "true")
+	t.Setenv("INTERNAL_API_KEY", "shared-key")
+	t.Setenv("PREVIEW_WS_URL", "wss://recognition.example/preview")
+
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADMIN_PASSWORD") {
+		t.Fatalf("Load() error = %v, want ADMIN_PASSWORD error", err)
+	}
+}

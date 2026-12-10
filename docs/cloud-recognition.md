@@ -257,3 +257,62 @@ python -m gesture_recognition.main
 - `GO_API_URL` は backend の `/internal/detections` を指す。クラウド backend が不安定でローカル backend を使う場合だけ、`http://127.0.0.1:8080/internal/detections` などへ向け直す。
 - `GO_API_KEY` は backend の `INTERNAL_API_KEY` と同じ値。値は文書・リポジトリに書かない。
 - 認識の判定・しきい値は変えない（入力元だけを切り替える）。
+
+## 10. ライブプレビュー（展示用、#311）
+
+会場で「いま何を認識しているか」を見せるため、`/live` ページにカメラ映像と手の骨格、判定中のモーション名・信頼度を重ねる。**元の映像経路（home-camera → recognition の `/ws/frames`）は変えない**。認識が受け取った最新フレームを再利用し、視聴者がいるときだけ配信する。
+
+```mermaid
+flowchart LR
+  cam["ESP32 カメラ"] --> relay["home-camera"]
+  relay -->|"/ws/frames（従来どおり）"| rec["recognition"]
+  rec -->|"/preview（視聴者のときだけ）"| browser["/live のブラウザ"]
+  front["front"] -->|"POST /api/preview/token"| backend["backend"]
+  browser -->|"セッションでトークン取得"| front
+```
+
+### 10.1 仕組みと制限
+
+| 項目 | 値 | 補足 |
+|---|---|---|
+| 配信経路 | recognition の `/preview` WebSocket | 同じポート（8080）の別パス。Cloud Run の公開 URL をブラウザが直接開く |
+| 配信するフレーム | 最新の受信フレームのみ | 古いフレームは捨てる。映像は保存しない |
+| fps | 最大 5（`PREVIEW_MAX_FPS`） | 視聴者がいないときは再エンコードもしない |
+| 解像度 | 幅 640 以下（`PREVIEW_MAX_WIDTH`） | 縦横比は保つ。元が 640 以下なら拡大しない |
+| JPEG 品質 | 65（`PREVIEW_JPEG_QUALITY`、60〜70 を想定） | 骨格は画像に焼き込まず、 landmark 座標を JSON で送る |
+| 同時視聴者 | 4（`PREVIEW_MAX_VIEWERS`） | 超えた接続は 429。視聴者ごとの符号化はせず、1 回の符号化を全員に配る |
+| Cloud Run の同時リクエスト | 6 | WebSocket は接続中も枠を 1 つ使う。取り込み 1 本 + 視聴 4 人 + 予備 1。取り込みの 1 本制限はアプリ側で維持（2 本目は 429） |
+| トークン | 60 秒（backend が発行） | `Sec-WebSocket-Protocol` で渡す。URL・ログに出さない |
+| 画像と骨格の対応 | フレーム番号で一致させる | 認識が取り込みに遅れたフレームには骨格を付けない（古い骨格を新しい映像に重ねない） |
+| 映像の保存 | しない | メモリ上だけ。録画・公開はしない |
+
+- **認証**: `POST /api/preview/token` は画面セッション必須。`PREVIEW_WS_URL` を設定するときは `ADMIN_PASSWORD` も必須で、認証を無効にした backend は起動しない（無効なまま起動した場合もハンドラが 503）。backend が `INTERNAL_API_KEY` を鍵に `v1.<exp>.<hex HMAC-SHA256>` を作り、recognition が同じ鍵（`GO_API_KEY`）で検証する。期限切れ・改ざん・欠落は 401。取り込み用の鍵（`/ws/frames`）とは経路も用途も分ける。
+- **前提**: ブラウザが認識サービスへ直接つなぐため、認識サービスは `recognition_allow_unauthenticated=true`（公開）であること。守りはアプリ層のトークンで行う。非公開にすると `PREVIEW_ENABLED=false` になり、backend の `PREVIEW_WS_URL` も外れて `/live` は 503（利用できません）になる。公開にできない場合は、backend 中継（egress 増）か、この機能を無効のままにする。
+- **無効時**: backend の `PREVIEW_WS_URL` が空、または recognition の `PREVIEW_ENABLED` が false なら、`/api/preview/token` は 503、`/live` は「利用できません」を表示する。既定は無効（ローカル開発の挙動を変えない）。
+- **カメラ停止時**: 新しいフレームが `CAMERA_STALE_AFTER_SECONDS`（既定 3 秒）を超えると、サーバーは 2 秒おきに `{"type":"status","state":"waiting"}` を送る。画面は「映像待ち」を表示し、フレームが来れば自動で戻る。
+- **切断時**: 画面は指数バックオフ（1 秒 → 最大 30 秒）で、トークンを取り直して再接続する。
+
+### 10.2 帯域の見積もり
+
+プレビューは **視聴者がいる間だけ、視聴者 1 人あたり** 次を追加する。
+
+| 条件 | 1 フレーム | 5 fps の帯域 | 備考 |
+|---|---|---|---|
+| 640×480・品質 65・30 KB | 30 KB | 約 1.2 Mbps | 見込み（シーン依存） |
+| 640×480・品質 65・40 KB | 40 KB | 約 1.6 Mbps | 余裕を見た上限 |
+| 視聴者 2 人 | 同上 | 約 2.4〜3.2 Mbps | 符号化は 1 回、送信だけ 2 倍 |
+
+- これは認識サービスの **egress（外向き通信）** を増やす。誰も `/live` を開いていなければ増えない（接続が無ければ符号化も送信もしない）。
+- 家 → 認識の上り（ingress）は変えない。既存の 15 fps の経路はそのまま。
+- 実測は下の手順で行い、この表を実測値で置き換える。会場 Wi-Fi が細い場合は `/live` を開かない、または fps を下げる（`PREVIEW_MAX_FPS=2`）。
+
+### 10.3 実測手順
+
+1. 配備後、`/live` を開いた状態でブラウザの開発者ツール → Network → WS → `/preview` を選ぶ。
+2. 10 秒間の受信バイト数（Messages の Data 合計）を記録し、`バイト数 ÷ 10 × 8` で Mbps を出す。
+3. フレーム数も記録し、`フレーム数 ÷ 10` が 5 fps 以下であることを確認する。
+4. 視聴者を 0 人（タブを閉じる）にし、認識のログにプレビューの符号化・送信が出ないこと、Cloud Run の egress が増えないことを確認する。
+5. 結果を作業メモに残し、上の表と食い違う場合はこの節を直す（実測値と日付を書く）。
+
+- 確認すること: `/live` で骨格・判定名・信頼度が見える、遅れが体感 1 秒以内、映像待ちから復帰する、トークンなし・期限切れで 401 になる。
+- 未確認（2026-12-10 時点）: 実機カメラ・実 Cloud Run での fps、遅延、egress の実測。手元のテストは模擬フレームで確認している。

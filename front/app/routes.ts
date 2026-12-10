@@ -12,5 +12,6 @@ export default [
     route("devices/:deviceId", "routes/device-detail.tsx"),
     route("bindings", "routes/bindings.tsx"),
     route("logs", "routes/logs.tsx"),
+    route("live", "routes/live.tsx"),
   ]),
 ] satisfies RouteConfig;

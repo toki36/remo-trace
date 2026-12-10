@@ -20,6 +20,7 @@ from .motion_settings import (
     fetch_disabled_or_fallback,
 )
 from .observability.logging import configure_logging
+from .preview import PreviewHub
 from .stream.factory import create_frame_source
 from .stream.websocket import WebSocketFrameSource
 from .worker import RecognitionWorker
@@ -44,6 +45,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
 
     if settings.input_mode == "websocket":
+        preview = (
+            PreviewHub(
+                secret=settings.go_api_key,
+                max_fps=settings.preview_max_fps,
+                max_width=settings.preview_max_width,
+                jpeg_quality=settings.preview_jpeg_quality,
+                max_viewers=settings.preview_max_viewers,
+                stale_after_seconds=settings.camera_stale_after_seconds,
+            )
+            if settings.preview_enabled
+            else None
+        )
         source = WebSocketFrameSource(
             host=settings.websocket_host,
             port=settings.websocket_port,
@@ -52,8 +65,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             allow_legacy_key=settings.websocket_allow_legacy_key,
             max_frame_bytes=settings.websocket_max_frame_bytes,
             stale_after_seconds=settings.camera_stale_after_seconds,
+            preview=preview,
         )
+        if preview is not None:
+            preview.attach_source(source)
     else:
+        preview = None
         source = create_frame_source(
             camera_source=settings.camera_source,
             camera_api_key=settings.camera_api_key,
@@ -107,12 +124,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
         frame_poll_interval_seconds=settings.frame_poll_interval_seconds,
         detection_min_confidence=settings.detection_min_confidence,
+        preview=preview,
     )
     logging.getLogger(__name__).info(
-        "recognition worker started camera_id=%s input=%s delivery=%s motions_refresh=%s",
+        "recognition worker started camera_id=%s input=%s delivery=%s preview=%s motions_refresh=%s",
         settings.camera_id,
         settings.input_mode,
         "disabled" if args.no_delivery else "go-api",
+        "enabled" if preview is not None else "disabled",
         "off" if refresher is None else f"{settings.motion_settings_refresh_seconds:g}s",
     )
     try:

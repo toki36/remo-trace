@@ -184,6 +184,24 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           description: Motion not found
+  /api/preview/token:
+    post:
+      summary: Issue a short-lived token for the live preview WebSocket
+      description: |
+        Returns a token and the recognition /preview WebSocket URL for the /live
+        page. The session cookie is required. The token is valid for 60 seconds
+        and is carried in Sec-WebSocket-Protocol, not in the URL. The endpoint
+        answers 503 when PREVIEW_WS_URL or INTERNAL_API_KEY is not configured.
+      responses:
+        "200":
+          description: Preview token and WebSocket URL
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PreviewToken" }
+        "401":
+          description: Login required
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/appliances:
     get:
       responses:
@@ -715,6 +733,18 @@ components:
         location: { type: string }
         isEnabled: { type: boolean }
         createdAt: { type: string, format: date-time }
+    PreviewToken:
+      type: object
+      required: [token, url, expiresAt, ttlSeconds]
+      properties:
+        token:
+          type: string
+          description: Short-lived HMAC token (v1.&lt;exp&gt;.&lt;sig&gt;). Send it as the second Sec-WebSocket-Protocol value.
+        url:
+          type: string
+          description: Absolute ws or wss URL of the recognition /preview endpoint.
+        expiresAt: { type: string, format: date-time }
+        ttlSeconds: { type: integer }
     Motion:
       type: object
       required: [id, code, name, description, isEnabled]

@@ -10,6 +10,7 @@ from .delivery.go_api_client import DeliveryError, NonRetryableDeliveryError
 from .domain.models import DetectionEvent
 from .gestures.base import GestureEngineLike
 from .inference.mediapipe_detector import MediaPipeDetector
+from .preview import PreviewHub
 from .stream.base import FrameSource
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ class RecognitionWorker:
         frame_poll_interval_seconds: float = 0.001,
         detection_min_confidence: float = 0.50,
         delivery_queue_size: int = 32,
+        preview: "PreviewHub | None" = None,
     ) -> None:
         if not camera_id:
             raise ValueError("camera_id must not be empty")
@@ -51,6 +53,7 @@ class RecognitionWorker:
         self._poll_interval = frame_poll_interval_seconds
         self._detection_min_confidence = detection_min_confidence
         self._delivery_queue_size = delivery_queue_size
+        self._preview = preview
         # 送信に失敗した検出イベント。古い順に再送し、満杯なら最も古いものを捨てる。
         self._pending: deque[DetectionEvent] = deque()
         self._pending_lock = Lock()
@@ -144,6 +147,11 @@ class RecognitionWorker:
                     logger.warning("invalid camera frame camera_id=%s error=%s", self.camera_id, exc)
                     continue
 
+                if self._preview is not None:
+                    self._preview.state.update_landmarks(
+                        landmarks, sequence=frame.sequence, video_frame=frame
+                    )
+
                 for detection in self._engine.update(landmarks):
                     if detection.confidence < self._detection_min_confidence:
                         logger.debug(
@@ -156,6 +164,14 @@ class RecognitionWorker:
                             self._detection_min_confidence,
                         )
                         continue
+                    # 展示用プレビューには、送信した判定だけを出す（しきい値未満は出さない）。
+                    if self._preview is not None:
+                        self._preview.state.update_detection(
+                            detection.motion_code,
+                            detection.confidence,
+                            landmarks.captured_at,
+                            sequence=frame.sequence,
+                        )
                     event = DetectionEvent.create(
                         camera_id=self.camera_id,
                         motion_code=detection.motion_code,
