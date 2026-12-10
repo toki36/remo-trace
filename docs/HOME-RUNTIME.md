@@ -296,7 +296,7 @@ home-relay
 - [ ] **モーションのオン/オフ（#310）**: Motions 画面で1件オフにし、PC-A の認識が最大30秒（`MOTION_SETTINGS_REFRESH_SECONDS` の既定は30秒）でそのモーションを判定しなくなることを確認する。オフの間は操作ログにも出ないこと。確認後に元へ戻し、判定とログが戻ることも見る
 - [ ] **Live 表示（#311 / #316）**: Live を開き、状態が「ライブ」で、映像・骨格・判定名・信頼度・fps が出ることを確認する。`home-camera` を止めると「映像待ち」になり、再開すると戻ること
   - **同時に開けるのは4人まで（既定）**。5人目は接続できない。確認は1台に絞るか、終わったら閉じる
-  - 上限は認識サービスの環境変数 `PREVIEW_MAX_VIEWERS`（既定4）で、Deploy app はこの値を設定しない。カメラ取り込みと視聴で Cloud Run の同時リクエスト6枠を共有するため、設定した人数まで必ず視聴できるとは限らない
+  - 上限は認識サービスの環境変数 `PREVIEW_MAX_VIEWERS`（既定4）。Deploy app のリポジトリ変数で設定でき、未設定なら既定の4になる。設定方法と許容範囲は `docs/DEPLOY.md` §6.13 を見る。カメラ取り込みと視聴で Cloud Run の同時リクエスト6枠を共有するため、設定した人数まで必ず視聴できるとは限らない
   - 「利用できません」のときは `docs/DEPLOY.md` §6.13 を見る。backend の `PREVIEW_WS_URL` が設定されているか、GitHub vars の `RECOGNITION_ENABLED` と `RECOGNITION_ALLOW_UNAUTHENTICATED` が `true` か（認識が有効かつ公開）を確認する
 - [ ] PC-B のローカル認識（モデル・カメラ）も起動できることを確認する
 - [ ] 掲示文と、映像を保存しないことの確認状況を確認する（[security-cloud-recognition.md](./security-cloud-recognition.md) §8。未確認の項目は掲示に反映する）
