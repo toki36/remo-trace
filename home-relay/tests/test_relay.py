@@ -23,6 +23,7 @@ class _CloudState:
         self.fail_reports = 0
         self.claims = 0
         self.claim_waits: list[int | None] = []
+        self.claim_limits: list[int] = []
         self.claim_times: list[float] = []
         self.report_delay = 0.0
         self.claim_delay = 0.0
@@ -77,6 +78,7 @@ def _cloud_handler(state: _CloudState):
                 state.claims += 1
                 state.claim_waits.append(body.get("waitSeconds"))
                 limit = int(body.get("limit", 5))
+                state.claim_limits.append(limit)
                 commands = state.commands[:limit]
                 state.commands = state.commands[limit:]
                 if state.claim_delay > 0:
@@ -888,3 +890,21 @@ def test_command_timing_separates_send_from_result_report(servers, caplog) -> No
     ) * 1000
     assert claim_to_send_ms < 1000
     assert claim_to_start_ms < 1000
+
+
+def test_claim_asks_for_batch_and_executes_the_single_send_returned(servers) -> None:
+    """backend は send を最新1件だけ返す（最新優先）。
+
+    中継役は設定どおりまとめて要求し（学習命令も同じ応答で受け取る）、
+    返ってきた1件だけを送って、追加の claim をしない。
+    """
+    cloud_state = _CloudState([_command("ir-latest")])
+    ir_state = _IRState()
+    relay = _relay(servers, cloud_state, ir_state)
+
+    assert relay.run_once() == 1
+
+    assert cloud_state.claims == 1
+    assert cloud_state.claim_limits == [5]
+    assert len(ir_state.sends) == 1
+    assert [report["id"] for report in cloud_state.reports] == ["ir-latest"]

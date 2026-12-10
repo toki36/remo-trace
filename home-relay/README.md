@@ -8,6 +8,7 @@
 ## 動作
 
 1. `POST /api/relay/ir/commands/claim` で未処理コマンドを取得（backend が 60 秒のリースを付け、処理中の二重実行を防ぐ）。命令が無いときは `CLAIM_WAIT_SECONDS`（既定 20 秒）だけ backend が保留し、命令が入り次第すぐ返す（長いポーリング）
+   - backend は `send` を**最新優先**で配信する。同じ `controllerId` に新しい `send` が入ると、まだ送っていない古い `send` は `DONE`（`error=superseded by newer command`）になり、claim で返るのは各コントローラーの最新1件だけ。送信中（`IN_PROGRESS`）の1件と学習命令は取り消さない。中継役は設定どおりまとめて要求し（`CLAIM_LIMIT`、学習命令も同じ応答で受け取る）、返ってきた命令を順に実行する
 2. コマンドの `type` で分岐する（未設定は従来の `send`）
    - `send`: `POST {IR_CONTROLLER_URL}/api/send/signal` に `signal` と `repeat` を送る
    - `learn_start` / `learn_status` / `learn_stop`: ESP32 の学習 API を呼ぶ（下記）
