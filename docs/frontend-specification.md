@@ -247,7 +247,7 @@ Proxmox VE 系管理画面を参考にした **ヘッダー全幅 + 左サイド
 | 取得エラー | 503 は「ライブ表示を開始できません」と、API の `error` 文言を表示する |
 
 バックエンド側の設定（`PREVIEW_WS_URL`、`INTERNAL_API_KEY`、認識サービスの公開）と配備手順は
-`docs/DEPLOY.md` §6.12 を参照する。
+`docs/DEPLOY.md` §6.13 を参照する。
 
 ### 6.9 共通: キーボード操作とエラー表示
 
@@ -452,7 +452,7 @@ front/app/
 | リアルタイム更新 | `/api/logs/stream` のSSEをログ表示中だけ購読。切断時は30秒間隔のQuery再取得で補完 | BE |
 | モーションマスタ新規作成 | 新規作成・編集・削除は未対応。判定のオン・オフだけ画面から変更できる | 仕様 |
 | 判定オン・オフの反映 | PC-A の認識は約30秒ごとに設定を取得するため、変更が届くまで最大30秒ほどかかる | recognition |
-| ライブ表示（`/live`） | 認識サービスの `/preview` が公開され、backend に `PREVIEW_WS_URL` が設定されている場合だけ使える。未設定は「利用できません」 | BE / DEPLOY §6.12 |
+| ライブ表示（`/live`） | 認識サービスの `/preview` が公開され、backend に `PREVIEW_WS_URL` が設定されている場合だけ使える。未設定は「利用できません」 | BE / DEPLOY §6.13 |
 | 画面ログイン | `ADMIN_PASSWORD` が空のローカル開発ではログイン不要。本番相当ではログイン必須 | 運用 |
 | camera 単位のアクション選択 | BE は motion→action 中心。cameraId は optional メタ | `backend-api-specification.md` §1 |
 | 仮デモ UI | 専用ルート・welcome・旧 mock は削除済み（`5a89fb4`） | — |
