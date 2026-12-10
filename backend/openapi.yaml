@@ -158,8 +158,14 @@ paths:
                   motions:
                     type: array
                     items: { $ref: "#/components/schemas/Motion" }
+  /api/motions/{id}:
     patch:
       summary: Enable or disable a motion
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
       requestBody:
         required: true
         content:
