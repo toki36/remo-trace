@@ -52,6 +52,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 max_width=settings.preview_max_width,
                 jpeg_quality=settings.preview_jpeg_quality,
                 max_viewers=settings.preview_max_viewers,
+                max_motion_age_seconds=settings.preview_max_motion_age_seconds,
                 stale_after_seconds=settings.camera_stale_after_seconds,
             )
             if settings.preview_enabled
