@@ -80,6 +80,18 @@ func (m *Memory) ListMotions(context.Context) ([]domain.Motion, error) {
 	return items, nil
 }
 
+func (m *Memory) UpdateMotionEnabled(_ context.Context, id string, isEnabled bool) (domain.Motion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.motions[id]
+	if !ok {
+		return domain.Motion{}, ErrNotFound
+	}
+	item.IsEnabled = isEnabled
+	m.motions[id] = item
+	return item, nil
+}
+
 func (m *Memory) ListAppliances(context.Context) ([]domain.Appliance, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

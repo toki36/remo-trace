@@ -16,6 +16,7 @@ export interface Motion {
   code: string;
   name: string;
   description: string;
+  isEnabled: boolean;
 }
 
 export type ControlProvider = "TUYA" | "ESP32_IR";

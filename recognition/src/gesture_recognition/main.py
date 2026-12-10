@@ -14,6 +14,11 @@ from .delivery.null import NullDeliveryClient
 from .gestures.catalog import NORMAL_STARTUP_DISABLED_MOTION_CODES
 from .gestures.registry import default_engine
 from .inference.mediapipe_detector import MediaPipeDetector
+from .motion_settings import (
+    MotionSettingsClient,
+    MotionSettingsError,
+    RefreshableMotionEngine,
+)
 from .observability.logging import configure_logging
 from .preview import PreviewHub
 from .stream.factory import create_frame_source
@@ -77,6 +82,33 @@ def main(argv: Sequence[str] | None = None) -> None:
             reconnect_max_seconds=settings.reconnect_max_seconds,
             stale_after_seconds=settings.camera_stale_after_seconds,
         )
+    engine_factory = _engine_factory(settings)
+    refresher: RefreshableMotionEngine | None = None
+    if settings.motion_settings_refresh_seconds > 0 and settings.motions_api_url:
+        client = MotionSettingsClient(
+            settings.motions_api_url,
+            timeout_seconds=settings.motion_settings_timeout_seconds,
+            api_key=settings.go_api_key,
+        )
+        disabled = NORMAL_STARTUP_DISABLED_MOTION_CODES
+        try:
+            disabled = client.fetch_disabled()
+        except MotionSettingsError as exc:
+            logging.getLogger(__name__).warning(
+                "motion settings unavailable, using the fixed allowlist error=%s",
+                exc,
+            )
+        refresher = RefreshableMotionEngine(
+            factory=engine_factory,
+            disabled=disabled,
+            client=client,
+            refresh_seconds=settings.motion_settings_refresh_seconds,
+        )
+        refresher.start()
+        engine = refresher
+    else:
+        engine = engine_factory(NORMAL_STARTUP_DISABLED_MOTION_CODES)
+
     worker = RecognitionWorker(
         camera_id=settings.camera_id,
         source=source,
@@ -84,19 +116,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             pose_model_path=settings.pose_model_path,
             hand_model_path=settings.hand_model_path,
         ),
-        engine=default_engine(
-            templates_path=settings.motion_samples_path,
-            disabled_motions=NORMAL_STARTUP_DISABLED_MOTION_CODES,
-            target_fps=settings.target_fps,
-            window_frames=settings.window_frames,
-            inference_stride_frames=settings.inference_stride_frames,
-            ema_alpha=settings.ema_alpha,
-            landmark_visibility=settings.landmark_visibility,
-            k=settings.knn_k,
-            confirmation_count=settings.confirmation_count,
-            cooldown_seconds=settings.recognition_cooldown_seconds,
-            reset_after_gap_seconds=settings.recognition_reset_gap_seconds,
-        ),
+        engine=engine,
         client=(
             NullDeliveryClient()
             if args.no_delivery
@@ -112,13 +132,37 @@ def main(argv: Sequence[str] | None = None) -> None:
         preview=preview,
     )
     logging.getLogger(__name__).info(
-        "recognition worker started camera_id=%s input=%s delivery=%s preview=%s",
+        "recognition worker started camera_id=%s input=%s delivery=%s preview=%s motions_refresh=%s",
         settings.camera_id,
         settings.input_mode,
         "disabled" if args.no_delivery else "go-api",
         "enabled" if preview is not None else "disabled",
+        "off" if refresher is None else f"{settings.motion_settings_refresh_seconds:g}s",
     )
-    worker.run(stop_event)
+    try:
+        worker.run(stop_event)
+    finally:
+        if refresher is not None:
+            refresher.stop()
+
+
+def _engine_factory(settings: Settings):
+    def build(disabled: frozenset[str]):
+        return default_engine(
+            templates_path=settings.motion_samples_path,
+            disabled_motions=disabled,
+            target_fps=settings.target_fps,
+            window_frames=settings.window_frames,
+            inference_stride_frames=settings.inference_stride_frames,
+            ema_alpha=settings.ema_alpha,
+            landmark_visibility=settings.landmark_visibility,
+            k=settings.knn_k,
+            confirmation_count=settings.confirmation_count,
+            cooldown_seconds=settings.recognition_cooldown_seconds,
+            reset_after_gap_seconds=settings.recognition_reset_gap_seconds,
+        )
+
+    return build
 
 
 if __name__ == "__main__":

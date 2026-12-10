@@ -118,6 +118,16 @@ export function deleteAction(actionId: string): Promise<void> {
   });
 }
 
+export function updateMotionEnabled(
+  motionId: string,
+  isEnabled: boolean,
+): Promise<Motion> {
+  return request<Motion>(`/api/motions/${encodeURIComponent(motionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ isEnabled }),
+  });
+}
+
 export function saveBinding(
   input: CreateBindingRequest,
 ): Promise<MotionBinding> {

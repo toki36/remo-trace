@@ -21,6 +21,7 @@ type Motion struct {
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	IsEnabled   bool   `json:"isEnabled"`
 }
 
 type Appliance struct {

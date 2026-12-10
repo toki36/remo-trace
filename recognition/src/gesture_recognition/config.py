@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from collections.abc import Mapping
+from urllib.parse import urlsplit, urlunsplit
 
 from .stream.profile import get_webcam_profile
 
@@ -14,6 +15,15 @@ class ConfigurationError(ValueError):
 
 
 DEFAULT_DETECTION_MIN_CONFIDENCE = 0.50
+
+
+def default_motions_api_url(go_api_url: str) -> str:
+    """Derive the motion settings URL from the detection endpoint origin."""
+
+    parts = urlsplit(go_api_url)
+    if not parts.scheme or not parts.netloc:
+        return ""
+    return urlunsplit((parts.scheme, parts.netloc, "/internal/motions", "", ""))
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +45,10 @@ class Settings:
     preview_max_viewers: int = 4
     camera_api_key: str = ""
     go_api_key: str = ""
+    # 有効なモーションを取得する URL。空なら go_api_url の origin から作る。
+    motions_api_url: str = ""
+    motion_settings_refresh_seconds: float = 30.0
+    motion_settings_timeout_seconds: float = 3.0
     webcam_index: int | None = None
     webcam_profile: str = "micon"
     webcam_fps: float = 15.0
@@ -124,6 +138,15 @@ class Settings:
             raise ConfigurationError(
                 "PREVIEW_ENABLED=true requires INPUT_MODE=websocket"
             )
+        motions_api_url = values.get("MOTIONS_API_URL", "").strip()
+        if not motions_api_url:
+            motions_api_url = default_motions_api_url(go_api_url)
+        motion_settings_refresh_seconds = _non_negative_float(
+            values, "MOTION_SETTINGS_REFRESH_SECONDS", 30.0
+        )
+        motion_settings_timeout_seconds = _positive_float(
+            values, "MOTION_SETTINGS_TIMEOUT_SECONDS", 3.0
+        )
         webcam_profile = values.get("CAMERA_WEBCAM_PROFILE", "micon").strip().lower()
         webcam_fps = _positive_float(values, "CAMERA_WEBCAM_FPS", 15.0)
         webcam_jpeg_quality = _bounded_int(
@@ -210,6 +233,9 @@ class Settings:
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
             go_api_key=go_api_key,
+            motions_api_url=motions_api_url,
+            motion_settings_refresh_seconds=motion_settings_refresh_seconds,
+            motion_settings_timeout_seconds=motion_settings_timeout_seconds,
             webcam_index=webcam_index,
             webcam_profile=webcam_profile,
             webcam_fps=webcam_fps,

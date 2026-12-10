@@ -732,3 +732,64 @@ func TestMemoryDeleteLogsBeforeZeroKeepsEverything(t *testing.T) {
 		t.Fatalf("ListLogs() = %+v, error = %v, want one log", logs, err)
 	}
 }
+
+func TestMemoryUpdateMotionEnabled(t *testing.T) {
+	repository := NewMemory(DefaultSeed(time.Now()))
+	ctx := context.Background()
+
+	updated, err := repository.UpdateMotionEnabled(ctx, "motion-clap", true)
+	if err != nil {
+		t.Fatalf("UpdateMotionEnabled() error = %v", err)
+	}
+	if updated.ID != "motion-clap" || !updated.IsEnabled {
+		t.Fatalf("updated = %+v, want enabled motion-clap", updated)
+	}
+
+	motions, err := repository.ListMotions(ctx)
+	if err != nil {
+		t.Fatalf("ListMotions() error = %v", err)
+	}
+	for _, motion := range motions {
+		if motion.ID == "motion-clap" && !motion.IsEnabled {
+			t.Fatalf("motion-clap is still disabled: %+v", motion)
+		}
+	}
+
+	if _, err := repository.UpdateMotionEnabled(ctx, "missing", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing motion error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMemorySeedMotionsMatchStartupDefaults(t *testing.T) {
+	repository := NewMemory(DefaultSeed(time.Now()))
+	motions, err := repository.ListMotions(context.Background())
+	if err != nil {
+		t.Fatalf("ListMotions() error = %v", err)
+	}
+
+	wantEnabled := map[string]bool{
+		"POSE_RIGHT_HAND_UP":           true,
+		"POSE_LEFT_HAND_UP":            true,
+		"MOTION_SWIPE_RIGHT":           true,
+		"MOTION_SWIPE_LEFT":            true,
+		"MOTION_FINGER_SNAP":           true,
+		"MOTION_THUMBS_UP_MOVE_UP":     true,
+		"MOTION_THUMBS_DOWN_MOVE_DOWN": true,
+		"MOTION_CLAP":                  false,
+		"MOTION_OPEN_TO_FIST_DOWN":     false,
+		"MOTION_HAND_ROTATE_RIGHT":     false,
+		"MOTION_HAND_ROTATE_LEFT":      false,
+	}
+	if len(motions) != len(wantEnabled) {
+		t.Fatalf("motion count = %d, want %d", len(motions), len(wantEnabled))
+	}
+	for _, motion := range motions {
+		want, ok := wantEnabled[motion.Code]
+		if !ok {
+			t.Fatalf("unexpected motion code %q", motion.Code)
+		}
+		if motion.IsEnabled != want {
+			t.Errorf("%s isEnabled = %v, want %v", motion.Code, motion.IsEnabled, want)
+		}
+	}
+}
