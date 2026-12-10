@@ -43,6 +43,7 @@ class Settings:
     preview_max_width: int = 640
     preview_jpeg_quality: int = 65
     preview_max_viewers: int = 4
+    preview_max_motion_age_seconds: float = 3.0
     camera_api_key: str = ""
     go_api_key: str = ""
     # 有効なモーションを取得する URL。空なら go_api_url の origin から作る。
@@ -125,6 +126,9 @@ class Settings:
         )
         preview_max_viewers = _bounded_int(
             values, "PREVIEW_MAX_VIEWERS", 4, minimum=1, maximum=16
+        )
+        preview_max_motion_age_seconds = _positive_float(
+            values, "PREVIEW_MAX_MOTION_AGE_SECONDS", 3.0
         )
         go_api_url = values.get(
             "GO_API_URL", "http://127.0.0.1:8080/internal/detections"
@@ -230,6 +234,7 @@ class Settings:
             preview_max_width=preview_max_width,
             preview_jpeg_quality=preview_jpeg_quality,
             preview_max_viewers=preview_max_viewers,
+            preview_max_motion_age_seconds=preview_max_motion_age_seconds,
             camera_api_key=camera_api_key,
             go_api_url=go_api_url,
             go_api_key=go_api_key,

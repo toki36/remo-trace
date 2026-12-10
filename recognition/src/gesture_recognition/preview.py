@@ -85,11 +85,15 @@ def _np_frombuffer(data: bytes) -> Any:
 class PreviewState:
     """Latest landmarks and detection, readable from the worker thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_motion_age_seconds: float = 3.0) -> None:
+        if max_motion_age_seconds <= 0:
+            raise ValueError("max_motion_age_seconds must be positive")
         self._lock = Lock()
         self._hands: list[dict[str, Any]] = []
         self._hands_sequence: int | None = None
         self._motion: dict[str, Any] | None = None
+        self._motion_at: datetime | None = None
+        self._max_motion_age_seconds = max_motion_age_seconds
         self._video: CapturedFrame | None = None
 
     def update_landmarks(
@@ -125,13 +129,15 @@ class PreviewState:
         sequence: int | None = None,
     ) -> None:
         timestamp = detected_at or datetime.now(timezone.utc)
+        detected = timestamp.astimezone(timezone.utc)
         with self._lock:
             self._motion = {
                 "code": motion_code,
                 "confidence": round(confidence, 3),
-                "detectedAt": timestamp.astimezone(timezone.utc).isoformat(),
+                "detectedAt": detected.isoformat(),
                 "seq": sequence,
             }
+            self._motion_at = detected
 
     def recognized_frame(
         self, after_sequence: int
@@ -141,7 +147,11 @@ class PreviewState:
         認識が取り込みに1枚遅れ続けても骨格を表示できるよう、配信は最新の
         受信フレームではなく、認識が終わったフレームを骨格と組で使う。
         認識済みのフレームが無い、または既に配信済みなら ``None``。
+
+        判定は最後の検出から ``max_motion_age_seconds`` を過ぎたら ``None`` に
+        する（映像と骨格は配信し続ける）。新しい判定は待たずに反映する。
         """
+        now = datetime.now(timezone.utc)
         with self._lock:
             frame = self._video
             if frame is None or frame.sequence <= after_sequence:
@@ -151,7 +161,12 @@ class PreviewState:
                 if self._hands_sequence == frame.sequence
                 else []
             )
-            return frame, hands, None if self._motion is None else dict(self._motion)
+            motion = None
+            if self._motion is not None and self._motion_at is not None:
+                age = (now - self._motion_at).total_seconds()
+                if age <= self._max_motion_age_seconds:
+                    motion = dict(self._motion)
+            return frame, hands, motion
 
 
 class PreviewHub:
@@ -165,6 +180,7 @@ class PreviewHub:
         max_width: int = 640,
         jpeg_quality: int = 65,
         max_viewers: int = 4,
+        max_motion_age_seconds: float = 3.0,
         stale_after_seconds: float = 3.0,
         encoder: Callable[[bytes, int, int], tuple[bytes, int, int]] = encode_preview_jpeg,
     ) -> None:
@@ -178,9 +194,11 @@ class PreviewHub:
             raise ValueError("jpeg_quality must be between 1 and 100")
         if max_viewers <= 0:
             raise ValueError("max_viewers must be positive")
+        if max_motion_age_seconds <= 0:
+            raise ValueError("max_motion_age_seconds must be positive")
         if stale_after_seconds <= 0:
             raise ValueError("stale_after_seconds must be positive")
-        self.state = PreviewState()
+        self.state = PreviewState(max_motion_age_seconds=max_motion_age_seconds)
         self._secret = secret
         self._max_fps = max_fps
         self._max_width = max_width

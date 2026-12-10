@@ -233,6 +233,7 @@ def test_settings_preview_is_disabled_by_default() -> None:
     assert settings.preview_max_width == 640
     assert settings.preview_jpeg_quality == 65
     assert settings.preview_max_viewers == 4
+    assert settings.preview_max_motion_age_seconds == 3.0
 
 
 def test_settings_preview_requires_websocket_input_and_key() -> None:
@@ -257,6 +258,7 @@ def test_settings_preview_values() -> None:
             "PREVIEW_MAX_WIDTH": "480",
             "PREVIEW_JPEG_QUALITY": "60",
             "PREVIEW_MAX_VIEWERS": "2",
+            "PREVIEW_MAX_MOTION_AGE_SECONDS": "1.5",
         }
     )
     assert settings.preview_enabled is True
@@ -264,3 +266,17 @@ def test_settings_preview_values() -> None:
     assert settings.preview_max_width == 480
     assert settings.preview_jpeg_quality == 60
     assert settings.preview_max_viewers == 2
+    assert settings.preview_max_motion_age_seconds == 1.5
+
+
+def test_settings_preview_motion_age_must_be_positive() -> None:
+    with pytest.raises(ConfigurationError, match="PREVIEW_MAX_MOTION_AGE_SECONDS"):
+        Settings.from_env(
+            {
+                "CAMERA_ID": "camera-1",
+                "INPUT_MODE": "websocket",
+                "PREVIEW_ENABLED": "true",
+                "GO_API_KEY": "shared-preview-secret",
+                "PREVIEW_MAX_MOTION_AGE_SECONDS": "0",
+            }
+        )
