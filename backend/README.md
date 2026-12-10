@@ -161,6 +161,7 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | `DELETE` | `/api/bindings/:id` | 紐付け削除 |
 | `GET` | `/api/logs?limit=100&before=<logId>` | 操作ログ。最大500件。`before` で指定ログより古い分を取得 |
 | `GET` | `/api/logs/stream` | 操作ログのSSE通知 |
+| `POST` | `/api/preview/token` | ライブ表示（`/live`）の視聴トークンを発行（60秒、画面セッション必須） |
 | `POST` | `/api/auth/login` | 画面ログイン（パスワード） |
 | `POST` | `/api/auth/logout` | ログアウト |
 | `GET` | `/api/auth/me` | ログイン状態 |
