@@ -561,13 +561,14 @@ gcloud run services proxy remo-trace-backend --region asia-northeast1 --port 808
 # 端末3: 値は SMOKE_* 環境変数から読ませる（コマンドラインに実値を書かない）
 export SMOKE_ADMIN_PASSWORD
 export SMOKE_INTERNAL_API_KEY
+# ライブ表示が無効な環境では --require-preview を外す（付けると 503 で NG）
 python3 scripts/smoke/smoke_test.py \
   --front-url http://127.0.0.1:8081 \
   --backend-url http://127.0.0.1:8082 \
   --require-preview
 ```
 
-- ライブ表示が有効な環境（§6.13）では `--require-preview` を付けます。ログイン済みで `POST /api/preview/token` が 200、`url` が `wss://` で始まり、`ttlSeconds` が正の値になることを確認します。503（`PREVIEW_WS_URL` や認識の公開設定の漏れ）は NG です。付けない場合は「未確認（任意）」で、既存の合格条件は変わりません。
+- ライブ表示が有効な環境（§6.13）では `--require-preview` を付けます。ログイン済みで `POST /api/preview/token` が 200、`url` が `wss://` で始まり、`ttlSeconds` が正の値になることを確認します。503（`PREVIEW_WS_URL` や認識の公開設定の漏れ）は NG です。ライブ表示が無効な環境では外します（付けたままだと 503 で NG）。付けない場合は「未確認（任意）」で、既存の合格条件は変わりません。
 - 認証が無効なローカルでは視聴トークンが発行されないため、`--require-preview` を付けても「未確認」になります。トークンの確認は認証ありの配備環境で行います（`scripts/smoke/README.md` と同じ）。
 - ログイン・管理 API・操作ログはブラウザと同じ **front 経由**で確認します（front の proxy が壊れていれば NG）。
 - 外部 URL は HTTPS のみ受け付けます（localhost / 127.0.0.1 だけ HTTP 可）。`--id-token` は front にだけ付け、backend へは転送しません。
