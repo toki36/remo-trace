@@ -350,7 +350,10 @@ GET /internal/motions
 }
 ```
 
-recognition は `GO_API_KEY` を `X-API-Key` に設定して取得する。取得に失敗した場合は現在の固定 allowlist（先頭7件）で動き続ける。
+recognition は `GO_API_KEY` を `X-API-Key` に設定して取得する。取得に失敗したときの扱いは、起動時と起動後の定期更新で異なる。
+
+- **起動時の最初の取得に失敗**: 固定 allowlist（カタログ先頭7件。`recognition/src/gesture_recognition/gestures/catalog.py` の `NORMAL_STARTUP_MOTION_CODES`）で動き続ける。警告ログを出す。
+- **起動後の定期更新に失敗**: 最後に取得できた設定を保持し、固定 allowlist には戻さない。警告ログを出す（`recognition/src/gesture_recognition/motion_settings.py` の `refresh_once`、`keeping the current motions`）。backend が一時的に落ちても、画面で無効にしたモーションは無効のまま。
 
 ### 5.3 家電一覧取得
 
