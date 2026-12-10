@@ -1,11 +1,11 @@
-import { useState } from "react";
-import { Button, Modal, Space, Table, Typography } from "antd";
+import { useRef, useState } from "react";
+import { Button, Modal, Space, Switch, Table, Typography, message } from "antd";
 import { PlayCircleOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { ApiErrorAlert } from "~/components/common/ApiErrorAlert";
 import { BackToDashboard } from "~/components/common/BackToDashboard";
 import { getMotionClip, MotionPreview, MotionThumb } from "~/components/motion-preview";
-import { useMotions } from "~/hooks/useMotions";
+import { useMotions, useUpdateMotionEnabled } from "~/hooks/useMotions";
 import type { Motion } from "~/types/backendApi";
 
 const { Title, Text } = Typography;
@@ -19,9 +19,33 @@ export function MotionsPage() {
     refetch,
     isFetching,
   } = useMotions();
+  const updateMotion = useUpdateMotionEnabled();
   const [previewMotion, setPreviewMotion] = useState<Motion | null>(null);
+  const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
+  // 同じ行の二重送信を同期的に止める。表示用の state とは別に持つ。
+  const pendingRef = useRef<Set<string>>(new Set());
 
   const previewClip = previewMotion ? getMotionClip(previewMotion.code) : undefined;
+
+  const toggleMotion = async (motion: Motion, isEnabled: boolean) => {
+    if (pendingRef.current.has(motion.id)) return;
+    pendingRef.current.add(motion.id);
+    setPendingIds(new Set(pendingRef.current));
+    try {
+      await updateMotion.mutateAsync({ motionId: motion.id, isEnabled });
+    } catch (mutationError) {
+      message.error(
+        `${motion.name} を切り替えられませんでした: ${
+          mutationError instanceof Error
+            ? mutationError.message
+            : String(mutationError)
+        }`,
+      );
+    } finally {
+      pendingRef.current.delete(motion.id);
+      setPendingIds(new Set(pendingRef.current));
+    }
+  };
 
   const columns: ColumnsType<Motion> = [
     {
@@ -62,6 +86,20 @@ export function MotionsPage() {
       dataIndex: "description",
       key: "description",
     },
+    {
+      title: "判定",
+      key: "isEnabled",
+      width: 110,
+      render: (_: unknown, motion: Motion) => (
+        <Switch
+          checked={motion.isEnabled}
+          loading={pendingIds.has(motion.id)}
+          disabled={pendingIds.has(motion.id)}
+          onChange={(checked) => void toggleMotion(motion, checked)}
+          aria-label={`${motion.name} の判定を${motion.isEnabled ? "オフ" : "オン"}にする`}
+        />
+      ),
+    },
   ];
 
   return (
@@ -77,6 +115,9 @@ export function MotionsPage() {
           retrying={isFetching}
         />
       )}
+      <Text type="secondary">
+        オフにすると、そのモーションは認識されず、操作ログにも残りません（反映まで最大30秒ほど）。
+      </Text>
       <Table
         columns={columns}
         dataSource={motions}

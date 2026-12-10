@@ -24,6 +24,9 @@ type Store interface {
 
 	ListCameras(context.Context) ([]domain.Camera, error)
 	ListMotions(context.Context) ([]domain.Motion, error)
+	// UpdateMotionEnabled sets isEnabled and returns the updated motion.
+	// It returns ErrNotFound when the motion does not exist.
+	UpdateMotionEnabled(context.Context, string, bool) (domain.Motion, error)
 	ListAppliances(context.Context) ([]domain.Appliance, error)
 	ListActions(context.Context, string) ([]domain.Action, error)
 	ListBindings(context.Context) ([]domain.MotionBinding, error)

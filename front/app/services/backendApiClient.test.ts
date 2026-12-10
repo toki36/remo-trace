@@ -5,6 +5,7 @@ import {
   deleteBinding,
   getLogs,
   updateBinding,
+  updateMotionEnabled,
 } from "./backendApiClient";
 
 const originalFetch = globalThis.fetch;
@@ -44,6 +45,36 @@ describe("deleteAction", () => {
 
     assert.equal(requestUrl, "/api/actions/action%2Fone");
     assert.equal(requestMethod, "DELETE");
+  });
+});
+
+describe("updateMotionEnabled", () => {
+  it("patches the encoded motion ID with isEnabled", async () => {
+    let requestUrl = "";
+    let requestMethod = "";
+    let requestBody = "";
+    globalThis.fetch = async (input, init) => {
+      requestUrl = String(input);
+      requestMethod = init?.method ?? "";
+      requestBody = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          id: "motion/clap",
+          code: "MOTION_CLAP",
+          name: "拍手",
+          description: "",
+          isEnabled: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const motion = await updateMotionEnabled("motion/clap", true);
+
+    assert.equal(requestUrl, "/api/motions/motion%2Fclap");
+    assert.equal(requestMethod, "PATCH");
+    assert.deepEqual(JSON.parse(requestBody), { isEnabled: true });
+    assert.equal(motion.isEnabled, true);
   });
 });
 

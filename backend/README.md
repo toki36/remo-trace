@@ -162,7 +162,7 @@ GO_API_URL=http://127.0.0.1:8080/internal/detections
 | 対象 | 動作 |
 |---|---|
 | `/healthz`・`/api/healthz` | 認証なし（監視・起動プローブ用） |
-| `/internal/detections` | `INTERNAL_API_KEY` を設定した場合だけ `X-API-Key` ヘッダーを要求 |
+| `/internal/detections`・`/internal/motions` | `INTERNAL_API_KEY` を設定した場合だけ `X-API-Key` ヘッダーを要求 |
 | `/api/*`（`/api/auth/*` を除く） | ログイン済みのセッション Cookie を要求。無ければ 401 |
 | `POST /api/auth/login` | `{"password": "..."}` を受け付け、HMAC 署名付き Cookie を発行 |
 | `POST /api/auth/logout` | Cookie を削除 |
