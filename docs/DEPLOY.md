@@ -978,6 +978,24 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 - 軍曹の実機確認: ジェスチャを5回行い、毎回 `detectToQueueMs + queueWaitMs + claimToStartMs + sendMs` を計算して**平均**を出す。通常時は平均 1000ms 未満が目安で、最大値も記録する。`queueWaitMs` / `claimToStartMs` が大きい場合は home-relay の稼働と `CLAIM_WAIT_SECONDS`、`sendMs` が大きい場合は ESP32 の応答を見る。
 - 模擬中継での確認: home-relay のテストで、模擬クラウドの claim 応答から模擬端末の送信完了までが1秒未満であること、端末に100ms・結果報告に350msの遅延を入れても `sendMs` が約100msで `reportMs` が約350msに分かれることを確認している。
 
+#### 連続操作を最新優先にする（#312）
+
+続けてボタンを押すと、以前は押した順に1件ずつ直列で送っていた。古い指示が残ると、送信が終わるまで待たされ、意図と違う動作にもなる。そこで、まだ送っていない `send` は新しい命令で置き換える（最新優先）。
+
+- `send` をキューへ保存するとき、同じ `controllerId` の `PENDING` な `send` をすべて `DONE` にし、`error='superseded by newer command'` を付ける（保存と同時のトランザクション）。キューに残るのは新しい1件だけ。
+- 実際に送信を始めた `IN_PROGRESS` の1件は取り消さない。`learn_start` / `learn_status` / `learn_stop` は対象外で、学習の順序は変えない。
+- claim でも `send` は各コントローラーの最新1件だけを返す。`limit` は学習命令のために従来どおり使う。
+- 置き換えた古い命令は、キューの状態（`DONE` と理由）で分かる。操作ログ（ActionLog）は実行の記録なので書き換えない。古いボタン押下のログは、実際には送っていなくても残る。
+- 古い `send` は消さずに残す。送信中だった命令のリースが切れて未送信のまま戻った場合も、最新の1件を先に返し、最新の送信が終われば古い命令を配信する（指示を失わない）。
+
+変更の前後を比べるときの手順（実クラウド・実機は軍曹の作業）:
+
+1. 変更前のリビジョンで、同じボタンを素早く3回押す。続けて6.12 の `ir command claimed` と home-relay の `command timing` を `commandId` で並べ、各命令の `queueWaitMs` と `claimToStartMs` を記録する。変更前は3件とも `PENDING` から順に送られるため、2件目・3件目の待ちが大きくなる。
+2. 変更後のリビジョンで同じ操作をする。キューには1件だけ残り、`ir command claimed` は1件、`queueWaitMs` は保存から最初の claim まで（長いポーリング中なら約0.2秒以内）、`claimToStartMs` は claim 応答から送信開始までになる。
+3. 3回押し終わってから送信開始までの時間（最後の押下の時刻 − その命令の保存時刻 ＋ `queueWaitMs` ＋ `claimToStartMs`）を、変更前後で比べる。目標は通常時1秒以内（検出→送信完了の式は6.12 のとおり）。
+4. `queueWaitMs` / `claimToStartMs` が大きいままなら、home-relay の稼働と `CLAIM_WAIT_SECONDS`、`sendMs` が大きいなら ESP32 の応答を見る（実機の送信時間は軍曹の確認。ソフト側の値とは分けて扱う）。
+5. backend のログで `error=superseded by newer command` の件数も見る。押した回数と合っていれば、置き換えが効いている。`superseded` が0件で `PENDING` が複数残る場合は、変更前のリビジョンが動いている。
+
 #### Cloud Run への影響
 
 - backend は展示中 min1/max1 のまま。長いポーリングでもインスタンス数は増えない。

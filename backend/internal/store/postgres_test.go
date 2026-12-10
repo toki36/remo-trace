@@ -550,3 +550,133 @@ func TestPostgresIRCommandKeepsDetectedAt(t *testing.T) {
 		t.Fatalf("claimed = %+v, want detectedAt %v", claimed, detectedAt)
 	}
 }
+
+func TestPostgresEnqueueSupersedesPendingSends(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	enqueue := func(id, controller string, commandType domain.IRCommandType, at time.Time) {
+		t.Helper()
+		if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+			ID:           id,
+			Type:         commandType,
+			ControllerID: controller,
+			Params:       []byte(`{}`),
+			CreatedAt:    at,
+		}); err != nil {
+			t.Fatalf("EnqueueIRCommand(%s) error = %v", id, err)
+		}
+	}
+
+	enqueue("ir-0", "main-ir", domain.IRCommandSend, now)
+	enqueue("ir-learn", "main-ir", domain.IRCommandLearnStart, now.Add(time.Millisecond))
+	enqueue("ir-other", "other-ir", domain.IRCommandSend, now.Add(time.Millisecond))
+	enqueue("ir-1", "main-ir", domain.IRCommandSend, now.Add(time.Second))
+	enqueue("ir-2", "main-ir", domain.IRCommandSend, now.Add(2*time.Second))
+
+	// 古い send は送られずに DONE になり、理由が残る。
+	for _, id := range []string{"ir-0", "ir-1"} {
+		item, err := repository.IRCommandByID(ctx, id)
+		if err != nil {
+			t.Fatalf("IRCommandByID(%s) error = %v", id, err)
+		}
+		if item.Status != domain.IRCommandDone || item.Error != "superseded by newer command" {
+			t.Fatalf("%s = %+v, want DONE with superseded message", id, item)
+		}
+	}
+	// 最後の send だけが未送信で残る。
+	last, err := repository.IRCommandByID(ctx, "ir-2")
+	if err != nil {
+		t.Fatalf("IRCommandByID(ir-2) error = %v", err)
+	}
+	if last.Status != domain.IRCommandPending {
+		t.Fatalf("ir-2 = %+v, want PENDING", last)
+	}
+	// 学習命令と別 controller の send は置き換えない。
+	for _, id := range []string{"ir-learn", "ir-other"} {
+		item, err := repository.IRCommandByID(ctx, id)
+		if err != nil {
+			t.Fatalf("IRCommandByID(%s) error = %v", id, err)
+		}
+		if item.Status != domain.IRCommandPending {
+			t.Fatalf("%s = %+v, want PENDING", id, item)
+		}
+	}
+	// 学習命令は claim で従来どおり返る。
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	var sawLearn, sendCount int
+	for _, item := range claimed {
+		switch item.Type {
+		case domain.IRCommandLearnStart:
+			sawLearn++
+		case domain.IRCommandSend:
+			sendCount++
+			if item.ID != "ir-2" {
+				t.Fatalf("claimed send = %+v, want only ir-2", item)
+			}
+		}
+	}
+	if sawLearn != 1 || sendCount != 1 {
+		t.Fatalf("claimed = %+v, want one learn_start and one send", claimed)
+	}
+}
+
+func TestPostgresClaimReturnsOnlyLatestSend(t *testing.T) {
+	repository := newPostgresTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	enqueue := func(id string, at time.Time) {
+		t.Helper()
+		if _, err := repository.EnqueueIRCommand(ctx, domain.IRCommand{
+			ID:           id,
+			ControllerID: "main-ir",
+			Params:       []byte(`{}`),
+			CreatedAt:    at,
+		}); err != nil {
+			t.Fatalf("EnqueueIRCommand(%s) error = %v", id, err)
+		}
+	}
+
+	enqueue("ir-old", now)
+	first, err := repository.ClaimIRCommands(ctx, "main-ir", 5, 100*time.Millisecond, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(first) != 1 || first[0].ID != "ir-old" {
+		t.Fatalf("first claim = %+v, want ir-old", first)
+	}
+
+	// 送信中の1件は新しい send が来ても取り消されない。
+	enqueue("ir-new", now.Add(2*time.Second))
+	sending, err := repository.IRCommandByID(ctx, "ir-old")
+	if err != nil {
+		t.Fatalf("IRCommandByID(ir-old) error = %v", err)
+	}
+	if sending.Status != domain.IRCommandInProgress {
+		t.Fatalf("ir-old = %+v, want IN_PROGRESS untouched", sending)
+	}
+
+	// 送信中だった ir-old のリースが切れて未送信のまま戻っても、古い send を
+	// 配信せず、最新の1件だけを返す。
+	second, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(second) != 1 || second[0].ID != "ir-new" {
+		t.Fatalf("second claim = %+v, want only ir-new", second)
+	}
+	// 古い send は捨てずに残す。最新の送信が終われば配信できる。
+	if err := repository.CompleteIRCommand(ctx, "ir-new", 1, true, "", nil, now.Add(6*time.Second)); err != nil {
+		t.Fatalf("CompleteIRCommand(ir-new) error = %v", err)
+	}
+	third, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, now.Add(7*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(third) != 1 || third[0].ID != "ir-old" || third[0].Attempts != 2 {
+		t.Fatalf("third claim = %+v, want ir-old retried", third)
+	}
+}

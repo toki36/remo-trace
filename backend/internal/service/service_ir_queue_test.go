@@ -655,3 +655,42 @@ func TestExecuteActionDoesNotQueueWhenSendResultIsUnknown(t *testing.T) {
 		t.Fatalf("claimed = %+v, want no queued command for an unknown send result", claimed)
 	}
 }
+
+func TestExecuteActionSupersedesPendingSendInRelayMode(t *testing.T) {
+	ctx := context.Background()
+	appService, repository, action := irRelayService(t)
+
+	// 連続で3回押しても、キューに残る send は最後の1件だけ。
+	for i := 0; i < 3; i++ {
+		result, err := appService.ExecuteAction(ctx, action.ID)
+		if err != nil {
+			t.Fatalf("ExecuteAction() #%d error = %v", i, err)
+		}
+		if !result.Queued {
+			t.Fatalf("ExecuteAction() #%d = %+v, want queued", i, result)
+		}
+	}
+
+	claimed, err := repository.ClaimIRCommands(ctx, "main-ir", 5, time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ClaimIRCommands() error = %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ActionID != action.ID {
+		t.Fatalf("claimed = %+v, want only the latest send", claimed)
+	}
+
+	// 操作ログ（ActionLog）は実行の記録なので、置き換えても3件残る。
+	logs, err := repository.ListLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	manual := 0
+	for _, log := range logs {
+		if log.ActionID == action.ID && log.MotionCode == "MANUAL_TRIGGER" {
+			manual++
+		}
+	}
+	if manual != 3 {
+		t.Fatalf("manual logs = %d, want 3 (ActionLog must not be rewritten)", manual)
+	}
+}

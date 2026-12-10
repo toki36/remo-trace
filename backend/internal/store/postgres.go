@@ -258,13 +258,35 @@ func (p *Postgres) EnqueueIRCommand(ctx context.Context, input domain.IRCommand)
 		input.CreatedAt = now
 	}
 	input.UpdatedAt = input.CreatedAt
-	_, err := p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return domain.IRCommand{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// 最新優先: 同じ controller の未送信の send は、この新しい命令で置き換える。
+	// 連続操作で古い指示が順に送られるのを防ぐ。送信を始めた IN_PROGRESS は
+	// 取り消さない（実際に送信中の1件は完了させる）。学習命令は順序を守るため
+	// 対象外にする。
+	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
+		if _, err := tx.Exec(ctx, `
+			UPDATE ir_commands
+			SET status = 'DONE', error = $2, updated_at = $3
+			WHERE controller_id = $1
+			  AND type = 'send'
+			  AND status = 'PENDING'`,
+			input.ControllerID, irSupersededMessage, now); err != nil {
+			return domain.IRCommand{}, mapPostgresError(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO ir_commands (id, type, controller_id, action_id, action_name, params, detected_at, result, status, attempts, lease_expires_at, error, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		input.ID, input.Type, input.ControllerID, input.ActionID, input.ActionName, input.Params,
-		input.DetectedAt, input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt)
-	if err != nil {
+		input.DetectedAt, input.Result, input.Status, input.Attempts, input.LeaseExpiresAt, input.Error, input.CreatedAt, input.UpdatedAt); err != nil {
 		return domain.IRCommand{}, mapPostgresError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.IRCommand{}, err
 	}
 	return input, nil
 }
@@ -320,6 +342,19 @@ func (p *Postgres) ClaimIRCommands(ctx context.Context, controllerID string, lim
 			      WHERE start.id = pending.action_id
 			        AND start.type = 'learn_start'
 			        AND start.status <> 'DONE'
+			    )
+			  )
+			  -- 最新優先: send は各 controller の最新1件だけを配信する。古い send を
+			  -- まとめて順に送らない（学習命令は従来どおり limit まで返す）。
+			  AND NOT (
+			    pending.type = 'send'
+			    AND EXISTS (
+			      SELECT 1 FROM ir_commands newer
+			      WHERE newer.controller_id = pending.controller_id
+			        AND newer.type = 'send'
+			        AND newer.status = 'PENDING'
+			        AND (newer.created_at > pending.created_at
+			          OR (newer.created_at = pending.created_at AND newer.id > pending.id))
 			    )
 			  )
 			ORDER BY pending.created_at, pending.id

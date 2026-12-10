@@ -169,6 +169,22 @@ func (m *Memory) EnqueueIRCommand(_ context.Context, input domain.IRCommand) (do
 		input.CreatedAt = now
 	}
 	input.UpdatedAt = input.CreatedAt
+	// 最新優先: 同じ controller の未送信の send はこの新しい命令で置き換える。
+	// 送信を始めた IN_PROGRESS は取り消さない。学習命令は順序を守るため対象外。
+	if input.Type == domain.IRCommandSend && input.Status == domain.IRCommandPending {
+		for id, item := range m.irCommands {
+			if item.ControllerID != input.ControllerID || item.Type != domain.IRCommandSend {
+				continue
+			}
+			if item.Status != domain.IRCommandPending {
+				continue
+			}
+			item.Status = domain.IRCommandDone
+			item.Error = irSupersededMessage
+			item.UpdatedAt = now
+			m.irCommands[id] = item
+		}
+	}
 	m.irCommands[input.ID] = input
 	return input, nil
 }
@@ -205,6 +221,11 @@ func (m *Memory) ClaimIRCommands(_ context.Context, controllerID string, limit i
 	items := make([]domain.IRCommand, 0, len(m.irCommands))
 	for _, item := range m.irCommands {
 		if item.ControllerID != controllerID || item.Status != domain.IRCommandPending {
+			continue
+		}
+		// 最新優先: send は各 controller の最新1件だけを配信する。古い send を
+		// まとめて順に送らない（学習命令は従来どおり limit まで返す）。
+		if item.Type == domain.IRCommandSend && m.hasNewerPendingSend(item, controllerID) {
 			continue
 		}
 		// 学習停止は、同じセッションの学習開始が実行完了するまで配信しない。
