@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from http.client import HTTPException
 from threading import Event, Lock, Thread
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -64,9 +65,27 @@ class MotionSettingsClient:
             raise MotionSettingsError(
                 f"motions API returned status={exc.code}"
             ) from exc
-        except (URLError, TimeoutError, OSError, ValueError) as exc:
+        except (URLError, TimeoutError, OSError, ValueError, HTTPException) as exc:
+            # IncompleteRead は宣言より短い応答で起きる。設定取得の失敗として
+            # 扱わないと、起動時のフォールバックと定期更新が止まる。
             raise MotionSettingsError("failed to fetch motion settings") from exc
         return disabled_from_payload(payload)
+
+
+def fetch_disabled_or_fallback(
+    client: MotionSettingsClient,
+    fallback: frozenset[str],
+) -> frozenset[str]:
+    """Use the fallback allowlist when the first fetch fails."""
+
+    try:
+        return client.fetch_disabled()
+    except MotionSettingsError as exc:
+        logger.warning(
+            "motion settings unavailable, using the fixed allowlist error=%s",
+            exc,
+        )
+        return fallback
 
 
 def disabled_from_payload(payload: object) -> frozenset[str]:
