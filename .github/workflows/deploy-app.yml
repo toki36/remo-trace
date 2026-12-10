@@ -139,9 +139,10 @@ jobs:
               exit 1
             fi
           fi
+          # 同時リクエスト 6（取り込み 1 本 + 視聴 5 人）が Cloud Run の上限。
           if [ -n "${PREVIEW_MAX_VIEWERS}" ]; then
-            if ! [[ "${PREVIEW_MAX_VIEWERS}" =~ ^[0-9]{1,2}$ ]] || (( 10#${PREVIEW_MAX_VIEWERS} < 1 || 10#${PREVIEW_MAX_VIEWERS} > 16 )); then
-              echo "::error::PREVIEW_MAX_VIEWERS must be an integer between 1 and 16"
+            if ! [[ "${PREVIEW_MAX_VIEWERS}" =~ ^[0-9]{1,2}$ ]] || (( 10#${PREVIEW_MAX_VIEWERS} < 1 || 10#${PREVIEW_MAX_VIEWERS} > 5 )); then
+              echo "::error::PREVIEW_MAX_VIEWERS must be between 1 and 5 (Cloud Run concurrency 6 = 1 ingest + 5 viewers)"
               exit 1
             fi
           fi
