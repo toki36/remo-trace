@@ -2,9 +2,10 @@
 """配備後の主要経路を1コマンドで確認するスモークテスト。
 
 front / backend の /api/healthz、front 経由のログイン・管理 API 401・操作ログ、
-操作を起こさない試験イベントの受理と記録を確認する。--stop-start を付けた
-場合だけ Cloud SQL の停止→起動後の復帰も確認する。結果は OK / NG / 未確認
-の表で表示し、NG が1つでもあれば終了コード 1 を返す。
+操作を起こさない試験イベントの受理と記録を確認する。--require-preview を付けた
+場合は、ライブ表示の視聴トークン（POST /api/preview/token）も確認する。
+--stop-start を付けた場合だけ Cloud SQL の停止→起動後の復帰も確認する。
+結果は OK / NG / 未確認の表で表示し、NG が1つでもあれば終了コード 1 を返す。
 
 値（パスワード・鍵・ID トークン）は引数か SMOKE_* 環境変数で受け取り、保存
 しない。クラウドでは HTTPS か、localhost に立てた gcloud proxy を使う。
@@ -203,6 +204,7 @@ def run(args: argparse.Namespace) -> int:
                 Check("認証設定", NG, "認証が無効（本番では NG。ローカルは --allow-auth-disabled）")
             )
 
+    logged_in: bool | None = None
     if auth_enabled is None:
         checks.append(Check("ログイン", UNKNOWN, "認証状態を取得できません"))
     elif not auth_enabled:
@@ -238,6 +240,33 @@ def run(args: argparse.Namespace) -> int:
                 f"HTTP {status}",
             )
         )
+
+    # ライブ表示の視聴トークン（--require-preview）。読み取りだけで、
+    # 認識サービスへは接続せず、トークンの値も表示しない。
+    if not args.require_preview:
+        checks.append(
+            Check("ライブ表示の視聴トークン", UNKNOWN, "--require-preview 未指定（任意）")
+        )
+    elif auth_enabled is None:
+        checks.append(Check("ライブ表示の視聴トークン", UNKNOWN, "認証状態を取得できません"))
+    elif not auth_enabled:
+        checks.append(
+            Check("ライブ表示の視聴トークン", UNKNOWN, "認証が無効（トークンは発行されない構成）")
+        )
+    elif logged_in is not True:
+        checks.append(Check("ライブ表示の視聴トークン", NG, "ログインできないため確認できません"))
+    else:
+        # セッションなしでは 401（既存の管理 API 401 と同じ扱い）。
+        status, _, _ = request(
+            front_anonymous, "POST", f"{front}/api/preview/token", headers=front_headers
+        )
+        checks.append(
+            Check("未ログインの視聴トークン 401", OK if status == 401 else NG, f"HTTP {status}")
+        )
+        status, preview, _ = request(
+            front_session, "POST", f"{front}/api/preview/token", headers=front_headers
+        )
+        checks.append(check_preview_token(status, preview))
 
     # 未登録のカメラ・モーションで送る。紐付けが無いため操作は実行されず、
     # rejected と FAILED ログだけが残る。
@@ -309,6 +338,35 @@ def run(args: argparse.Namespace) -> int:
         return 1
     print("NG はありません（未確認の項目は状況に応じて手動で確認してください）")
     return 0
+
+
+def check_preview_token(status: int, payload: dict) -> Check:
+    """視聴トークンの応答を確認する。トークンの値は detail に出さない。
+
+    `--require-preview` を付けたときだけ呼ぶ。503 は設定漏れ
+    （PREVIEW_WS_URL・認識の公開・ログインのいずれか）として NG にする。
+    """
+    name = "ライブ表示の視聴トークン"
+    if status == 503:
+        return Check(
+            name,
+            NG,
+            "HTTP 503（PREVIEW_WS_URL・認識の公開・ログインのいずれかが未設定）",
+        )
+    if status == 401:
+        return Check(name, NG, "HTTP 401（ログインセッションがありません）")
+    if status != 200:
+        return Check(name, NG, f"HTTP {status}")
+    url = str(payload.get("url") or "")
+    ttl = payload.get("ttlSeconds")
+    problems = []
+    if not url.startswith("wss://"):
+        problems.append(f"url が wss:// でない（{url or '空'}）")
+    if not isinstance(ttl, int) or isinstance(ttl, bool) or ttl <= 0:
+        problems.append(f"ttlSeconds が正の整数でない（{ttl}）")
+    if problems:
+        return Check(name, NG, "HTTP 200 " + "; ".join(problems))
+    return Check(name, OK, f"HTTP 200 url={url} ttlSeconds={ttl}")
 
 
 def sql_activation_policy(args: argparse.Namespace, instance: str) -> str:
@@ -506,6 +564,11 @@ def main() -> int:
         help="認証が無効なローカル環境を意図した検証として許可する（本番では付けない）",
     )
     parser.add_argument("--wait", type=int, default=DEFAULT_WAIT, help="healthz の待ち時間（秒）")
+    parser.add_argument(
+        "--require-preview",
+        action="store_true",
+        help="ライブ表示の視聴トークン（POST /api/preview/token）も確認する。503 は NG",
+    )
     parser.add_argument(
         "--stop-start",
         action="store_true",

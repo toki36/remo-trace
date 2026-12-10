@@ -45,6 +45,8 @@ class _State:
         self.event_id = ""
         self.detection_key = ""
         self.login_count = 0
+        self.preview_requests = 0
+        self.preview_configured = True
 
 
 class _BackendHandler(_MockHandler):
@@ -96,6 +98,24 @@ class _FrontHandler(_MockHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
+        if self.path == "/api/preview/token":
+            self.state.preview_requests += 1
+            if "remo_trace_session=test-session" not in self.headers.get("Cookie", ""):
+                self._send(401, {"error": "login required"})
+                return
+            if not self.state.preview_configured:
+                self._send(503, {"error": "live preview is not configured"})
+                return
+            self._send(
+                200,
+                {
+                    "token": "v1.dummy.signature",
+                    "url": "wss://recognition.example/preview",
+                    "expiresAt": "2026-12-10T00:01:00Z",
+                    "ttlSeconds": 60,
+                },
+            )
+            return
         if self.path == "/api/auth/login":
             self.state.login_count += 1
             body = self._body()
@@ -139,7 +159,7 @@ class SmokeSecureCookieTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def _args(self) -> argparse.Namespace:
+    def _args(self, *, require_preview: bool = False) -> argparse.Namespace:
         return argparse.Namespace(
             front_url=self.front_url,
             backend_url=self.backend_url,
@@ -148,6 +168,7 @@ class SmokeSecureCookieTest(unittest.TestCase):
             id_token="",
             allow_auth_disabled=False,
             wait=10,
+            require_preview=require_preview,
             stop_start=False,
             project="",
             region="",
@@ -155,14 +176,20 @@ class SmokeSecureCookieTest(unittest.TestCase):
             stop_start_timeout=10,
         )
 
-    def test_secure_cookie_is_sent_through_local_proxy(self) -> None:
+    def _run(self, *, require_preview: bool = False) -> tuple[int, str]:
         import contextlib
         import io
 
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            code = smoke_test.run(self._args())
-        report = output.getvalue()
+            code = smoke_test.run(self._args(require_preview=require_preview))
+        return code, output.getvalue()
+
+    def _row(self, report: str, name: str) -> str:
+        return next((row for row in report.splitlines() if row.startswith(name)), "")
+
+    def test_secure_cookie_is_sent_through_local_proxy(self) -> None:
+        code, report = self._run()
 
         self.assertEqual(code, 0, report)
         self.assertEqual(self.state.login_count, 1, report)
@@ -172,6 +199,44 @@ class SmokeSecureCookieTest(unittest.TestCase):
                 (row for row in report.splitlines() if row.startswith(name)), ""
             )
             self.assertIn(smoke_test.OK, line, report)
+
+    def test_preview_token_is_reported_unknown_without_flag(self) -> None:
+        code, report = self._run()
+
+        self.assertEqual(code, 0, report)
+        self.assertEqual(self.state.preview_requests, 0, report)
+        line = self._row(report, "ライブ表示の視聴トークン")
+        self.assertIn(smoke_test.UNKNOWN, line, report)
+        self.assertIn("--require-preview", line, report)
+
+    def test_preview_token_200_when_required(self) -> None:
+        code, report = self._run(require_preview=True)
+
+        self.assertEqual(code, 0, report)
+        self.assertEqual(self.state.preview_requests, 2, report)
+        line = self._row(report, "ライブ表示の視聴トークン")
+        self.assertIn(smoke_test.OK, line, report)
+        self.assertIn("wss://", line, report)
+        self.assertIn("ttlSeconds=60", line, report)
+        # トークンの値は表示しない。
+        self.assertNotIn("v1.dummy.signature", report)
+
+    def test_preview_token_401_without_session_is_ok_when_required(self) -> None:
+        code, report = self._run(require_preview=True)
+
+        self.assertEqual(code, 0, report)
+        line = self._row(report, "未ログインの視聴トークン 401")
+        self.assertIn(smoke_test.OK, line, report)
+        self.assertIn("HTTP 401", line, report)
+
+    def test_preview_token_503_is_ng_when_required(self) -> None:
+        self.state.preview_configured = False
+        code, report = self._run(require_preview=True)
+
+        self.assertEqual(code, 1, report)
+        line = self._row(report, "ライブ表示の視聴トークン")
+        self.assertIn(smoke_test.NG, line, report)
+        self.assertIn("503", line, report)
 
     def test_http_to_non_local_host_is_still_rejected(self) -> None:
         with self.assertRaises(SystemExit):
@@ -209,6 +274,7 @@ class SmokeSecureCookieTest(unittest.TestCase):
                 self.front_url,
                 "--backend-url",
                 self.backend_url,
+                "--require-preview",
             ],
             capture_output=True,
             text=True,
@@ -218,7 +284,11 @@ class SmokeSecureCookieTest(unittest.TestCase):
         )
         report = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, report)
-        for name in ("ログイン", "操作ログへの記録（front 経由）"):
+        for name in (
+            "ログイン",
+            "操作ログへの記録（front 経由）",
+            "ライブ表示の視聴トークン",
+        ):
             line = next(
                 (row for row in report.splitlines() if row.startswith(name)), ""
             )
