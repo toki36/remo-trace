@@ -883,7 +883,7 @@ POST /api/preview/token
 
 ```json
 {
-  "token": "v1.1765000000.5f0c…（64桁の16進）",
+  "token": "v1.1796878800.5f0c…（64桁の16進）",
   "url": "wss://recognition.example/preview",
   "expiresAt": "2026-12-10T05:00:00Z",
   "ttlSeconds": 60
