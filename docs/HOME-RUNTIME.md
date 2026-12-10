@@ -293,8 +293,12 @@ home-relay
 - [ ] `home-camera` を止めてから `home-camera --self-test --duration 20` を会場と同じ回線で実行し、推奨値を環境変数に反映する（同時1接続のため）
 - [ ] `python scripts/venue/check_network.py --camera-url ... --ir-url ... --ws-url ...` が NG なし（§8.2 の例）
 - [ ] 画面ログイン、赤外線のテスト（Tuya 経由）を確認する
+- [ ] **モーションのオン/オフ（#310）**: Motions 画面で1件オフにし、PC-A の認識が最大30秒（`MOTION_SETTINGS_REFRESH_SECONDS` の既定は30秒）でそのモーションを判定しなくなることを確認する。オフの間は操作ログにも出ないこと。確認後に元へ戻し、判定とログが戻ることも見る
+- [ ] **Live 表示（#311 / #316）**: Live を開き、状態が「ライブ」で、映像・骨格・判定名・信頼度・fps が出ることを確認する。`home-camera` を止めると「映像待ち」になり、再開すると戻ること
+  - 「利用できません」のときは `docs/DEPLOY.md` §6.12 を見る。backend の `PREVIEW_WS_URL` が設定されているか、GitHub vars の `RECOGNITION_ENABLED` と `RECOGNITION_ALLOW_UNAUTHENTICATED` が `true` か（認識が有効かつ公開）を確認する
 - [ ] PC-B のローカル認識（モデル・カメラ）も起動できることを確認する
 - [ ] 掲示文と、映像を保存しないことの確認状況を確認する（[security-cloud-recognition.md](./security-cloud-recognition.md) §8。未確認の項目は掲示に反映する）
+- [ ] モーションのオン/オフと Live の確認（#310 / #311 / #316）は、この追記を書いた時点では**文書だけ**。実機・実クラウドでは**未確認**で、前日と当日の確認で実際に確かめる
 
 ### 8.2 当日（会場 Wi-Fi・到達確認）
 
@@ -354,6 +358,7 @@ python scripts/venue/check_network.py `
 - [ ] `home-camera` のログで `cloud connected`、`first frame sent`、`stats ... queue_dropped=0` を確認
 - [ ] `home-relay` のログで取得・送信のエラーが無いことを確認
 - [ ] ジェスチャーを試し、画面に検出と操作ログが出る
+- [ ] Live を開き、「ライブ」と映像・骨格・判定名・信頼度・fps が出る（前日の確認からの再確認）
 - [ ] 管理画面のログインと、赤外線の操作を確認する
 
 ### 8.4 当日（ローカル認識への切り替え）
