@@ -1041,16 +1041,16 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 | 変数 | 既定 | 範囲 | 効果 |
 |---|---|---|---|
 | `PREVIEW_MAX_FPS` | 5 | 1〜10 | `/preview` の配信フレーム数。回線が細いときは 2 などに下げる（`cloud-recognition.md` §10.2）。 |
-| `PREVIEW_MAX_VIEWERS` | 4 | 1〜16 | 同時に `/live` を見られる人数。超えた接続は 429。既定の 4 より増やす場合は下の注記を読む。 |
+| `PREVIEW_MAX_VIEWERS` | 4 | 1〜5 | 同時に `/live` を見られる人数。超えた接続は 429。6 以上にできない理由は下の注記を読む。 |
 
-注: `PREVIEW_MAX_VIEWERS` は 16 まで設定できるが、Cloud Run の同時リクエストは 6・最大インスタンスは 1 のため、実際に同時に処理できるのは取り込み 1 本と視聴 5 人まで（既定の 4 人 + 予備 1）。視聴を 5 人にすると予備が無くなり、6 人以上は同時リクエスト 6 を超えるため待たされるか失敗する。この変数は実質 1〜4 の範囲で人数を絞るために使う。5 人以上を安定して同時に受けるには同時リクエスト枠の設計変更が別途必要（#339 では変えない）。
+注: `PREVIEW_MAX_VIEWERS` に設定できるのは 1〜5。Cloud Run の同時リクエストは 6・最大インスタンスは 1 のため、同時に処理できるのは取り込み 1 本と視聴 5 人まで（既定の 4 人 + 予備 1）。視聴を 5 人にすると予備が無くなり、6 人以上を同時に受けるには同時リクエスト枠の設計変更が別途必要（6 以上は Deploy app の検証で失敗する）。
 
 1. 変数を変えて Deploy app（workflow_dispatch）を実行する。Deploy app は backend・front・認識（`RECOGNITION_ENABLED=true` のとき）の3サービスを配備するため、どれも新しいリビジョンに切り替わる。fps・視聴上限の変更が反映されるのは認識だけ。
 2. `/live` を開き直し、表示の fps と同時視聴で確認する。反映は認識サービスの新しいリビジョンへの切り替え後。
 3. 戻すときは変数を空にして Deploy app を実行する。`PREVIEW_MAX_FPS` / `PREVIEW_MAX_VIEWERS` が認識の env から外れ、アプリ既定（5・4）に戻る。
 4. `gcloud` で直接 env を変えた場合も、次の Deploy app で上書きされる（未設定なら外れる）。恒久的な値は vars に置く。
 
-範囲外（例: fps 11、視聴者 0）は Deploy app の「Validate recognition settings」で失敗し、配備しない。
+範囲外（例: fps 11、視聴者 0 や 6）は Deploy app の「Validate recognition settings」で失敗し、配備しない。
 
 **使うための条件**:
 
