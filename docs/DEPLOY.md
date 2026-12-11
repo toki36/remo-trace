@@ -1033,7 +1033,7 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 
 **Deploy app が行うこと**（fps・視聴上限は任意の変数で変更できる）:
 
-1. 認識サービスに `PREVIEW_ENABLED` を渡す（公開のときだけ `true`）。Cloud Run の同時リクエストは 6 にする（WebSocket の取り込み 1 本 + 視聴 4 人 + 予備）。
+1. 認識サービスに `PREVIEW_ENABLED` を渡す（公開のときだけ `true`）。Cloud Run の同時リクエストは 6 にする（WebSocket の取り込み 1 本 + 視聴（既定 4 人。`PREVIEW_MAX_VIEWERS` で 1〜5 に変更可）+ 予備（既定 1 人。視聴 5 人にすると無し））。
 2. `PREVIEW_MAX_FPS` / `PREVIEW_MAX_VIEWERS` が設定されていれば、認識サービスの env に渡す。未設定なら env から外し、アプリ既定（fps 5・視聴者 4）にする。
 3. 認識が公開（`RECOGNITION_ALLOW_UNAUTHENTICATED=true`）のときだけ、配備後に backend へ `PREVIEW_WS_URL=wss://<認識の URL>/preview` を設定する。
 4. 認識を無効にしたとき、または非公開に戻したときは、backend から `PREVIEW_WS_URL` を外す（`/live` は「利用できません」、トークン要求は 503）。
