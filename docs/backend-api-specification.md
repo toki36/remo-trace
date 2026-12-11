@@ -189,6 +189,7 @@ http://localhost:5173
 | `DELETE` | `/api/bindings/:id` | モーション紐付け削除 | フロント |
 | `GET` | `/api/logs` | 操作ログ一覧 | フロント |
 | `GET` | `/api/logs/stream` | 操作ログのSSE通知 | フロント |
+| `POST` | `/api/preview/token` | ライブ表示の視聴トークン発行（60秒） | フロント |
 
 ## 5. フロントエンド向けAPI
 
@@ -870,6 +871,38 @@ GET /api/auth/me
 
 セッションが無い、または期限切れなら `authenticated: false` を返す（`401` にはしない）。
 
+### 5.15 ライブ表示の視聴トークン
+
+```http
+POST /api/preview/token
+```
+
+`/live` が認識サービスの `/preview` WebSocket へ接続するための視聴トークンを発行する。画面セッション（`remo_session` Cookie）が必要。トークンは URL やログに載せず、WebSocket の `Sec-WebSocket-Protocol` で渡す。
+
+成功時は `200 OK`:
+
+```json
+{
+  "token": "v1.1796878800.5f0c…（64桁の16進）",
+  "url": "wss://recognition.example/preview",
+  "expiresAt": "2026-12-10T05:00:00Z",
+  "ttlSeconds": 60
+}
+```
+
+- `token`: `v1.<有効期限のUnix秒>.<hex HMAC-SHA256>`。署名の鍵は backend の `INTERNAL_API_KEY` で、認識サービスは同じ値（`GO_API_KEY`）で検証する。有効期限は発行から 60 秒。
+- `url`: 認識サービスの `/preview` の絶対 URL（`ws://` または `wss://`）。backend の `PREVIEW_WS_URL` の値。
+- `expiresAt`: 有効期限（RFC3339、UTC）。`ttlSeconds`: 有効期間の秒数（60）。
+- ブラウザは `new WebSocket(url, ["remo-preview.v1", token])` のように、1番目にサブプロトコル名、2番目にトークンを渡す。
+
+| Status | 意味 |
+|---|---|
+| `200` | 発行成功 |
+| `401` | 画面セッションが無い（未ログイン） |
+| `503` | `PREVIEW_WS_URL` または `INTERNAL_API_KEY` が未設定、または認証が無効（`ADMIN_PASSWORD` が空） |
+
+配信条件・同時視聴者・帯域の詳細は [cloud-recognition.md §10.1](./cloud-recognition.md#101-仕組みと制限) を参照。
+
 ## 6. Python認識サービス向けAPI
 
 フロントエンドから通常使用する必要はない。
@@ -1092,7 +1125,7 @@ GET /healthz
 - モーションの作成・編集・削除
 - 家電の編集・削除
 - アクションの編集・削除
-- ログのページネーション、期間・ステータス絞り込み
+- ログの期間・ステータス絞り込み
 - 複数バックエンドプロセス間のリアルタイム通知連携
 
 フロント側では、これらの操作ボタンを現時点で表示しないか、未実装として扱う。API の認証（画面セッション、`X-API-Key`、`X-Relay-Token`）は実装済みで、§3.4 を参照する。
