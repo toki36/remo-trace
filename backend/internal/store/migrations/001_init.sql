@@ -69,7 +69,7 @@ INSERT INTO cameras (id, name, location) VALUES
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO motions (id, code, name, description) VALUES
-    ('motion-pose-right-hand-up', 'POSE_RIGHT_HAND_UP', '右手上げ', '右手首を右肩より上で0.6秒保持'),
+    ('motion-pose-right-hand-up', 'POSE_RIGHT_HAND_UP', '右手上げ', '右手首を右肩より上で0.45秒保持'),
     ('motion-swipe-right', 'MOTION_SWIPE_RIGHT', '右スワイプ', '右手を右方向へスワイプ')
 ON CONFLICT (id) DO NOTHING;
 
