@@ -233,7 +233,7 @@ GET /api/motions
       "id": "motion-pose-right-hand-up",
       "code": "POSE_RIGHT_HAND_UP",
       "name": "右手上げ",
-      "description": "右手首を右肩より上で0.6秒保持",
+      "description": "右手首を右肩より上で0.45秒保持",
       "isEnabled": true
     },
     {
