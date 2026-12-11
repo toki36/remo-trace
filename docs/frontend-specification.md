@@ -5,7 +5,7 @@
 | 対象 | フロントエンド開発者・バックエンド連携担当 |
 | プロダクト名 | Remo-Trace |
 | 実装ディレクトリ | `front/` |
-| 最終更新日 | 2026-12-10 |
+| 最終更新日 | 2026-12-11 |
 | 実装ブランチ | `main` |
 | 関連仕様 | `docs/backend-api-specification.md`, `docs/frontend-ir-api-specification.md`, `docs/mvp-specification.md` |
 
@@ -56,10 +56,15 @@ npm run start      # ビルド成果物の serve
 
 | 変数 | 必須 | 既定値 | 説明 |
 |---|---|---|---|
-| `VITE_API_BASE_URL` | 否 | `http://localhost:8080` | バックエンド API のベース URL（末尾 `/` はクライアント側で除去） |
+| `BACKEND_INTERNAL_URL` | 否 | — | front サーバーが backend を呼ぶ実行時の URL。Cloud Run では内部 URL。最優先（`docker-compose.yml` が設定） |
+| `BACKEND_PUBLIC_URL` | 否 | — | backend の公開 URL。`BACKEND_INTERNAL_URL` が無いときに使う（`.github/workflows/deploy-app.yml` が配備時に渡す） |
+| `VITE_API_BASE_URL` | 否 | `http://localhost:8080` | 実行時・ビルド時のフォールバック。末尾 `/` はクライアント側で除去 |
 
-- 定義場所の例: `front/.env`（**git 管理外**。`.env` / `.env.*` は ignore、`.env.example` のみ許可）
-- 参照: `front/app/services/backendApiClient.ts` の `import.meta.env.VITE_API_BASE_URL`
+- サーバー側の優先順位（`front/app/lib/runtimeConfig.ts` の `apiBaseUrlFromEnv()`）: `BACKEND_INTERNAL_URL` → `BACKEND_PUBLIC_URL` → 実行時の `VITE_API_BASE_URL` → ビルド時に埋め込んだ `VITE_API_BASE_URL` → 既定 `http://localhost:8080`。空・空白の値は飛ばし、末尾 `/` を除く。
+- ブラウザは常に front と同一オリジンの `/api` を使う（`getApiBaseUrl()` はブラウザで空文字を返し、`backendApiClient.ts` は相対パスで `fetch` する）。`/api/*` は `front/app/routes/api-proxy.ts` が backend へ中継するため、backend が別ホスト（Cloud Run の別サービス）でもセッション Cookie が同一サイトになる。
+- 参照: `front/app/services/backendApiClient.ts` は `~/lib/runtimeConfig` の `getApiBaseUrl()` を使う。`import.meta.env.VITE_API_BASE_URL` の直接参照はビルド時のフォールバックだけ（`runtimeConfig.ts`）。
+- サーバー側が解決した値は `GET /config.json`（`front/app/routes/config-json.ts`）で確認できる（キャッシュなし）。
+- `VITE_API_BASE_URL` の定義場所の例: `front/.env`（**git 管理外**。`.env` / `.env.*` は ignore、`.env.example` のみ許可）。`BACKEND_INTERNAL_URL` / `BACKEND_PUBLIC_URL` は backend の URL を front サーバーへ渡す実行時の環境変数で、`.env` ではなく配備設定と compose（`docker-compose.yml`・`docker-compose.prod-like.yml`）が設定する。ローカル開発では `dev.sh` が backend のポートに合わせて `VITE_API_BASE_URL` を設定する。
 
 ---
 
@@ -367,7 +372,7 @@ front/app/
 | 関数 | 説明 |
 |---|---|
 | `request<T>(path, init?)` | 共通 `fetch`。`credentials: "include"` でセッション Cookie を送り、401 はログイン画面へ誘導する |
-| `getApiBaseUrl()` | 表示・デバッグ用 |
+| `getApiBaseUrl()` | API のベース URL。ブラウザは空文字（同一オリジンの `/api`）、SSR は `runtimeConfig.ts` が優先順位で解決した URL |
 | `getSnapshot()` | cameras/motions/appliances/actions/bindings/logs を並列取得 |
 | `updateMotionEnabled(motionId, isEnabled)` | `PATCH /api/motions/:id`（判定のオン・オフ） |
 | `login(password)` / `logout()` / `getSession()` | `/api/auth/login` / `logout` / `me` |
@@ -504,6 +509,7 @@ go run ./cmd/server
 # 2. フロント
 cd front
 # 任意: echo 'VITE_API_BASE_URL=http://localhost:8080' > .env
+#   接続先を変えるときだけ。ブラウザは常に front と同じオリジンの /api（api-proxy）を使う
 npm run dev
 # → http://localhost:5173
 ```
@@ -523,3 +529,4 @@ npm run dev
 |---|---|
 | 2026-08-06 | 初版。実装済み UI（多ページ・ダーク・手動制御）を仕様として固定 |
 | 2026-12-10 | ログイン（セッション Cookie）、Live（`/live`）、モーションの判定オン・オフを実装に合わせて追記。API 一覧と認証の記述を更新 |
+| 2026-12-11 | §3 の API 接続先を実行時設定（`BACKEND_INTERNAL_URL` → `BACKEND_PUBLIC_URL` → `VITE_API_BASE_URL`）と同一オリジン `/api` 中継に合わせて更新。`getApiBaseUrl()` の説明も修正 |
