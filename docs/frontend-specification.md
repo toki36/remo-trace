@@ -56,11 +56,12 @@ npm run start      # ビルド成果物の serve
 
 | 変数 | 必須 | 既定値 | 説明 |
 |---|---|---|---|
-| `BACKEND_INTERNAL_URL` | 否 | — | front サーバーが backend を呼ぶ実行時の URL。Cloud Run では内部 URL。最優先（`docker-compose.yml` が設定） |
-| `BACKEND_PUBLIC_URL` | 否 | — | backend の公開 URL。`BACKEND_INTERNAL_URL` が無いときに使う（`.github/workflows/deploy-app.yml` が配備時に渡す） |
+| `BACKEND_INTERNAL_URL` | 否 | — | front サーバーが backend を呼ぶ実行時の URL。最優先（`docker-compose.yml` が `http://backend:8080` を設定。現行の Cloud Run 配備では渡していない） |
+| `BACKEND_PUBLIC_URL` | 否 | — | backend の公開 URL。`BACKEND_INTERNAL_URL` が未設定のときに使う（`.github/workflows/deploy-app.yml` が Cloud Run 配備時に渡す） |
 | `VITE_API_BASE_URL` | 否 | `http://localhost:8080` | 実行時・ビルド時のフォールバック。末尾 `/` はクライアント側で除去 |
 
-- サーバー側の優先順位（`front/app/lib/runtimeConfig.ts` の `apiBaseUrlFromEnv()`）: `BACKEND_INTERNAL_URL` → `BACKEND_PUBLIC_URL` → 実行時の `VITE_API_BASE_URL` → ビルド時に埋め込んだ `VITE_API_BASE_URL` → 既定 `http://localhost:8080`。空・空白の値は飛ばし、末尾 `/` を除く。
+- サーバー側の選び方（`front/app/lib/runtimeConfig.ts` の `apiBaseUrlFromEnv()`）: 実行時の候補は `??` で **最初に定義された1つ** を選ぶ（`BACKEND_INTERNAL_URL` → `BACKEND_PUBLIC_URL` → `VITE_API_BASE_URL`）。空文字も「定義済み」として選ばれ、下位の実行時の変数へは進まない。
+- 選んだ値が空・空白なら、ビルド時に埋め込んだ `VITE_API_BASE_URL` を使い、それも無ければ既定 `http://localhost:8080` を使う。使う値の末尾 `/` は除く。
 - ブラウザは常に front と同一オリジンの `/api` を使う（`getApiBaseUrl()` はブラウザで空文字を返し、`backendApiClient.ts` は相対パスで `fetch` する）。`/api/*` は `front/app/routes/api-proxy.ts` が backend へ中継するため、backend が別ホスト（Cloud Run の別サービス）でもセッション Cookie が同一サイトになる。
 - 参照: `front/app/services/backendApiClient.ts` は `~/lib/runtimeConfig` の `getApiBaseUrl()` を使う。`import.meta.env.VITE_API_BASE_URL` の直接参照はビルド時のフォールバックだけ（`runtimeConfig.ts`）。
 - サーバー側が解決した値は `GET /config.json`（`front/app/routes/config-json.ts`）で確認できる（キャッシュなし）。
