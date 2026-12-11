@@ -246,7 +246,7 @@ $env:CLOUD_TOKEN_SECRET = "<HMAC の秘密>"
 home-camera
 ```
 
-- `CAMERA_URL` はファームウェアの既定ポート 80 を省略している。`micon/include/config.h.example` の `CAMERA_HTTP_PORT` を変えて書き込んだ場合だけ、`http://<カメラの IP>:<ポート>/stream` のように合わせる。
+- `CAMERA_URL` はファームウェアの既定ポート 80 を省略している。`micon/include/config.h` で `CAMERA_HTTP_PORT` を変えた場合は、`CAMERA_URL` と `Test-NetConnection` の `-Port` を設定値に合わせる。
 - 認識は HMAC トークン（`v1.<kid>.<exp>.<sig>`、5分期限）を接続時の認証に使う。期限は既存の接続を切らない。再接続時に残りが60秒以下なら、トークンを作り直す。
 - 旧 `CLOUD_API_KEY`（`X-API-Key`）は移行中だけ使う。初回配備の HMAC 専用構成では不要（`RECOGNITION_ALLOW_LEGACY_KEY=false`）。
 
