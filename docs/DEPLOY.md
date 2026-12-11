@@ -1064,6 +1064,8 @@ backend の claim を長いポーリングにした。`waitSeconds`（最大25�
 
 **Terraform だけで apply する場合**: backend の Cloud Run URL を先に作る必要があり、backend → recognition の参照は循環する。`infra/terraform.tfvars` の `preview_ws_url` に `wss://<認識の URL>/preview` を入れて apply するか、Deploy app を1回実行して設定する（tfvars が空のまま Terraform を apply すると、Deploy app が入れた値は消える）。
 
+**Terraform apply でプレビューの変数が外れる**: `infra/cloud_run.tf` の認識サービスの `env` 定義（330行以降）には `PREVIEW_MAX_FPS` / `PREVIEW_MAX_VIEWERS` がない。Deploy app は `gcloud run deploy --update-env-vars` でこの2つを認識の env に入れるため、後から Terraform で認識サービスを apply すると、定義に無い env として外れ、アプリ既定（fps 5・視聴者 4）に戻る見込み。実際の apply では未確認。展示の前に Terraform を apply した場合は、Deploy app をもう一度実行して変数を入れ直す。Terraform 側で値を管理するには変数と env の追加が必要で、現在は未対応（必要なら別 issue）。
+
 **確認方法**:
 
 1. 画面にログインし、左のメニューから **Live** を開く。
