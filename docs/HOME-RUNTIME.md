@@ -76,7 +76,7 @@ flowchart LR
 3. **LAN 側のアダプター**の IPv4 を手動にする: IP `192.168.10.250`、マスク `255.255.255.0`、**デフォルトゲートウェイは空欄**、DNS も空欄（ルーターの LAN が別の範囲なら読み替える）。
 4. `ipconfig` で、会場 Wi-Fi・WAN 側（`192.168.137.1`）・LAN 側（`192.168.10.250`）を確認する。
 5. `route print 0.0.0.0` で、デフォルトルートが**1本だけ**で、出口が**会場 Wi-Fi**であることを確認する。
-6. `Test-NetConnection <カメラの IP> -Port 81` が `TcpTestSucceeded : True` になり、ブラウザーで MJPEG が開けることを確認する。
+6. `Test-NetConnection <カメラの IP> -Port 80` が `TcpTestSucceeded : True` になり、ブラウザーで MJPEG が開けることを確認する。
 
 #### 住所の衝突
 
@@ -239,13 +239,14 @@ py -3 -m venv .venv
 python -m pip install --upgrade pip
 pip install -e .
 
-$env:CAMERA_URL = "http://192.168.1.50:81/stream"
+$env:CAMERA_URL = "http://192.168.1.50/stream"
 $env:CLOUD_WS_URL = "wss://<recognition>/ws/frames"
 $env:CLOUD_TOKEN_KID = "<kid>"
 $env:CLOUD_TOKEN_SECRET = "<HMAC の秘密>"
 home-camera
 ```
 
+- `CAMERA_URL` はファームウェアの既定ポート 80 を省略している。`micon/include/config.h` で `CAMERA_HTTP_PORT` を変えた場合は、`CAMERA_URL` と `Test-NetConnection` の `-Port` を設定値に合わせる。
 - 認識は HMAC トークン（`v1.<kid>.<exp>.<sig>`、5分期限）を接続時の認証に使う。期限は既存の接続を切らない。再接続時に残りが60秒以下なら、トークンを作り直す。
 - 旧 `CLOUD_API_KEY`（`X-API-Key`）は移行中だけ使う。初回配備の HMAC 専用構成では不要（`RECOGNITION_ALLOW_LEGACY_KEY=false`）。
 
@@ -270,7 +271,7 @@ home-relay
 ### 6.4 Windows の注意
 
 - **ファイアウォール**: 初回起動で Python の通信許可を聞かれたら、カメラがいる **LAN 側（プライベート ネットワーク）** を許可する（この手順書の運用）。会場 Wi-Fi は「パブリック」のままでよい（設計は [security-cloud-recognition.md](./security-cloud-recognition.md) §3 T8）。
-- **カメラ到達確認**: `Test-NetConnection 192.168.1.50 -Port 81` が `TcpTestSucceeded : True` になり、ブラウザで `CAMERA_URL` の MJPEG が開けること。
+- **カメラ到達確認**: `Test-NetConnection 192.168.1.50 -Port 80` が `TcpTestSucceeded : True` になり、ブラウザで `CAMERA_URL` の MJPEG が開けること。
 - **PC-A の接続**: 案1（ルーター AP モード）または案2（USB アダプター2枚、LAN 側は固定 IP・ゲートウェイ空欄）のどちらか（§1.1）。**WAN 側への共有だけでは、NAT の内側のカメラに PC-A から届かない。**
 - **インターネットの出口**: `route print 0.0.0.0` でデフォルトルートが1本だけ、出口が会場 Wi-Fi であることを確認する。
 - **常駐化**: 当日は PowerShell 2 枚で起動したままにする。再起動後も自動で動かすならタスク スケジューラで「ログオン時」に `home-camera` / `home-relay` を起動する（`Start in` に各ディレクトリ、環境変数はユーザー環境変数に設定）。
