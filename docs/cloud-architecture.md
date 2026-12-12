@@ -176,11 +176,11 @@ flowchart LR
 | DB | `DATABASE_URL`（PostgreSQL）、起動時に `internal/store/migrations` を適用 | Cloud SQL の URL に差し替え | 変更不要（設定のみ） |
 | CORS | `ALLOWED_ORIGINS`（既定は localhost/127.0.0.1:5173） | Cloud Run の front URL を設定（`deploy-app.yml` が配備時に渡す） | 設定 |
 | Tuya | `TUYA_DRY_RUN` の既定は false。compose は true | 実機を使うなら秘密を設定、使わないなら true | 運用判断 |
-| 赤外線 | `IR_CONTROLLER_URL` へ直接 HTTP するモードと、`IR_RELAY_MODE=true` で `/api/relay/ir/commands` から中継役が取得するモード（`home-relay/`） | クラウドから家へ届かないため、家の中継役がコマンドを取得して LAN の ESP32 へ送る | 実装済み |
-| recognition | compose に含めず、`GO_API_URL`（既定 `/internal/detections`）へ送信し、`GO_API_KEY` を `X-API-Key` で付ける | Cloud Run の認識サービス（WS 入力。`docs/cloud-recognition.md`）で動かし、backend へ HTTPS + API キー | 実装済み |
+| 赤外線 | `IR_CONTROLLER_URL` へ直接 HTTP するモードと、`IR_RELAY_MODE=true` で `POST /api/relay/ir/commands/claim` から中継役が取得するモード（`home-relay/`） | クラウドから家へ届かないため、家の中継役がコマンドを取得して LAN の ESP32 へ送る | 実装済み |
+| recognition | compose に含めず、`GO_API_URL`（既定 `/internal/detections`）へ送信する。`GO_API_KEY` を設定したときだけ `X-API-Key` を付ける（Cloud Run 配備は Secret Manager の値を必ず設定） | Cloud Run の認識サービス（WS 入力。`docs/cloud-recognition.md`）で動かし、backend へ HTTPS + API キー | 実装済み |
 | compose | db / backend / front / mock-ir の 4 サービス | クラウドでは db を Cloud SQL、mock-ir は使わない（中継役の模擬に使う） | 設計どおり |
 | CI | `ci.yml` の 13 ジョブ（backend / front / recognition / recognition-image / recognition-e2e / compose / prod-like / micon / terraform / actionlint / home-relay / home-camera / scripts） | 手動の `deploy-app.yml`（Deploy app）と `deploy-stop.yml`（Start / Stop app、夜間停止）を追加済み | 実装済み（#128 / #242） |
-| 認証 | 画面ログイン（`ADMIN_PASSWORD` + セッション Cookie）、管理 API はセッション必須、`/internal/detections`・`/internal/motions` は `X-API-Key`、`/api/relay` は `X-Relay-Token` | 画面ログイン、検出イベントの鍵、中継役のトークン | 実装済み（#123） |
+| 認証 | ローカル（compose）は `ADMIN_PASSWORD`・`INTERNAL_API_KEY` が空なら無効（作業用の既定）。設定すると画面ログイン（セッション Cookie）と `/internal/*` の `X-API-Key` が有効になる。`/api/relay` は `RELAY_TOKEN` 未設定なら 503 で無効、設定時は `X-Relay-Token` 必須 | Cloud Run は `AUTH_REQUIRED=true` で、画面ログインと内部 API の鍵を必須にする（`ADMIN_PASSWORD`・`SESSION_SECRET`・`INTERNAL_API_KEY`・`RELAY_TOKEN` は Secret Manager から） | 実装済み（#123） |
 
 ## 8. 費用の概算
 
