@@ -218,14 +218,23 @@ docker compose down -v
 ```
 
 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）は pull request と `main` への push で
-次の 4 ジョブを実行します。配備は行いません。
+次の 13 ジョブを実行します。配備は行いません。
 
 | ジョブ | 内容 |
 | --- | --- |
-| backend | `go vet` / `go test`、`dev/mock-ir` の `go vet` / `go test` |
+| backend | `go vet` / `go test -race`（Postgres を使う）、`dev/mock-ir` の `go vet` / `go test -race` |
 | front | `npm ci` → `npm run typecheck` → `npm test` → `npm run build` |
-| recognition | `pip install -e '.[dev]'` → `pytest` |
-| compose | `docker compose build` → `up -d` → フロントと偽の赤外線端末の応答確認 → 統合テスト → `down -v` |
+| recognition | `pip install -e '.[dev]'` → `ruff` → `pytest` |
+| recognition-image | 認識用 Docker イメージのビルド、import・起動引数・MediaPipe 推論の確認 |
+| compose | `docker compose build` → `up -d` → 画面と偽の赤外線端末の応答確認 → 統合テスト → `down -v` |
+| prod-like | 認証を有効にした prod-like 構成の起動とログイン・API の確認（`scripts/prod-like/run.sh`） |
+| recognition-e2e | 模擬カメラ → 認識 → backend の通し試験（`scripts/recognition-e2e/run.py`） |
+| micon | PlatformIO でファームウェアをビルド（書き込みなし） |
+| terraform | `terraform fmt -check` / `init -backend=false` / `validate` |
+| actionlint | GitHub Actions の workflow を lint |
+| home-relay | `pytest` |
+| home-camera | `ruff` / `pytest` |
+| scripts | `scripts/venue` と `scripts/smoke` の `unittest` |
 
 ## ディレクトリ
 
