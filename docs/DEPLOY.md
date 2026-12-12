@@ -650,7 +650,7 @@ gcloud run services logs read remo-trace-recognition \
 ```
 
 - 起動していれば `Ready=True` になる。`Recognition` のログに WebSocket の待受が出る。
-- サービスが持つパスは `/healthz` と `/ws/frames` だけ。家のカメラ中継は `/ws/frames` に接続する。
+- サービスが持つパスは `/healthz`・`/ws/frames`・`/preview` の3つ。家のカメラ中継は `/ws/frames` に接続し、ライブ表示（§6.13）のブラウザは `/preview` に接続する（`PREVIEW_ENABLED` が無効なときは 404）。
 
 家のカメラ中継の送信先は **`wss://<認識の URL>/ws/frames`**。Cloud Run の URL は `https://` なので、WebSocket は `wss://` に読み替える。
 
