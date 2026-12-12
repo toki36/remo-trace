@@ -464,7 +464,7 @@ def test_preview_rejects_viewers_over_the_limit_and_frees_a_slot(
             )
             for _ in range(4)
         ]
-        assert hub.viewer_count == 4
+        assert _wait_until(lambda: hub.viewer_count == 4)
 
         # 5人目は HTTP 429 で拒否する。
         with pytest.raises(InvalidStatus) as over_limit:
@@ -481,7 +481,8 @@ def test_preview_rejects_viewers_over_the_limit_and_frees_a_slot(
             url, subprotocols=[PREVIEW_SUBPROTOCOL, _token()], open_timeout=3
         ) as replacement:
             assert replacement is not None
-            assert hub.viewer_count == 4
+            # 登録はハンドシェイク後にサーバー側で行われるため、完了を待つ。
+            assert _wait_until(lambda: hub.viewer_count == 4)
 
 
 def test_preview_invalid_tokens_do_not_encode_a_recognized_frame(
